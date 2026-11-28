@@ -147,6 +147,13 @@ void TestPipeWireOutput::testAudioControlManagerCapabilitiesAndPcmFormats()
     dac2.sampleRate = 48000;
     output.setSimulatedOutputDevices({dac1, dac2});
 
+    QVERIFY(output.initialize(192000, 1024));
+    QCOMPARE(output.diagnostics().sampleRate, uint32_t(192000));
+    QCOMPARE(output.diagnostics().bufferFrames, uint32_t(1024));
+    QVERIFY(output.start());
+    QCOMPARE(output.diagnostics().negotiatedQuantum, uint32_t(1024));
+    output.stop();
+
     QVERIFY(output.initialize(48000, 256));
     QVERIFY(output.start());
 

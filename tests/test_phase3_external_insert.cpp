@@ -142,6 +142,9 @@ private slots:
   // state poll
   void testExternalInsertSendReturnTelemetryAndStatusPolling();
 
+  // 19. Chunked RT ring exchange for >8192-frame resampler priming bursts
+  void testBufferedInsertChunkedExchangeAbove8192Frames();
+
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
 };
@@ -1623,6 +1626,64 @@ void TestPhase3ExternalInsert::
 
   ctrl.disconnectExternalInsert();
   ctrl.insertNode()->bridge().setMockProcessor(nullptr);
+}
+
+void TestPhase3ExternalInsert::testBufferedInsertChunkedExchangeAbove8192Frames() {
+  class RingLoopbackTransport final : public BufferedInsertTransport {
+  public:
+    bool configureAndConnect(const ExternalPortInfo &target,
+                             double engineSampleRate,
+                             size_t engineBufferSize) override {
+      resetCommonTransportState(target, engineSampleRate, engineBufferSize);
+      m_simulationMode.store(false, std::memory_order_release);
+      m_connected.store(true, std::memory_order_release);
+      return true;
+    }
+    void disconnect() override {
+      m_connected.store(false, std::memory_order_release);
+    }
+    size_t pumpSendToReturn(size_t maxFrames) {
+      std::vector<double> tmpL(maxFrames, 0.0), tmpR(maxFrames, 0.0);
+      const size_t n = m_sendRing.readPlanar(tmpL.data(), tmpR.data(), maxFrames);
+      if (n > 0) {
+        for (size_t i = 0; i < n; ++i) {
+          tmpL[i] *= 0.5;
+          tmpR[i] *= -0.5;
+        }
+        m_returnRing.writePlanar(tmpL.data(), tmpR.data(), n);
+      }
+      return n;
+    }
+  };
+
+  RingLoopbackTransport tr;
+  ExternalPortInfo cfg{"HighRateHost", "h:inL", "h:inR", "h:outL", "h:outR",
+                       192000.0,       1024,    0};
+  QVERIFY(tr.configureAndConnect(cfg, 192000.0, 1024));
+
+  // 8304 frames = 8192 + 112 (exceeds 8192 RT scratch chunk size)
+  constexpr size_t kLargeBlock = 8304;
+  std::vector<double> inL(kLargeBlock), inR(kLargeBlock);
+  for (size_t i = 0; i < kLargeBlock; ++i) {
+    inL[i] = static_cast<double>(i + 1) / static_cast<double>(kLargeBlock);
+    inR[i] = -inL[i];
+  }
+
+  // First exchange writes all 8304 frames into send ring (chunked, zero truncation)
+  std::vector<double> blk1L = inL;
+  std::vector<double> blk1R = inR;
+  tr.exchangeBlock(blk1L.data(), blk1R.data(), kLargeBlock);
+  QCOMPARE(tr.pumpSendToReturn(kLargeBlock), kLargeBlock);
+
+  // Second exchange reads back all 8304 processed frames (including tail > 8192)
+  std::vector<double> blk2L(kLargeBlock, 0.0), blk2R(kLargeBlock, 0.0);
+  QVERIFY(tr.exchangeBlock(blk2L.data(), blk2R.data(), kLargeBlock));
+  QVERIFY(!tr.hasBufferMismatch());
+  QVERIFY(std::abs(blk2L[0] - (inL[0] * 0.5)) < 1e-9);
+  QVERIFY(std::abs(blk2L[8191] - (inL[8191] * 0.5)) < 1e-9);
+  QVERIFY(std::abs(blk2L[8192] - (inL[8192] * 0.5)) < 1e-9);
+  QVERIFY(std::abs(blk2L[kLargeBlock - 1] - (inL[kLargeBlock - 1] * 0.5)) < 1e-9);
+  QVERIFY(std::abs(blk2R[kLargeBlock - 1] - (inR[kLargeBlock - 1] * -0.5)) < 1e-9);
 }
 
 QTEST_GUILESS_MAIN(TestPhase3ExternalInsert)

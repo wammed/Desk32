@@ -56,27 +56,45 @@ public:
             return true;
         }
 
-        const size_t safeFrames = std::min(frames, m_rtReadL.size());
-        const size_t written = m_sendRing.writePlanar(inOutLeft, inOutRight, safeFrames);
-        if (written < safeFrames) {
+        size_t remaining = frames;
+        size_t offset = 0;
+        bool anyRead = false;
+        bool hadWriteDrop = false;
+        bool hadReadUnderrun = false;
+        const uint64_t priorRetBlocks = m_returnBlocksRead.load(std::memory_order_relaxed);
+
+        while (remaining > 0) {
+            const size_t chunk = std::min(remaining, m_rtReadL.size());
+            const size_t written = m_sendRing.writePlanar(inOutLeft + offset, inOutRight + offset, chunk);
+            if (written < chunk) {
+                hadWriteDrop = true;
+            }
+
+            const size_t read = m_returnRing.readPlanar(m_rtReadL.data(), m_rtReadR.data(), chunk);
+            if (read > 0) {
+                anyRead = true;
+            }
+            if (read < chunk) {
+                hadReadUnderrun = true;
+                std::fill(m_rtReadL.begin() + static_cast<std::ptrdiff_t>(read),
+                          m_rtReadL.begin() + static_cast<std::ptrdiff_t>(chunk), 0.0);
+                std::fill(m_rtReadR.begin() + static_cast<std::ptrdiff_t>(read),
+                          m_rtReadR.begin() + static_cast<std::ptrdiff_t>(chunk), 0.0);
+            }
+            std::copy_n(m_rtReadL.data(), chunk, inOutLeft + offset);
+            std::copy_n(m_rtReadR.data(), chunk, inOutRight + offset);
+            offset += chunk;
+            remaining -= chunk;
+        }
+        if (hadWriteDrop) {
             m_xrunOrUnderruns.fetch_add(1, std::memory_order_relaxed);
         }
         m_sendBlocksWritten.fetch_add(1, std::memory_order_relaxed);
-
-        const size_t read = m_returnRing.readPlanar(m_rtReadL.data(), m_rtReadR.data(), safeFrames);
-        if (read < safeFrames) {
-            if (m_returnBlocksRead.load(std::memory_order_relaxed) > 4) {
-                m_xrunOrUnderruns.fetch_add(1, std::memory_order_relaxed);
-            }
-            std::fill(m_rtReadL.begin() + static_cast<std::ptrdiff_t>(read),
-                      m_rtReadL.begin() + static_cast<std::ptrdiff_t>(safeFrames), 0.0);
-            std::fill(m_rtReadR.begin() + static_cast<std::ptrdiff_t>(read),
-                      m_rtReadR.begin() + static_cast<std::ptrdiff_t>(safeFrames), 0.0);
+        if (hadReadUnderrun && priorRetBlocks > 4) {
+            m_xrunOrUnderruns.fetch_add(1, std::memory_order_relaxed);
         }
-        std::copy_n(m_rtReadL.data(), safeFrames, inOutLeft);
-        std::copy_n(m_rtReadR.data(), safeFrames, inOutRight);
         m_returnBlocksRead.fetch_add(1, std::memory_order_relaxed);
-        return read > 0;
+        return anyRead;
     }
 
     [[nodiscard]] bool hasRateMismatch() const noexcept override {

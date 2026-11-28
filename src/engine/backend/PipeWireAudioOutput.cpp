@@ -237,10 +237,12 @@ bool PipeWireAudioOutput::start()
         return false;
     }
 
+    const uint32_t effRate = m_requestedSampleRate > 0 ? m_requestedSampleRate : 48000u;
+    const uint32_t effFrames = m_requestedBufferFrames > 0 ? m_requestedBufferFrames : 256u;
     char latencyBuf[64];
-    std::snprintf(latencyBuf, sizeof(latencyBuf), "%u/%u",
-                  m_requestedBufferFrames > 0 ? m_requestedBufferFrames : 256u,
-                  m_requestedSampleRate > 0 ? m_requestedSampleRate : 48000u);
+    std::snprintf(latencyBuf, sizeof(latencyBuf), "%u/%u", effFrames, effRate);
+    char rateBuf[64];
+    std::snprintf(rateBuf, sizeof(rateBuf), "1/%u", effRate);
 
     std::string targetObj;
     {
@@ -256,6 +258,7 @@ bool PipeWireAudioOutput::start()
         PW_KEY_NODE_NAME, "desk32-playback",
         PW_KEY_NODE_DESCRIPTION, "Desk32 Master Reference Audio Output",
         PW_KEY_NODE_LATENCY, latencyBuf,
+        PW_KEY_NODE_RATE, rateBuf,
         nullptr
     );
     if (!targetObj.empty() && targetObj != "default") {
@@ -780,12 +783,38 @@ void PipeWireAudioOutput::onStreamProcess(void* data)
     const uint32_t frameBytes = outputPcmFormatBytesPerSample(fmt) * 2u;
     const uint32_t maxFrames = spaBuf->datas[0].maxsize / frameBytes;
     const uint32_t reqFrames = (pwBuf->requested > 0) ? static_cast<uint32_t>(pwBuf->requested) : self->m_requestedBufferFrames;
-    if (pwBuf->requested > 0) {
-        self->m_negotiatedQuantum.store(static_cast<uint32_t>(pwBuf->requested), std::memory_order_relaxed);
-    }
     const uint32_t nFrames = std::min(maxFrames, reqFrames);
 
-    const uint32_t rate = (self->m_requestedSampleRate > 0) ? self->m_requestedSampleRate : 48000;
+    struct pw_time pwTime{};
+    const bool hasTime =
+        (pw_stream_get_time_n(self->m_stream, &pwTime, sizeof(pwTime)) == 0);
+    if (hasTime && pwTime.rate.num > 0 && pwTime.rate.denom > 0) {
+        const uint32_t graphRate = pwTime.rate.denom / pwTime.rate.num;
+        const uint32_t streamRate = self->m_negotiatedSampleRate.load(std::memory_order_relaxed);
+        if (graphRate > 0 && streamRate > 0) {
+            const bool isDirect = (streamRate == self->m_requestedSampleRate) &&
+                                  (graphRate == self->m_requestedSampleRate);
+            self->m_isDirectMode.store(isDirect, std::memory_order_relaxed);
+            self->m_directModeStatus.store(
+                isDirect ? DirectModeStatus::Active : DirectModeStatus::Disabled,
+                std::memory_order_relaxed);
+        }
+    }
+
+    if (pwBuf->requested > 0) {
+        // Prefer pw_time.size (steady-state cycle frame count) when available so split resampler
+        // priming remainder callbacks (e.g. 8192 + 112) do not clobber m_negotiatedQuantum.
+        const uint32_t reportedQuantum =
+            (hasTime && pwTime.size > 0)
+                ? static_cast<uint32_t>(std::min<uint64_t>(pwTime.size, static_cast<uint64_t>(maxFrames)))
+                : nFrames;
+        if (reportedQuantum > 0) {
+            self->m_negotiatedQuantum.store(reportedQuantum, std::memory_order_relaxed);
+        }
+    }
+
+    const uint32_t negRate = self->m_negotiatedSampleRate.load(std::memory_order_relaxed);
+    const uint32_t rate = (negRate > 0) ? negRate : ((self->m_requestedSampleRate > 0) ? self->m_requestedSampleRate : 48000);
     const uint64_t expectedNs = (static_cast<uint64_t>(nFrames) * 1000000000ULL) / static_cast<uint64_t>(rate);
     self->m_expectedPeriodNs.store(expectedNs, std::memory_order_relaxed);
     if (self->m_prevCallbackStartNs > 0 && cbStartNs >= self->m_prevCallbackStartNs) {

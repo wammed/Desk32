@@ -466,10 +466,12 @@ bool PipeWireInsertTransport::configureAndConnect(const ExternalPortInfo& target
     regEvents.global_remove = onRegGlobalRemoveProxy;
     pw_registry_add_listener(m_registry, m_registryListener.get(), &regEvents, this);
 
+    const uint32_t expectedRate = static_cast<uint32_t>(m_expectedSampleRate);
     char latencyBuf[64];
     std::snprintf(latencyBuf, sizeof(latencyBuf), "%zu/%u",
-                  m_expectedBufferSize,
-                  static_cast<uint32_t>(m_expectedSampleRate));
+                  m_expectedBufferSize, expectedRate);
+    char rateBuf[64];
+    std::snprintf(rateBuf, sizeof(rateBuf), "1/%u", expectedRate);
 
     // Create Send playback stream (no autoconnect — explicit 4-port Link routing only,
     // always-process so PipeWire schedules the insert loop even without a downstream HW sink).
@@ -483,6 +485,7 @@ bool PipeWireInsertTransport::configureAndConnect(const ExternalPortInfo& target
         PW_KEY_NODE_AUTOCONNECT, "false",
         PW_KEY_NODE_ALWAYS_PROCESS, "true",
         PW_KEY_NODE_LATENCY, latencyBuf,
+        PW_KEY_NODE_RATE, rateBuf,
         nullptr
     );
     m_sendStream = pw_stream_new(m_core, "Desk32 Insert Send", sendProps);
@@ -497,6 +500,7 @@ bool PipeWireInsertTransport::configureAndConnect(const ExternalPortInfo& target
         PW_KEY_NODE_AUTOCONNECT, "false",
         PW_KEY_NODE_ALWAYS_PROCESS, "true",
         PW_KEY_NODE_LATENCY, latencyBuf,
+        PW_KEY_NODE_RATE, rateBuf,
         nullptr
     );
     m_returnStream = pw_stream_new(m_core, "Desk32 Insert Return", retProps);
@@ -1044,29 +1048,52 @@ void PipeWireInsertTransport::onSendProcess(void* data)
     const uint32_t reqFrames = (pwBuf->requested > 0)
                                    ? static_cast<uint32_t>(pwBuf->requested)
                                    : static_cast<uint32_t>(self->m_expectedBufferSize);
-    if (pwBuf->requested > 0) {
-        self->m_negotiatedQuantum.store(static_cast<uint32_t>(pwBuf->requested), std::memory_order_release);
-        // PipeWire dynamically negotiates graph quantum across linked nodes (e.g., Carla via
-        // pipewire-jack). Ring buffers absorb differing quanta; only flag mismatch if it exceeds
-        // our RT scratch buffer capacity.
-        if (static_cast<size_t>(pwBuf->requested) > self->m_pwSendTmpL.size()) {
-            self->m_bufferMismatch.store(true, std::memory_order_release);
+    const uint32_t nFrames = std::min<uint32_t>(maxFrames, reqFrames);
+
+    // PipeWire's resampler may legitimately request more than maxFrames on the initial priming
+    // cycle (e.g. 8192 + 112 filter taps) and follow up with a short remainder callback.
+    // Chunked RT transfer handles any size up to RING_CAPACITY_FRAMES; only flag mismatch if the
+    // transferable buffer itself exceeds our lock-free ring capacity, and preserve that offending
+    // value without letting subsequent remainder callbacks overwrite m_negotiatedQuantum.
+    if (static_cast<size_t>(nFrames) > RING_CAPACITY_FRAMES) {
+        if (!self->m_bufferMismatch.exchange(true, std::memory_order_acq_rel)) {
+            self->m_negotiatedQuantum.store(nFrames, std::memory_order_release);
+        }
+    } else if (pwBuf->requested > 0 && !self->m_bufferMismatch.load(std::memory_order_acquire)) {
+        struct pw_time pwTime{};
+        uint32_t reportedQuantum = nFrames;
+        if (pw_stream_get_time_n(self->m_sendStream, &pwTime, sizeof(pwTime)) == 0 && pwTime.size > 0) {
+            reportedQuantum = static_cast<uint32_t>(
+                std::min<uint64_t>(pwTime.size, static_cast<uint64_t>(maxFrames)));
+        }
+        if (reportedQuantum > 0) {
+            self->m_negotiatedQuantum.store(reportedQuantum, std::memory_order_release);
         }
     }
 
-    const uint32_t nFrames = std::min<uint32_t>(maxFrames, std::min<uint32_t>(reqFrames, static_cast<uint32_t>(self->m_pwSendTmpL.size())));
-    const size_t read = self->m_sendRing.readPlanar(self->m_pwSendTmpL.data(), self->m_pwSendTmpR.data(), nFrames);
-    for (size_t i = 0; i < read; ++i) {
-        dst[i * 2] = static_cast<float>(self->m_pwSendTmpL[i]);
-        dst[i * 2 + 1] = static_cast<float>(self->m_pwSendTmpR[i]);
-    }
-    if (read < nFrames) {
-        std::memset(dst + read * 2, 0, (static_cast<size_t>(nFrames) - read) * 2 * sizeof(float));
+    const uint32_t writableFrames = static_cast<uint32_t>(
+        std::min<size_t>(nFrames, RING_CAPACITY_FRAMES));
+    size_t remaining = writableFrames;
+    size_t offset = 0;
+    while (remaining > 0) {
+        const size_t chunk = std::min(remaining, self->m_pwSendTmpL.size());
+        const size_t read = self->m_sendRing.readPlanar(
+            self->m_pwSendTmpL.data(), self->m_pwSendTmpR.data(), chunk);
+        float* outPtr = dst + (offset * 2);
+        for (size_t i = 0; i < read; ++i) {
+            outPtr[i * 2] = static_cast<float>(self->m_pwSendTmpL[i]);
+            outPtr[i * 2 + 1] = static_cast<float>(self->m_pwSendTmpR[i]);
+        }
+        if (read < chunk) {
+            std::memset(outPtr + read * 2, 0, (chunk - read) * 2 * sizeof(float));
+        }
+        offset += chunk;
+        remaining -= chunk;
     }
 
     spaBuf->datas[0].chunk->offset = 0;
     spaBuf->datas[0].chunk->stride = static_cast<int32_t>(sizeof(float) * 2);
-    spaBuf->datas[0].chunk->size = nFrames * static_cast<uint32_t>(sizeof(float) * 2);
+    spaBuf->datas[0].chunk->size = writableFrames * static_cast<uint32_t>(sizeof(float) * 2);
     pw_stream_queue_buffer(self->m_sendStream, pwBuf);
 }
 
@@ -1082,12 +1109,19 @@ void PipeWireInsertTransport::onReturnProcess(void* data)
     const float* src = static_cast<const float*>(spaBuf->datas[0].data);
     if (src && spaBuf->datas[0].chunk) {
         const uint32_t availFrames = spaBuf->datas[0].chunk->size / static_cast<uint32_t>(sizeof(float) * 2);
-        const uint32_t nFrames = std::min<uint32_t>(availFrames, static_cast<uint32_t>(self->m_pwRetTmpL.size()));
-        for (size_t i = 0; i < nFrames; ++i) {
-            self->m_pwRetTmpL[i] = static_cast<double>(src[i * 2]);
-            self->m_pwRetTmpR[i] = static_cast<double>(src[i * 2 + 1]);
+        size_t remaining = availFrames;
+        size_t offset = 0;
+        while (remaining > 0) {
+            const size_t chunk = std::min(remaining, self->m_pwRetTmpL.size());
+            const float* inPtr = src + (offset * 2);
+            for (size_t i = 0; i < chunk; ++i) {
+                self->m_pwRetTmpL[i] = static_cast<double>(inPtr[i * 2]);
+                self->m_pwRetTmpR[i] = static_cast<double>(inPtr[i * 2 + 1]);
+            }
+            self->m_returnRing.writePlanar(self->m_pwRetTmpL.data(), self->m_pwRetTmpR.data(), chunk);
+            offset += chunk;
+            remaining -= chunk;
         }
-        self->m_returnRing.writePlanar(self->m_pwRetTmpL.data(), self->m_pwRetTmpR.data(), nFrames);
     }
 
     pw_stream_queue_buffer(self->m_returnStream, pwBuf);
