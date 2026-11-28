@@ -152,6 +152,7 @@ private slots:
     void testPhase1GapFixesFolderAndTransport();
     void testKWeightingSampleRatesAndGatedLufs();
     void testPlayheadAdvancesInSourceFramesUnderResampling();
+    void testSeekWhileWorkerAtEofWaitsForCompletion();
     void cleanupTestCase();
 
 private:
@@ -2678,6 +2679,67 @@ void TestReferenceDecks::testPlayheadAdvancesInSourceFramesUnderResampling()
         QVERIFY2(std::abs(posAfterRatePlay - (posBeforeRatePlay + 11025)) <= 4,
                  qPrintable(QString("44.1k@48k after rate change +0.25s expected ~%1, got %2")
                                 .arg(posBeforeRatePlay + 11025).arg(posAfterRatePlay)));
+    }
+}
+
+void TestReferenceDecks::testSeekWhileWorkerAtEofWaitsForCompletion()
+{
+    // Regression test: short 1.0s 44.1 kHz track fits entirely in the 262,144-frame ring buffer
+    // even when resampled to 96 kHz (96,000 graph frames), so the worker reaches m_isEof == true
+    // well before playback finishes. seekWithResult() must NOT short-circuit on stale m_isEof.
+    const QString wavShort = createSyntheticWav("seek_eof_44k_1s.wav", 44100.0, 44100);
+    QVERIFY(!wavShort.isEmpty());
+
+    ReferenceDeck deck('A');
+    QVERIFY(deck.loadTrack(wavShort.toStdString(), 96000.0));
+    deck.play();
+
+    auto waitForWorkerEof = [&]() -> bool {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!deck.worker().isEof() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return deck.worker().isEof();
+    };
+
+    auto renderExact = [&](size_t totalGraphFrames) -> size_t {
+        std::vector<double> bufL(1024, 0.0), bufR(1024, 0.0);
+        size_t gotTotal = 0;
+        int retries = 0;
+        while (gotTotal < totalGraphFrames && retries < 200) {
+            const size_t want = std::min<size_t>(1024, totalGraphFrames - gotTotal);
+            const size_t got = deck.renderBlock(bufL.data(), bufR.data(), want);
+            gotTotal += got;
+            if (got < want) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                ++retries;
+            }
+        }
+        return gotTotal;
+    };
+
+    // Repeat several times from guaranteed worker-EOF state to catch any race between
+    // seekWithResult() returning and WorkerCommandType::Seek resetting m_graphFramesConsumed.
+    for (int iter = 0; iter < 5; ++iter) {
+        QVERIFY2(waitForWorkerEof(), "Worker should pre-decode 1s track to EOF");
+        const int64_t target = (iter % 2 == 0) ? 22050 : 11025;
+        const auto seekRes = deck.seekWithResult(target);
+        QVERIFY(seekRes.success);
+        QVERIFY2(std::abs(seekRes.actualFrame - target) <= 64,
+                 qPrintable(QString("iter=%1 actualFrame expected ~%2, got %3")
+                                .arg(iter).arg(target).arg(seekRes.actualFrame)));
+
+        const int64_t afterSeek = deck.playhead();
+        QVERIFY2(std::abs(afterSeek - target) <= 64,
+                 qPrintable(QString("iter=%1 afterSeek expected ~%2, got %3")
+                                .arg(iter).arg(target).arg(afterSeek)));
+
+        // Render 24,000 graph frames @ 96 kHz (= 0.25s = 11,025 source frames @ 44.1 kHz)
+        QCOMPARE(renderExact(24000), size_t(24000));
+        const int64_t posAfter = deck.playhead();
+        QVERIFY2(std::abs(posAfter - (afterSeek + 11025)) <= 4,
+                 qPrintable(QString("iter=%1 playhead after +0.25s expected ~%2, got %3")
+                                .arg(iter).arg(afterSeek + 11025).arg(posAfter)));
     }
 }
 

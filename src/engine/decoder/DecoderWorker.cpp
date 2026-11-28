@@ -468,20 +468,22 @@ SeekResult DecoderWorker::seekWithResult(int64_t targetFrame) noexcept {
     m_cmdCv.notify_one();
   }
 
-  // Wait briefly for worker to process seek and prime buffer with at least 256
-  // frames
-  bool timedOut = false;
+  // Wait for worker to process seek and prime buffer. Every exit path of
+  // WorkerCommandType::Seek publishes m_seekCompleted = seq (including EOF/error);
+  // never short-circuit on m_isEof because pre-decoding a short track can reach
+  // EOF before this seek command is even dequeued.
   auto start = std::chrono::steady_clock::now();
   while (m_seekCompleted.load(std::memory_order_acquire) < seq &&
-         !m_isEof.load(std::memory_order_acquire)) {
+         m_running.load(std::memory_order_acquire)) {
     std::this_thread::yield();
     if (std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start)
-            .count() > 50.0) {
-      timedOut = true;
+            .count() > 250.0) {
       break;
     }
   }
+  const bool timedOut =
+      (m_seekCompleted.load(std::memory_order_acquire) < seq);
 
   if (timedOut) {
     res.success = false;
