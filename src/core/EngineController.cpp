@@ -5965,6 +5965,17 @@ void EngineController::calibrateInsertLatency() {
 
   auto &bridge = m_insertNode->bridge();
   const auto st = bridge.state();
+  if (m_directModeEnabled.load(std::memory_order_acquire)) {
+    log::LogService::instance().log(
+        QStringLiteral("ExternalInsert"), QStringLiteral("CalibrateLatency"),
+        QStringLiteral("Failed"),
+        QStringLiteral(
+            "Cannot calibrate latency while Direct Mode is enabled."),
+        QStringLiteral("InsertBridge"),
+        QString::fromStdString(bridge.config().clientName));
+    emit externalInsertStatusChanged();
+    return;
+  }
   if (!engine::insert::ExternalInsertBridge::isOperationalState(st) ||
       !bridge.isTransportLiveConnected()) {
     log::LogService::instance().log(

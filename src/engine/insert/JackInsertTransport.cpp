@@ -245,6 +245,7 @@ bool JackInsertTransport::configureAndConnect(const ExternalPortInfo& target,
         std::fill_n(m_pwSendTmpL.data(), primeFrames, 0.0);
         std::fill_n(m_pwSendTmpR.data(), primeFrames, 0.0);
         m_sendRing.writePlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), primeFrames);
+        m_returnRing.writePlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), primeFrames);
     }
 
     auto failAndCleanup = [this](const std::string& msg) {
@@ -292,6 +293,7 @@ bool JackInsertTransport::configureAndConnect(const ExternalPortInfo& target,
         std::fill_n(m_pwSendTmpL.data(), extra, 0.0);
         std::fill_n(m_pwSendTmpR.data(), extra, 0.0);
         m_sendRing.writePlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), extra);
+        m_returnRing.writePlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), extra);
     }
 
     jack_set_process_callback(m_client, &JackInsertTransport::onProcessCallback, this);
@@ -389,6 +391,12 @@ int JackInsertTransport::onProcessCallback(uint32_t nframes, void* arg)
     const auto* retL = static_cast<const float*>(jack_port_get_buffer(self->m_returnPortL, static_cast<jack_nframes_t>(nframes)));
     const auto* retR = static_cast<const float*>(jack_port_get_buffer(self->m_returnPortR, static_cast<jack_nframes_t>(nframes)));
     if (!sendL || !sendR || !retL || !retR) {
+        return 0;
+    }
+
+    if (!self->m_connected.load(std::memory_order_acquire)) {
+        std::memset(sendL, 0, static_cast<size_t>(nframes) * sizeof(float));
+        std::memset(sendR, 0, static_cast<size_t>(nframes) * sizeof(float));
         return 0;
     }
 

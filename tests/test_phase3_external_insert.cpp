@@ -1928,7 +1928,9 @@ void TestPhase3ExternalInsert::
     QCOMPARE(repCal.spreadFrames, int64_t(0));
   }
 
-  // 6. Master Chain Global Bypass for 50 quanta must also preserve 3072 frames
+  // 6. Master Chain Global Bypass for 50 quanta must preserve 3072 frames, AND
+  //    calibration started DURING Global Bypass must complete immediately
+  //    without waiting for Global Bypass to be disengaged.
   {
     desk32::engine::dsp::DspCommand cmd;
     cmd.type = desk32::engine::dsp::DspCommandType::SetGlobalBypass;
@@ -1938,6 +1940,15 @@ void TestPhase3ExternalInsert::
     for (int i = 0; i < 50; ++i) {
       runAudioAndGraphBlock(false, 0.3);
     }
+
+    // Calibrate WHILE Global Bypass is still ON (must complete and stay dry)
+    QVERIFY(pipeline.isMasterGlobalBypassed());
+    const auto duringGlobalBypass = runThreeSampleCalibration();
+    QVERIFY(pipeline.isMasterGlobalBypassed());
+    QCOMPARE(duringGlobalBypass.confidence, LatencyConfidence::High);
+    QCOMPARE(duringGlobalBypass.recommendedFrames, kExpectedLatency);
+    QCOMPARE(duringGlobalBypass.spreadFrames, int64_t(0));
+
     cmd.boolFlag1 = 0;
     QVERIFY(pipeline.paramQueue().push(cmd));
     for (int i = 0; i < 4; ++i) {

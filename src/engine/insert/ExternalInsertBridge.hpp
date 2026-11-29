@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <chrono>
@@ -829,7 +830,41 @@ public:
         m_returnPeak.store(0.0, std::memory_order_relaxed);
 
         const bool hasMock = (m_activeMock && m_activeMock->func);
-        if (!hasMock && tr && tr->isConnected()) {
+        const bool hasLiveTransport = (!hasMock && tr && tr->isConnected());
+        const bool probeActive = m_probeActive.load(std::memory_order_acquire);
+        const bool holdMute = m_calibrationHoldMute.load(std::memory_order_acquire);
+
+        if ((probeActive || holdMute) && (hasMock || hasLiveTransport)) {
+            // Allow isolated latency calibration probes to run to completion even while
+            // Global DSP Bypass or node bypass is active, without touching dry program buffers.
+            const uint64_t baseFrame = m_totalFramesProcessed.load(std::memory_order_relaxed);
+            if (probeActive) {
+                size_t remaining = frames;
+                size_t offset = 0;
+                while (remaining > 0) {
+                    const size_t chunk = std::min(remaining, m_bypassProbeBufL.size());
+                    runIsolatedProbeBlock(m_bypassProbeBufL.data(), m_bypassProbeBufR.data(),
+                                          chunk, baseFrame + offset, hasMock, tr);
+                    offset += chunk;
+                    remaining -= chunk;
+                }
+            } else if (hasLiveTransport) {
+                (void)tr->exchangeSilence(frames);
+            } else {
+                size_t remaining = frames;
+                while (remaining > 0) {
+                    const size_t chunk = std::min(remaining, m_bypassProbeBufL.size());
+                    std::fill_n(m_bypassProbeBufL.data(), chunk, 0.0);
+                    std::fill_n(m_bypassProbeBufR.data(), chunk, 0.0);
+                    m_activeMock->func(m_bypassProbeBufL.data(), m_bypassProbeBufR.data(), chunk);
+                    remaining -= chunk;
+                }
+            }
+            m_totalFramesProcessed.store(baseFrame + frames, std::memory_order_release);
+            return;
+        }
+
+        if (hasLiveTransport) {
             (void)tr->exchangeSilence(frames);
         }
     }
@@ -887,15 +922,12 @@ public:
 
         if (m_isBypassed.load(std::memory_order_acquire) ||
             !isOperationalState(curState)) {
-            // Passthrough (dry); keep connected live transport rings phase-locked with silence
+            // Passthrough (dry); keep connected live transport rings phase-locked
+            // and allow isolated calibration probes to complete while bypassed.
             m_sendPeak.store(0.0, std::memory_order_relaxed);
             m_returnPeak.store(0.0, std::memory_order_relaxed);
             if (isOperationalState(curState)) {
-                const bool hasMock = (m_activeMock && m_activeMock->func);
-                if (auto* tr = m_rtTransport.load(std::memory_order_acquire);
-                    !hasMock && tr && tr->isConnected()) {
-                    (void)tr->exchangeSilence(frames);
-                }
+                maintainBypassedTransport(frames);
             }
             return;
         }
@@ -915,72 +947,10 @@ public:
         const bool hasLiveTransport = (!hasMock && tr && tr->isConnected());
 
         if (probeActive && (hasMock || hasLiveTransport)) {
-            // Silent isolated impulse probe: prevents program audio from corrupting peak/SNR and keeps monitors silent.
-            std::fill_n(inOutLeft, frames, 0.0);
-            std::fill_n(inOutRight, frames, 0.0);
-            const uint64_t sendFrame = m_probeSendFrame.load(std::memory_order_relaxed);
-            for (size_t i = 0; i < frames; ++i) {
-                if (baseFrame + i == sendFrame) {
-                    inOutLeft[i] = 0.9;
-                    inOutRight[i] = 0.9;
-                }
-            }
-
-            bool processedOk = false;
-            if (hasMock) {
-                m_activeMock->func(inOutLeft, inOutRight, frames);
-                processedOk = true;
-            } else {
-                processedOk = tr->exchangeBlock(inOutLeft, inOutRight, frames);
-            }
-
-            if (processedOk) {
-                for (size_t i = 0; i < frames; ++i) {
-                    const uint64_t f = baseFrame + i;
-                    if (f > sendFrame) {
-                        const double mag = std::max(std::abs(inOutLeft[i]), std::abs(inOutRight[i]));
-                        const double energy = 0.5 * (inOutLeft[i] * inOutLeft[i] + inOutRight[i] * inOutRight[i]);
-                        m_probeEnergySqSum += energy;
-                        ++m_probeSampleCount;
-                        if (mag > m_probePeakAmp) {
-                            m_probePeakAmp = mag;
-                            m_probePeakFrame = f;
-                        }
-                    }
-                }
-            }
-
+            runIsolatedProbeBlock(inOutLeft, inOutRight, frames, baseFrame, hasMock, tr);
             // Mute probe audio before sending downstream to speakers/headphones
             std::fill_n(inOutLeft, frames, 0.0);
             std::fill_n(inOutRight, frames, 0.0);
-
-            const uint64_t endFrame = baseFrame + frames;
-            const uint64_t captureEnd = m_probeCaptureEndFrame.load(std::memory_order_relaxed);
-            const uint64_t timeoutEnd = m_probeTimeoutFrame.load(std::memory_order_relaxed);
-            if ((endFrame >= captureEnd && m_probePeakAmp >= 0.05) || endFrame >= timeoutEnd) {
-                if (m_probePeakAmp >= 0.05 && m_probePeakFrame > sendFrame) {
-                    const int64_t delayFrames = static_cast<int64_t>(m_probePeakFrame - sendFrame);
-                    const double peakSq = 0.5 * (m_probePeakAmp * m_probePeakAmp);
-                    const double residualSq = std::max(0.0, m_probeEnergySqSum - peakSq);
-                    const double residualCount = static_cast<double>(std::max<uint64_t>(1, m_probeSampleCount > 1 ? (m_probeSampleCount - 1) : 1));
-                    const double noiseFloor = std::max(1e-7, std::sqrt(residualSq / residualCount));
-                    const double snrDb = 20.0 * std::log10(m_probePeakAmp / noiseFloor);
-                    const double sr = std::max(1.0, m_engineSampleRate.load(std::memory_order_acquire));
-
-                    m_probeMeasuredFrames.store(delayFrames, std::memory_order_release);
-                    m_probeMeasuredSnrDb.store(snrDb, std::memory_order_release);
-                    m_measuredLatencyFrames.store(delayFrames, std::memory_order_release);
-                    m_measuredLatencyMs.store((static_cast<double>(delayFrames) / sr) * 1000.0, std::memory_order_release);
-                    m_latencySource.store(hasMock ? LatencySource::SimulatedMock : LatencySource::HardwareMeasured,
-                                          std::memory_order_release);
-                    m_probeTimedOut.store(false, std::memory_order_release);
-                    m_probeResultReady.store(true, std::memory_order_release);
-                } else {
-                    m_probeTimedOut.store(true, std::memory_order_release);
-                    m_probeResultReady.store(false, std::memory_order_release);
-                }
-                m_probeActive.store(false, std::memory_order_release);
-            }
         } else if (holdMute && (hasMock || hasLiveTransport)) {
             // Keep flushing silence through external host during inter-probe intervals / pre-settle
             // so no program audio bursts leak into Carla or corrupt subsequent impulse probes.
@@ -1130,6 +1100,76 @@ public:
     }
 
 private:
+    /// RT-safe isolated impulse probe execution shared by process() and maintainBypassedTransport().
+    void runIsolatedProbeBlock(double* bufL,
+                               double* bufR,
+                               size_t frames,
+                               uint64_t baseFrame,
+                               bool hasMock,
+                               IExternalInsertTransport* tr) noexcept {
+        std::fill_n(bufL, frames, 0.0);
+        std::fill_n(bufR, frames, 0.0);
+        const uint64_t sendFrame = m_probeSendFrame.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < frames; ++i) {
+            if (baseFrame + i == sendFrame) {
+                bufL[i] = 0.9;
+                bufR[i] = 0.9;
+            }
+        }
+
+        bool processedOk = false;
+        if (hasMock) {
+            m_activeMock->func(bufL, bufR, frames);
+            processedOk = true;
+        } else if (tr) {
+            processedOk = tr->exchangeBlock(bufL, bufR, frames);
+        }
+
+        if (processedOk) {
+            for (size_t i = 0; i < frames; ++i) {
+                const uint64_t f = baseFrame + i;
+                if (f > sendFrame) {
+                    const double mag = std::max(std::abs(bufL[i]), std::abs(bufR[i]));
+                    const double energy = 0.5 * (bufL[i] * bufL[i] + bufR[i] * bufR[i]);
+                    m_probeEnergySqSum += energy;
+                    ++m_probeSampleCount;
+                    if (mag > m_probePeakAmp) {
+                        m_probePeakAmp = mag;
+                        m_probePeakFrame = f;
+                    }
+                }
+            }
+        }
+
+        const uint64_t endFrame = baseFrame + frames;
+        const uint64_t captureEnd = m_probeCaptureEndFrame.load(std::memory_order_relaxed);
+        const uint64_t timeoutEnd = m_probeTimeoutFrame.load(std::memory_order_relaxed);
+        if ((endFrame >= captureEnd && m_probePeakAmp >= 0.05) || endFrame >= timeoutEnd) {
+            if (m_probePeakAmp >= 0.05 && m_probePeakFrame > sendFrame) {
+                const int64_t delayFrames = static_cast<int64_t>(m_probePeakFrame - sendFrame);
+                const double peakSq = 0.5 * (m_probePeakAmp * m_probePeakAmp);
+                const double residualSq = std::max(0.0, m_probeEnergySqSum - peakSq);
+                const double residualCount = static_cast<double>(std::max<uint64_t>(1, m_probeSampleCount > 1 ? (m_probeSampleCount - 1) : 1));
+                const double noiseFloor = std::max(1e-7, std::sqrt(residualSq / residualCount));
+                const double snrDb = 20.0 * std::log10(m_probePeakAmp / noiseFloor);
+                const double sr = std::max(1.0, m_engineSampleRate.load(std::memory_order_acquire));
+
+                m_probeMeasuredFrames.store(delayFrames, std::memory_order_release);
+                m_probeMeasuredSnrDb.store(snrDb, std::memory_order_release);
+                m_measuredLatencyFrames.store(delayFrames, std::memory_order_release);
+                m_measuredLatencyMs.store((static_cast<double>(delayFrames) / sr) * 1000.0, std::memory_order_release);
+                m_latencySource.store(hasMock ? LatencySource::SimulatedMock : LatencySource::HardwareMeasured,
+                                      std::memory_order_release);
+                m_probeTimedOut.store(false, std::memory_order_release);
+                m_probeResultReady.store(true, std::memory_order_release);
+            } else {
+                m_probeTimedOut.store(true, std::memory_order_release);
+                m_probeResultReady.store(false, std::memory_order_release);
+            }
+            m_probeActive.store(false, std::memory_order_release);
+        }
+    }
+
     void recomputeCalibrationCandidateLocked() {
         m_calCandidate.sessionActive = true;
         m_calCandidate.confirmed = false;
@@ -1208,6 +1248,8 @@ private:
     uint64_t m_probePeakFrame{0};
     double m_probeEnergySqSum{0.0};
     uint64_t m_probeSampleCount{0};
+    std::array<double, 1024> m_bypassProbeBufL{};
+    std::array<double, 1024> m_bypassProbeBufR{};
     std::atomic<int64_t> m_measuredLatencyFrames{-1};
     std::atomic<double> m_measuredLatencyMs{-1.0};
     std::atomic<uint32_t> m_reportedLatencyFrames{0};

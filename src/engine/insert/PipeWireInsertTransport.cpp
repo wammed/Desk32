@@ -405,8 +405,9 @@ bool PipeWireInsertTransport::configureAndConnect(const ExternalPortInfo& target
         return completeSimulationConnect();
     }
 
-    // Pre-prime silence into send ring to absorb cycle-ordering jitter and differing
-    // PipeWire / PipeWire-JACK quanta (e.g. engine 256 vs Carla 1024) without startup underruns.
+    // Pre-prime 1 quantum of silence into BOTH send and return rings (while callbacks stay
+    // gated by !m_connected until links are ready) so startup latency is 100% deterministic
+    // regardless of Audio Thread vs PipeWire Thread wake-up order, with zero startup underruns.
     const size_t primeFrames = std::min<size_t>(
         std::max<size_t>(m_expectedBufferSize, target.bufferSize),
         m_pwSendTmpL.size());
@@ -414,6 +415,7 @@ bool PipeWireInsertTransport::configureAndConnect(const ExternalPortInfo& target
         std::fill_n(m_pwSendTmpL.data(), primeFrames, 0.0);
         std::fill_n(m_pwSendTmpR.data(), primeFrames, 0.0);
         m_sendRing.writePlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), primeFrames);
+        m_returnRing.writePlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), primeFrames);
     }
 
     auto failAndCleanup = [this](const std::string& msg) {
@@ -1073,22 +1075,26 @@ void PipeWireInsertTransport::onSendProcess(void* data)
 
     const uint32_t writableFrames = static_cast<uint32_t>(
         std::min<size_t>(nFrames, RING_CAPACITY_FRAMES));
-    size_t remaining = writableFrames;
-    size_t offset = 0;
-    while (remaining > 0) {
-        const size_t chunk = std::min(remaining, self->m_pwSendTmpL.size());
-        const size_t read = self->m_sendRing.readPlanar(
-            self->m_pwSendTmpL.data(), self->m_pwSendTmpR.data(), chunk);
-        float* outPtr = dst + (offset * 2);
-        for (size_t i = 0; i < read; ++i) {
-            outPtr[i * 2] = static_cast<float>(self->m_pwSendTmpL[i]);
-            outPtr[i * 2 + 1] = static_cast<float>(self->m_pwSendTmpR[i]);
+    if (!self->m_connected.load(std::memory_order_acquire)) {
+        std::memset(dst, 0, static_cast<size_t>(writableFrames) * 2 * sizeof(float));
+    } else {
+        size_t remaining = writableFrames;
+        size_t offset = 0;
+        while (remaining > 0) {
+            const size_t chunk = std::min(remaining, self->m_pwSendTmpL.size());
+            const size_t read = self->m_sendRing.readPlanar(
+                self->m_pwSendTmpL.data(), self->m_pwSendTmpR.data(), chunk);
+            float* outPtr = dst + (offset * 2);
+            for (size_t i = 0; i < read; ++i) {
+                outPtr[i * 2] = static_cast<float>(self->m_pwSendTmpL[i]);
+                outPtr[i * 2 + 1] = static_cast<float>(self->m_pwSendTmpR[i]);
+            }
+            if (read < chunk) {
+                std::memset(outPtr + read * 2, 0, (chunk - read) * 2 * sizeof(float));
+            }
+            offset += chunk;
+            remaining -= chunk;
         }
-        if (read < chunk) {
-            std::memset(outPtr + read * 2, 0, (chunk - read) * 2 * sizeof(float));
-        }
-        offset += chunk;
-        remaining -= chunk;
     }
 
     spaBuf->datas[0].chunk->offset = 0;
@@ -1107,7 +1113,7 @@ void PipeWireInsertTransport::onReturnProcess(void* data)
 
     struct spa_buffer* spaBuf = pwBuf->buffer;
     const float* src = static_cast<const float*>(spaBuf->datas[0].data);
-    if (src && spaBuf->datas[0].chunk) {
+    if (self->m_connected.load(std::memory_order_acquire) && src && spaBuf->datas[0].chunk) {
         const uint32_t availFrames = spaBuf->datas[0].chunk->size / static_cast<uint32_t>(sizeof(float) * 2);
         size_t remaining = availFrames;
         size_t offset = 0;
