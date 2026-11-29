@@ -839,7 +839,10 @@ Rectangle {
                                             // already tells them if Listening Correction is applied. Default engages
                                             // Render Monitor Path per §5.11.5.
                                             if (!EngineController.auditionRenderedFile(renderRoot.auditionDeck, modelData)) {
-                                                auditionErr.text = qsTr("Audition failed (deck locked or file unreadable). See Log Tab.")
+                                                var audErr = EngineController.lastTrackLoadError()
+                                                auditionErr.text = audErr && audErr.length > 0
+                                                    ? audErr
+                                                    : qsTr("Audition failed (deck locked or file unreadable). See Log Tab.")
                                             } else {
                                                 auditionErr.text = ""
                                             }

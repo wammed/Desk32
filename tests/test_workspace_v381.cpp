@@ -104,6 +104,7 @@ private slots:
   void testWorkspaceAuditStereoOnlySelfCopyExternalAddAndLogOnlyIndex();
   void testUnregisterWorkspaceLifecycle();
   void testMissingOpenWorkspaceRootFailSafe();
+  void testTrackLoadSymlinkAndNonStereoErrorReporting();
 
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -1267,6 +1268,148 @@ void TestWorkspaceV381::testMissingOpenWorkspaceRootFailSafe() {
 
   // Clean up registry entry
   QVERIFY(ws.unregisterWorkspaceFromUi(wsRoot));
+}
+
+void TestWorkspaceV381::testTrackLoadSymlinkAndNonStereoErrorReporting() {
+  auto &ws = WorkspaceManager::instance();
+  EngineController &ctrl = EngineController::instance();
+  QVERIFY(ctrl.initialize(true));
+
+  const QString srcDir = m_tempDir->filePath("load_err_src");
+  const QString wsDir = m_tempDir->filePath("load_err_ws");
+  const QString symOnlyDir = m_tempDir->filePath("load_err_sym_only");
+  QDir().mkpath(srcDir);
+  QDir().mkpath(wsDir);
+  QDir().mkpath(symOnlyDir);
+
+  const QString stereoWav = srcDir + "/stereo_ok.wav";
+  QVERIFY(createTestWav(stereoWav, 48000.0, 24000));
+
+  const QString monoWav = srcDir + "/mono_bad.wav";
+  {
+    QProcess ff;
+    ff.start(QStringLiteral("ffmpeg"),
+             {QStringLiteral("-y"), QStringLiteral("-v"),
+              QStringLiteral("quiet"), QStringLiteral("-f"),
+              QStringLiteral("lavfi"), QStringLiteral("-i"),
+              QStringLiteral("sine=frequency=440:duration=0.2"),
+              QStringLiteral("-ar"), QStringLiteral("48000"),
+              QStringLiteral("-ac"), QStringLiteral("1"), monoWav});
+    QVERIFY(ff.waitForFinished(10000) && ff.exitCode() == 0);
+  }
+
+  const QString corruptWav = srcDir + "/corrupt_bad.wav";
+  {
+    QFile f(corruptWav);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("NOT_A_VALID_AUDIO_FILE_PAYLOAD");
+    f.close();
+  }
+
+  const QString extSymWav = srcDir + "/ext_symlink.wav";
+  QVERIFY(QFile::link(stereoWav, extSymWav));
+
+  // 1. Direct loadTrack on symlink -> rejected with ErrorCode::TrackSymlinkRejected (1004)
+  QSignalSpy failSpy(&ctrl, &EngineController::deckLoadFailed);
+  QVERIFY(!ctrl.loadTrack("A", extSymWav));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackSymlinkRejected);
+  QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("symbolic link"),
+                                             Qt::CaseInsensitive));
+  QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("1004")));
+  QCOMPARE(failSpy.count(), 1);
+  QCOMPARE(failSpy.takeFirst()[2].toInt(), ErrorCode::TrackSymlinkRejected);
+
+  LogService::instance().flush();
+  {
+    QVariantMap filter;
+    filter["category"] = QStringLiteral("Deck");
+    filter["operation"] = QStringLiteral("LoadTrack");
+    filter["status"] = QStringLiteral("Failed");
+    filter["search"] = QStringLiteral("ext_symlink.wav");
+    QTRY_VERIFY_WITH_TIMEOUT(!LogService::instance().fetchLogs(filter).isEmpty(),
+                             3000);
+    const QVariantMap ev =
+        LogService::instance().fetchLogs(filter).first().toMap();
+    QCOMPARE(ev.value("errorCode").toInt(), ErrorCode::TrackSymlinkRejected);
+    QVERIFY(ev.value("message").toString().contains(QStringLiteral("symbolic link"),
+                                                    Qt::CaseInsensitive));
+    const QJsonObject det =
+        QJsonDocument::fromJson(ev.value("detailsJson").toString().toUtf8())
+            .object();
+    QCOMPARE(det.value("stage").toString(), QStringLiteral("symlink_check"));
+    QCOMPARE(det.value("reason").toString(), QStringLiteral("symlink_rejected"));
+    QCOMPARE(det.value("is_symlink").toBool(), true);
+    QCOMPARE(det.value("file_exists").toBool(), true);
+    QCOMPARE(det.value("symlink_target").toString(), stereoWav);
+  }
+
+  // 2. Workspace-internal symlink via loadWorkspaceTrack & loadTrack -> rejected with 1004
+  QString err;
+  QVERIFY2(ws.registerAndOpenWorkspace(wsDir, err), qPrintable(err));
+  const QString wsSymWav = wsDir + "/ws_symlink.wav";
+  QVERIFY(QFile::link(stereoWav, wsSymWav));
+  QVERIFY(!ctrl.loadWorkspaceTrack("A", "ws_symlink.wav"));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackSymlinkRejected);
+  QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("symbolic link"),
+                                             Qt::CaseInsensitive));
+  QCOMPARE(failSpy.count(), 1);
+  failSpy.clear();
+
+  // 3. Folder session on symlink folder & symlink-only folder -> rejected with 1004
+  const QString symFolder = m_tempDir->filePath("load_err_sym_folder");
+  QVERIFY(QFile::link(srcDir, symFolder));
+  QVERIFY(!ctrl.startFolderSession("B", symFolder));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackSymlinkRejected);
+  QCOMPARE(failSpy.count(), 1);
+  failSpy.clear();
+
+  const QString symOnlyFile = symOnlyDir + "/01_only_sym.wav";
+  QVERIFY(QFile::link(stereoWav, symOnlyFile));
+  QVERIFY(!ctrl.startFolderSession("B", symOnlyDir));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackSymlinkRejected);
+  QCOMPARE(failSpy.count(), 1);
+  failSpy.clear();
+
+  // 4. Non-stereo track load -> rejected with ErrorCode::TrackNonStereoRejected (1005)
+  QVERIFY(!ctrl.loadTrack("A", monoWav));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackNonStereoRejected);
+  QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("1005")));
+  QCOMPARE(failSpy.count(), 1);
+  failSpy.clear();
+  LogService::instance().flush();
+  {
+    QVariantMap filter;
+    filter["category"] = QStringLiteral("Deck");
+    filter["operation"] = QStringLiteral("LoadTrack");
+    filter["status"] = QStringLiteral("Failed");
+    filter["search"] = QStringLiteral("mono_bad.wav");
+    QTRY_VERIFY_WITH_TIMEOUT(!LogService::instance().fetchLogs(filter).isEmpty(),
+                             3000);
+    const QVariantMap ev =
+        LogService::instance().fetchLogs(filter).first().toMap();
+    QCOMPARE(ev.value("errorCode").toInt(), ErrorCode::TrackNonStereoRejected);
+    const QJsonObject det =
+        QJsonDocument::fromJson(ev.value("detailsJson").toString().toUtf8())
+            .object();
+    QCOMPARE(det.value("stage").toString(), QStringLiteral("format_check"));
+    QCOMPARE(det.value("reason").toString(),
+             QStringLiteral("non_stereo_rejected"));
+    QCOMPARE(det.value("is_symlink").toBool(), false);
+  }
+
+  // 5. Corrupt file load -> stays ErrorCode::TrackOpenFailed (1001), clearly distinct from 1004/1005
+  QVERIFY(!ctrl.loadTrack("A", corruptWav));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackOpenFailed);
+  QCOMPARE(failSpy.count(), 1);
+  failSpy.clear();
+
+  // 6. Regular stereo file loads cleanly and clears lastTrackLoadError
+  QVERIFY(ctrl.loadTrack("A", stereoWav));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), 0);
+  QVERIFY(ctrl.lastTrackLoadError().isEmpty());
+
+  ctrl.stop("A");
+  QVERIFY(ws.unregisterWorkspaceFromUi(wsDir));
 }
 
 QTEST_GUILESS_MAIN(TestWorkspaceV381)

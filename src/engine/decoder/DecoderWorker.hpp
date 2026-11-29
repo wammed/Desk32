@@ -182,6 +182,7 @@ public:
     void simulateMidStreamDecodeErrorForTesting(const std::string& msg = "Simulated mid-stream decode error");
     void reloadMetadata();
     [[nodiscard]] std::string lastDecodeErrorMessage() const;
+    [[nodiscard]] std::string lastOpenError() const;
     [[nodiscard]] uint64_t eofEpoch() const noexcept { return m_eofEpoch.load(std::memory_order_acquire); }
     [[nodiscard]] uint64_t eofRequestId() const noexcept { return m_eofRequestId.load(std::memory_order_acquire); }
     [[nodiscard]] int64_t eofEmittedTimestampMs() const noexcept { return m_eofEmittedTimestampMs.load(std::memory_order_acquire); }
@@ -286,6 +287,7 @@ private:
     WorkerTrackInfo m_trackInfo;
     std::shared_ptr<const metadata::TrackMetadata> m_metadata;
     std::string m_lastDecodeErrorMessage;
+    std::string m_lastOpenError;
 
     // Lock-free Ring Buffer between Worker Thread (Producer) and Audio Thread (Consumer)
     buffer::PcmRingBuffer m_ringBuffer{buffer::PcmRingBuffer::DEFAULT_CAPACITY_FRAMES};

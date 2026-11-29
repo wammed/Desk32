@@ -159,7 +159,16 @@ ApplicationWindow {
             if (localPath.indexOf("file://") === 0) {
                 localPath = decodeURIComponent(localPath.substring(7))
             }
-            EngineController.loadTrack(mainWindow.pendingDeckIdForFile, localPath)
+            if (!EngineController.loadTrack(mainWindow.pendingDeckIdForFile, localPath)) {
+                var loadErr = EngineController.lastTrackLoadError()
+                var loadCode = EngineController.lastTrackLoadErrorCode()
+                importErrorPopup.msg = loadErr && loadErr.length > 0
+                    ? loadErr
+                    : qsTr("Failed to load track into Deck %1 (Error %2).")
+                          .arg(mainWindow.pendingDeckIdForFile)
+                          .arg(loadCode || 1001)
+                importErrorPopup.open()
+            }
         }
     }
 
@@ -171,7 +180,16 @@ ApplicationWindow {
             if (localPath.indexOf("file://") === 0) {
                 localPath = decodeURIComponent(localPath.substring(7))
             }
-            EngineController.startFolderSession(mainWindow.pendingDeckIdForFolder, localPath, [])
+            if (!EngineController.startFolderSession(mainWindow.pendingDeckIdForFolder, localPath, [])) {
+                var folderErr = EngineController.lastTrackLoadError()
+                var folderCode = EngineController.lastTrackLoadErrorCode()
+                importErrorPopup.msg = folderErr && folderErr.length > 0
+                    ? folderErr
+                    : qsTr("Failed to start folder session in Deck %1 (Error %2).")
+                          .arg(mainWindow.pendingDeckIdForFolder)
+                          .arg(folderCode || 1001)
+                importErrorPopup.open()
+            }
         }
     }
 

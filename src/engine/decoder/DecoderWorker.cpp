@@ -233,6 +233,7 @@ bool DecoderWorker::openTrack(const std::string &filePath,
     reqId = m_nextRequestId.fetch_add(1, std::memory_order_relaxed);
     m_activeRequestId.store(reqId, std::memory_order_release);
     m_lastOpenStatus.store(OpenStatus::None, std::memory_order_release);
+    m_lastOpenError.clear();
 
     seq = ++m_seekSequence;
     WorkerCommand cmd;
@@ -266,6 +267,7 @@ bool DecoderWorker::openTrack(const std::string &filePath,
     if (m_activeRequestId.compare_exchange_strong(expected, 0,
                                                   std::memory_order_acq_rel)) {
       m_lastOpenStatus.store(OpenStatus::TimedOut, std::memory_order_release);
+      m_lastOpenError = "Track open timed out.";
     }
   }
   return false;
@@ -290,6 +292,7 @@ bool DecoderWorker::openSyntheticTrack(uint64_t totalFrames, double sampleRate,
     reqId = m_nextRequestId.fetch_add(1, std::memory_order_relaxed);
     m_activeRequestId.store(reqId, std::memory_order_release);
     m_lastOpenStatus.store(OpenStatus::None, std::memory_order_release);
+    m_lastOpenError.clear();
 
     seq = ++m_seekSequence;
     WorkerCommand cmd;
@@ -325,6 +328,7 @@ bool DecoderWorker::openSyntheticTrack(uint64_t totalFrames, double sampleRate,
     if (m_activeRequestId.compare_exchange_strong(expected, 0,
                                                   std::memory_order_acq_rel)) {
       m_lastOpenStatus.store(OpenStatus::TimedOut, std::memory_order_release);
+      m_lastOpenError = "Track open timed out.";
     }
   }
   return false;
@@ -783,6 +787,7 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
           m_workerOpenTelem.eofBefore = m_isEof.load(std::memory_order_relaxed);
           m_hasDecodeError.store(false, std::memory_order_release);
           m_lastDecodeErrorMessage.clear();
+          m_lastOpenError.clear();
           m_isEof.store(false, std::memory_order_release);
           m_workerOpenTelem.eofAfter = false;
           m_workerOpenTelem.eofClearedNs = steadyNowNs();
@@ -873,6 +878,7 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
         m_isOpen.store(false, std::memory_order_release);
         m_activeRequestId.store(0, std::memory_order_release);
         m_lastOpenStatus.store(OpenStatus::Failed, std::memory_order_release);
+        m_lastOpenError = dec ? dec->lastError() : std::string();
       }
       m_openPhase.store(static_cast<uint8_t>(OpenTransitionPhase::Idle),
                         std::memory_order_release);
@@ -1429,6 +1435,11 @@ void DecoderWorker::simulateMidStreamDecodeErrorForTesting(const std::string& ms
 std::string DecoderWorker::lastDecodeErrorMessage() const {
   std::lock_guard<std::mutex> lock(m_trackMutex);
   return m_lastDecodeErrorMessage;
+}
+
+std::string DecoderWorker::lastOpenError() const {
+  std::lock_guard<std::mutex> lock(m_trackMutex);
+  return m_lastOpenError;
 }
 
 void DecoderWorker::reloadMetadata() {

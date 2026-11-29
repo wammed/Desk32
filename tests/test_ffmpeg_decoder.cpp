@@ -20,6 +20,7 @@ private slots:
     void testArtworkExclusionDiscipline();
     void testInvalidFilesAndErrorResilience();
     void testNonStereoAudioRejectionAud10();
+    void testSymlinkRejection();
     void cleanupTestCase();
 
 private:
@@ -241,6 +242,23 @@ void TestFFmpegDecoder::testNonStereoAudioRejectionAud10()
     QVERIFY(decoder.isOpen());
     QCOMPARE(decoder.formatInfo().channels, 2u);
     decoder.close();
+    QFile::remove(stereoPath);
+}
+
+void TestFFmpegDecoder::testSymlinkRejection()
+{
+    FFmpegAudioDecoder decoder;
+    QString stereoPath = createSyntheticWav(48000.0, 2, 24000);
+    QVERIFY(!stereoPath.isEmpty());
+    QString symPath = stereoPath + QStringLiteral(".symlink.wav");
+    QFile::remove(symPath);
+    QVERIFY(QFile::link(stereoPath, symPath));
+
+    QVERIFY(!decoder.open(symPath.toStdString()));
+    QVERIFY(!decoder.isOpen());
+    QVERIFY(decoder.lastError().find("Symbolic link") != std::string::npos);
+
+    QFile::remove(symPath);
     QFile::remove(stereoPath);
 }
 

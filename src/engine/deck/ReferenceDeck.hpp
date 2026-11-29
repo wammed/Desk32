@@ -224,6 +224,8 @@ public:
         return std::pow(10.0, m_levelMatchGainDb.load(std::memory_order_acquire) / 20.0);
     }
     [[nodiscard]] bool isLocked() const noexcept { return m_isLocked.load(std::memory_order_acquire); }
+    [[nodiscard]] decoder::OpenStatus lastOpenStatus() const noexcept { return m_worker.lastOpenStatus(); }
+    [[nodiscard]] std::string lastOpenError() const { return m_worker.lastOpenError(); }
 
     [[nodiscard]] TrackInfo trackInfo() const noexcept {
         const auto& wInfo = m_worker.trackInfo();

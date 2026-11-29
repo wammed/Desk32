@@ -324,6 +324,8 @@ public:
     Q_INVOKABLE void setDeckLocked(const QString& deckId, bool locked);
     Q_INVOKABLE bool loadTrack(const QString& deckId, const QString& filePath);
     Q_INVOKABLE bool loadWorkspaceTrack(const QString& deckId, const QString& relativePath);
+    Q_INVOKABLE QString lastTrackLoadError() const;
+    Q_INVOKABLE int lastTrackLoadErrorCode() const noexcept;
     Q_INVOKABLE bool copyDeckTrackToWorkspace(const QString& deckId);
     Q_INVOKABLE void setDeckOffsetFrames(const QString& deckId, qint64 offsetFrames);
     Q_INVOKABLE qint64 getDeckOffsetFrames(const QString& deckId) const;
@@ -570,6 +572,8 @@ signals:
     void deckWorkspaceImportFinished(const QString& deckId, bool ok,
                                      const QString& statusText,
                                      const QString& message);
+    void deckLoadFailed(const QString& deckId, const QString& path,
+                        int errorCode, const QString& message);
     void folderSessionEnded(const QString& deckId, const QString& reason,
                             const QString& folderPath, int trackIndex,
                             int totalTracks);
@@ -694,11 +698,17 @@ private:
     bool findDspNode(const QString& nodeName, uint8_t& outChain, uint8_t& outIndex) const noexcept;
     void updateSourceBitDepthFromActiveDeck();
     void scheduleDeferredSettingsSave();
+    void recordTrackLoadFailure(const QString& deckId, const QString& path,
+                                int32_t errorCode, const QString& message);
+    void clearTrackLoadFailure();
 
     std::atomic<double> m_reverbMaxTailRetentionSeconds{5.0};
     std::atomic<double> m_reverbMaxProcessingTimeMs{0.0};
     mutable std::mutex m_presetReportMutex;
     QVariantMap m_lastPresetImportReport;
+    mutable std::mutex m_trackLoadErrorMutex;
+    QString m_lastTrackLoadError;
+    std::atomic<int32_t> m_lastTrackLoadErrorCode{0};
 
     std::atomic<bool> m_levelMatchInProgress{false};
     std::atomic<bool> m_levelMatchCancel{false};

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <sys/stat.h>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -64,6 +65,19 @@ bool FFmpegAudioDecoder::open(const std::string& filePath)
     cleanup();
     m_filePath = filePath;
     m_lastError.clear();
+
+    // 0. Reject symbolic links upfront (strip trailing slashes for POSIX lstat)
+    {
+        std::string probePath = filePath;
+        while (probePath.size() > 1 && probePath.back() == '/') {
+            probePath.pop_back();
+        }
+        struct stat st{};
+        if (!probePath.empty() && ::lstat(probePath.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+            m_lastError = "Symbolic links are rejected for track loading: " + filePath;
+            return false;
+        }
+    }
 
     // 1. Open media file
     if (avformat_open_input(&m_formatCtx, filePath.c_str(), nullptr, nullptr) < 0) {

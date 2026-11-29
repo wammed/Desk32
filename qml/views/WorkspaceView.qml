@@ -99,7 +99,10 @@ Item {
                 lockRejectedMsg = qsTr("Load rejected: Deck %1 is LOCKED (audio context protected).").arg(id)
                 setNotice(lockRejectedMsg, "error")
             } else {
-                setNotice(qsTr("Failed to load '%1' into Deck %2").arg(relPath).arg(id), "error")
+                var loadErr = EngineController.lastTrackLoadError()
+                setNotice(loadErr && loadErr.length > 0
+                          ? loadErr
+                          : qsTr("Failed to load '%1' into Deck %2").arg(relPath).arg(id), "error")
             }
         }
         return ok
@@ -136,7 +139,10 @@ Item {
                 setNotice(qsTr("Loaded snapshot '%1' into Deck %2").arg(displayName).arg(id), "info")
             }
         } else {
-            setNotice(qsTr("Failed to load '%1' into Deck %2").arg(displayName).arg(id), "error")
+            var absLoadErr = EngineController.lastTrackLoadError()
+            setNotice(absLoadErr && absLoadErr.length > 0
+                      ? absLoadErr
+                      : qsTr("Failed to load '%1' into Deck %2").arg(displayName).arg(id), "error")
         }
         return ok
     }

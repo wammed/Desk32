@@ -554,6 +554,18 @@ void TestOutputDeviceUi::testWorkspaceViewDeckSelectionLockAndFolderDiscard()
     QCOMPARE(discarded.value(QStringLiteral("totalTracks")).toInt(), 2);
     QVERIFY(wsView->property("statusNotice").toString().contains(QStringLiteral("discarded"), Qt::CaseInsensitive));
 
+    // 3. Loading a symbolic link through WorkspaceView exposes symlink rejection reason & code 1004 on screen
+    const QString wsSymWav = wsDir + QStringLiteral("/sym_rejected.wav");
+    QVERIFY(::symlink(wsWavSrc.toUtf8().constData(), wsSymWav.toUtf8().constData()) == 0);
+    QVariant loadSymOk;
+    QVERIFY(QMetaObject::invokeMethod(wsView.get(), "loadTrackRelToTargetDeck",
+                                      Q_RETURN_ARG(QVariant, loadSymOk),
+                                      Q_ARG(QVariant, QStringLiteral("sym_rejected.wav"))));
+    QCOMPARE(loadSymOk.toBool(), false);
+    QVERIFY(wsView->property("statusNotice").toString().contains(QStringLiteral("symbolic link"), Qt::CaseInsensitive));
+    QVERIFY(wsView->property("statusNotice").toString().contains(QStringLiteral("1004")));
+    QFile::remove(wsSymWav);
+
     ctrl.setDeckLocked(QStringLiteral("C"), false);
     ws.resetForTesting();
 }

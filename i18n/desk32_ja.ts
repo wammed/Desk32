@@ -2094,6 +2094,16 @@ PRESERVE</source>
         <translation>デッキ %1 のワークスペース取込に失敗しました:
 %2</translation>
     </message>
+    <message>
+        <location filename="../qml/Main.qml" line="167"/>
+        <source>Failed to load track into Deck %1 (Error %2).</source>
+        <translation>デッキ %1 へのトラック読込に失敗しました（エラー %2）。</translation>
+    </message>
+    <message>
+        <location filename="../qml/Main.qml" line="188"/>
+        <source>Failed to start folder session in Deck %1 (Error %2).</source>
+        <translation>デッキ %1 のフォルダセッション開始に失敗しました（エラー %2）。</translation>
+    </message>
 </context>
 <context>
     <name>OutputDevicePanel</name>
@@ -4346,6 +4356,65 @@ PRESERVE</source>
         <location filename="../qml/views/WorkspaceView.qml" line="958"/>
         <source>Workspace (External): Copied or moved into the workspace externally</source>
         <translation>ワークスペース内（外部配置）: 外部操作によりコピーまたは移動された音源（来歴なし）</translation>
+    </message>
+</context>
+<context>
+    <name>desk32::core::EngineController</name>
+    <message>
+        <source>Cannot load workspace track into Deck %1: no workspace is open (Error %2).</source>
+        <translation>デッキ %1 にワークスペース音源を読み込めません: ワークスペースが開かれていません（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: symbolic links are not allowed (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: シンボリックリンクは読み込めません（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: path is outside the open workspace (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: 開いているワークスペース外のパスです（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: file belongs to a locked workspace (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: ロック中のワークスペース内のファイルです（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: Deck %2 is locked (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: デッキ %2 はロックされています（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: only 2-channel stereo audio is supported (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: 2チャンネルのステレオ音源のみ対応しています（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: decoder open timed out (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: デコーダのオープンがタイムアウトしました（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Failed to open &apos;%1&apos; into Deck %2 (Error %3: file may be corrupt, unsupported, or unreadable).</source>
+        <translation>デッキ %2 で &apos;%1&apos; を開けませんでした（エラー %3: ファイル破損・未対応形式・または読込エラー）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: symbolic links are not allowed (%2, Error %3).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: シンボリックリンクは使用できません（%2、エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: internal &apos;.desk32&apos; folder is reserved (Error %2).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: 内部フォルダ &apos;.desk32&apos; は予約領域です（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: folder belongs to a locked workspace (Error %2).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: ロック中のワークスペース内のフォルダです（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: Deck %1 is locked (Error %2).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: デッキ %1 はロックされています（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: %2 symbolic link(s) were rejected and no regular audio files remain (Error %3).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: シンボリックリンク %2 件が除外され、通常の音声ファイルが残っていません（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</source>
+        <translation>デッキ %1 で &apos;%2&apos; のフォルダセッション開始に失敗しました（エラー %3）。</translation>
     </message>
 </context>
 </TS>

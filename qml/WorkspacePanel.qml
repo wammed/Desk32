@@ -671,7 +671,12 @@ Rectangle {
                             Button {
                                 text: qsTr("->Deck %1").arg(EngineController.activeDeckId)
                                 font.pixelSize: 9; Layout.preferredHeight: 24
-                                onClicked: EngineController.loadWorkspaceTrack(EngineController.activeDeckId, modelData.relativePath)
+                                onClicked: {
+                                    if (!EngineController.loadWorkspaceTrack(EngineController.activeDeckId, modelData.relativePath)) {
+                                        var loadErr = EngineController.lastTrackLoadError()
+                                        wsRoot.setNotice(loadErr && loadErr.length > 0 ? loadErr : qsTr("Failed to load '%1'").arg(modelData.relativePath), "error")
+                                    }
+                                }
                             }
                             Button {
                                 text: qsTr("Del")
@@ -826,7 +831,12 @@ Rectangle {
                                 enabled: wsRoot.selectedFileRel.length > 0
                                 onClicked: {
                                     var p = WorkspaceManager.prepareSavedTrackForAuditionFromUi(modelData.saveId, wsRoot.selectedFileRel)
-                                    if (p.length > 0) EngineController.loadTrack(EngineController.activeDeckId, p)
+                                    if (p.length > 0) {
+                                        if (!EngineController.loadTrack(EngineController.activeDeckId, p)) {
+                                            var audErr = EngineController.lastTrackLoadError()
+                                            wsRoot.setNotice(audErr && audErr.length > 0 ? audErr : qsTr("Failed to load snapshot"), "error")
+                                        }
+                                    }
                                     else wsRoot.setNotice(WorkspaceManager.lastError(), "error")
                                 }
                             }

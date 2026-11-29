@@ -1775,6 +1775,16 @@ PRESERVE</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <location filename="../qml/Main.qml" line="167"/>
+        <source>Failed to load track into Deck %1 (Error %2).</source>
+        <translation>Failed to load track into Deck %1 (Error %2).</translation>
+    </message>
+    <message>
+        <location filename="../qml/Main.qml" line="188"/>
+        <source>Failed to start folder session in Deck %1 (Error %2).</source>
+        <translation>Failed to start folder session in Deck %1 (Error %2).</translation>
+    </message>
+    <message>
         <source>Select Folder for Continuous Audition Session</source>
         <translation type="vanished">Select Folder for Continuous Audition Session</translation>
     </message>
@@ -4278,6 +4288,65 @@ PRESERVE</source>
         <location filename="../qml/views/WorkspaceView.qml" line="1694"/>
         <source>Folder import finished: %1/%2 file(s) verified</source>
         <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>desk32::core::EngineController</name>
+    <message>
+        <source>Cannot load workspace track into Deck %1: no workspace is open (Error %2).</source>
+        <translation>Cannot load workspace track into Deck %1: no workspace is open (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: symbolic links are not allowed (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: symbolic links are not allowed (Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: path is outside the open workspace (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: path is outside the open workspace (Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: file belongs to a locked workspace (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: file belongs to a locked workspace (Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: Deck %2 is locked (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: Deck %2 is locked (Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: only 2-channel stereo audio is supported (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: only 2-channel stereo audio is supported (Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: decoder open timed out (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: decoder open timed out (Error %3).</translation>
+    </message>
+    <message>
+        <source>Failed to open &apos;%1&apos; into Deck %2 (Error %3: file may be corrupt, unsupported, or unreadable).</source>
+        <translation>Failed to open &apos;%1&apos; into Deck %2 (Error %3: file may be corrupt, unsupported, or unreadable).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: symbolic links are not allowed (%2, Error %3).</source>
+        <translation>Cannot start folder session in Deck %1: symbolic links are not allowed (%2, Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: internal &apos;.desk32&apos; folder is reserved (Error %2).</source>
+        <translation>Cannot start folder session in Deck %1: internal &apos;.desk32&apos; folder is reserved (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: folder belongs to a locked workspace (Error %2).</source>
+        <translation>Cannot start folder session in Deck %1: folder belongs to a locked workspace (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: Deck %1 is locked (Error %2).</source>
+        <translation>Cannot start folder session in Deck %1: Deck %1 is locked (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: %2 symbolic link(s) were rejected and no regular audio files remain (Error %3).</source>
+        <translation>Cannot start folder session in Deck %1: %2 symbolic link(s) were rejected and no regular audio files remain (Error %3).</translation>
+    </message>
+    <message>
+        <source>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</source>
+        <translation>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</translation>
     </message>
 </context>
 </TS>

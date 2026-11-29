@@ -22,10 +22,81 @@
 #include <complex>
 #include <cstring>
 #include <filesystem>
+#include <sys/stat.h>
 
 namespace desk32::core {
 
 namespace {
+
+QString stripTrailingSlashes(const QString &path) {
+  QString out = path;
+  while (out.size() > 1 && out.endsWith(QLatin1Char('/'))) {
+    out.chop(1);
+  }
+  return out;
+}
+
+bool detectSymlinkOnLoadPath(const QString &rawPath,
+                             QString *outSymlinkPath = nullptr,
+                             QString *outSymlinkTarget = nullptr) {
+  if (rawPath.isEmpty()) {
+    return false;
+  }
+  const QString probe = stripTrailingSlashes(rawPath);
+  const QByteArray enc = QFile::encodeName(probe);
+  struct stat st{};
+  if (::lstat(enc.constData(), &st) == 0 && S_ISLNK(st.st_mode)) {
+    if (outSymlinkPath) {
+      *outSymlinkPath = probe;
+    }
+    if (outSymlinkTarget) {
+      *outSymlinkTarget = QFileInfo(probe).symLinkTarget();
+    }
+    return true;
+  }
+  const QFileInfo fi(probe);
+  if (fi.isSymLink()) {
+    if (outSymlinkPath) {
+      *outSymlinkPath = probe;
+    }
+    if (outSymlinkTarget) {
+      *outSymlinkTarget = fi.symLinkTarget();
+    }
+    return true;
+  }
+
+  // If the path resides under the currently open workspace, verify every
+  // segment inside the workspace root so symlinked intermediate directories
+  // cannot bypass containment.
+  auto &wsMgr = engine::workspace::WorkspaceManager::instance();
+  if (wsMgr.hasOpenWorkspace()) {
+    const QString wsRoot =
+        stripTrailingSlashes(QDir::cleanPath(wsMgr.openWorkspacePath()));
+    const QString cleanedAbs =
+        stripTrailingSlashes(QDir::cleanPath(QFileInfo(probe).absoluteFilePath()));
+    if (!wsRoot.isEmpty() &&
+        cleanedAbs.startsWith(wsRoot + QStringLiteral("/"))) {
+      const QString rel = cleanedAbs.mid(wsRoot.size() + 1);
+      const QStringList segments = rel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+      QString cur = wsRoot;
+      for (const QString &seg : segments) {
+        cur += QStringLiteral("/") + seg;
+        const QByteArray segEnc = QFile::encodeName(cur);
+        struct stat segSt{};
+        if (::lstat(segEnc.constData(), &segSt) == 0 && S_ISLNK(segSt.st_mode)) {
+          if (outSymlinkPath) {
+            *outSymlinkPath = cur;
+          }
+          if (outSymlinkTarget) {
+            *outSymlinkTarget = QFileInfo(cur).symLinkTarget();
+          }
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
 
 bool parsePresetFilterType(const QJsonValue &val, BiquadFilterType &outType,
                            QString &outRawLabel) {
@@ -3837,15 +3908,109 @@ void EngineController::setDeckLocked(const QString &deckId, bool locked) {
   }
 }
 
+QString EngineController::lastTrackLoadError() const {
+  std::lock_guard<std::mutex> lock(m_trackLoadErrorMutex);
+  return m_lastTrackLoadError;
+}
+
+int EngineController::lastTrackLoadErrorCode() const noexcept {
+  return static_cast<int>(m_lastTrackLoadErrorCode.load(std::memory_order_acquire));
+}
+
+void EngineController::recordTrackLoadFailure(const QString &deckId,
+                                              const QString &path,
+                                              int32_t errorCode,
+                                              const QString &message) {
+  {
+    std::lock_guard<std::mutex> lock(m_trackLoadErrorMutex);
+    m_lastTrackLoadError = message;
+  }
+  m_lastTrackLoadErrorCode.store(errorCode, std::memory_order_release);
+  emit deckLoadFailed(deckId, path, static_cast<int>(errorCode), message);
+}
+
+void EngineController::clearTrackLoadFailure() {
+  {
+    std::lock_guard<std::mutex> lock(m_trackLoadErrorMutex);
+    m_lastTrackLoadError.clear();
+  }
+  m_lastTrackLoadErrorCode.store(0, std::memory_order_release);
+}
+
 bool EngineController::loadWorkspaceTrack(const QString &deckId,
                                           const QString &relativePath) {
   auto &wsMgr = engine::workspace::WorkspaceManager::instance();
-  if (!wsMgr.hasOpenWorkspace() || relativePath.trimmed().isEmpty()) {
+  if (!wsMgr.hasOpenWorkspace()) {
+    const QString msg =
+        tr("Cannot load workspace track into Deck %1: no workspace is open (Error %2).")
+            .arg(deckId)
+            .arg(log::ErrorCode::WorkspaceNotOpenFailClosed);
+    recordTrackLoadFailure(deckId, relativePath,
+                           log::ErrorCode::WorkspaceNotOpenFailClosed, msg);
+    return false;
+  }
+  if (relativePath.trimmed().isEmpty()) {
     return false;
   }
   const QString candidate =
       QDir(wsMgr.openWorkspacePath()).filePath(relativePath);
-  if (!wsMgr.isPathInsideOpenWorkspace(candidate, false)) {
+  QString wsErr;
+  if (!wsMgr.isPathInsideOpenWorkspace(candidate, false, &wsErr)) {
+    QString symPath;
+    QString symTarget;
+    const bool isSym =
+        detectSymlinkOnLoadPath(candidate, &symPath, &symTarget) ||
+        wsErr.contains(QStringLiteral("Symbolic link"), Qt::CaseInsensitive);
+    const int32_t errCode =
+        isSym ? log::ErrorCode::TrackSymlinkRejected
+              : log::ErrorCode::WorkspaceContainmentViolation;
+    const QString stage = isSym ? QStringLiteral("symlink_check")
+                                : QStringLiteral("workspace_containment_check");
+    const QString reason = isSym ? QStringLiteral("symlink_rejected")
+                                 : QStringLiteral("containment_violation");
+    QJsonObject det;
+    det.insert(QStringLiteral("deck"), deckId);
+    det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
+    det.insert(QStringLiteral("path"), candidate);
+    det.insert(QStringLiteral("relative_path"), relativePath);
+    det.insert(QStringLiteral("stage"), stage);
+    det.insert(QStringLiteral("reason"), reason);
+    det.insert(QStringLiteral("is_symlink"), isSym);
+    if (!symPath.isEmpty()) {
+      det.insert(QStringLiteral("symlink_path"), symPath);
+    }
+    if (!symTarget.isEmpty()) {
+      det.insert(QStringLiteral("symlink_target"), symTarget);
+    }
+    det.insert(QStringLiteral("file_exists"), QFileInfo::exists(candidate));
+    det.insert(QStringLiteral("retried"), false);
+    if (!wsErr.isEmpty()) {
+      det.insert(QStringLiteral("workspace_error"), wsErr);
+    }
+    const QString logMsg =
+        isSym
+            ? QString("Rejected symbolic link for Deck %1: %2 (symbolic links "
+                      "cannot be loaded)")
+                  .arg(deckId, QFileInfo(candidate).fileName())
+            : (wsErr.isEmpty()
+                   ? QString("Rejected workspace track for Deck %1: %2")
+                         .arg(deckId, relativePath)
+                   : wsErr);
+    log::LogService::instance().log(
+        "Deck", "LoadTrack", "Failed", logMsg, "File", candidate,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(), QString(), errCode, 0.0);
+    const QString uiMsg =
+        isSym
+            ? tr("Cannot load '%1' into Deck %2: symbolic links are not allowed (Error %3).")
+                  .arg(QFileInfo(candidate).fileName(), deckId)
+                  .arg(errCode)
+            : (wsErr.isEmpty()
+                   ? tr("Cannot load '%1' into Deck %2: path is outside the open workspace (Error %3).")
+                         .arg(relativePath, deckId)
+                         .arg(errCode)
+                   : wsErr);
+    recordTrackLoadFailure(deckId, candidate, errCode, uiMsg);
     return false;
   }
   return loadTrack(deckId, candidate);
@@ -4175,15 +4340,67 @@ bool EngineController::loadTrack(const QString &deckId,
   if (!d)
     return false;
 
+  QString blockReason;
   if (engine::workspace::WorkspaceManager::instance()
-          .isPathBlockedByLockedWorkspace(filePath)) {
+          .isPathBlockedByLockedWorkspace(filePath, &blockReason)) {
+    QJsonObject det;
+    det.insert(QStringLiteral("deck"), deckId);
+    det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
+    det.insert(QStringLiteral("path"), filePath);
+    det.insert(QStringLiteral("stage"), QStringLiteral("workspace_lock_check"));
+    det.insert(QStringLiteral("reason"), QStringLiteral("workspace_locked"));
+    det.insert(QStringLiteral("file_exists"), QFileInfo::exists(filePath));
     log::LogService::instance().log(
         "Deck", "LoadTrack", "Failed",
         QString("Blocked access to locked workspace file: %1").arg(filePath),
         "File", filePath,
-        QString("{\"deck\":\"%1\",\"stage\":\"workspace_lock_check\"}")
-            .arg(deckId),
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
         QString(), QString(), log::ErrorCode::WorkspaceLockedAccessDenied, 0.0);
+    const QString uiMsg =
+        blockReason.isEmpty()
+            ? tr("Cannot load '%1' into Deck %2: file belongs to a locked workspace (Error %3).")
+                  .arg(QFileInfo(filePath).fileName(), deckId)
+                  .arg(log::ErrorCode::WorkspaceLockedAccessDenied)
+            : blockReason;
+    recordTrackLoadFailure(deckId, filePath,
+                           log::ErrorCode::WorkspaceLockedAccessDenied, uiMsg);
+    return false;
+  }
+
+  QString symPath;
+  QString symTarget;
+  if (detectSymlinkOnLoadPath(filePath, &symPath, &symTarget)) {
+    const bool locked = d->isLocked();
+    QJsonObject det;
+    det.insert(QStringLiteral("deck"), deckId);
+    det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
+    det.insert(QStringLiteral("path"), filePath);
+    det.insert(QStringLiteral("stage"), QStringLiteral("symlink_check"));
+    det.insert(QStringLiteral("reason"), QStringLiteral("symlink_rejected"));
+    det.insert(QStringLiteral("is_symlink"), true);
+    if (!symPath.isEmpty()) {
+      det.insert(QStringLiteral("symlink_path"), symPath);
+    }
+    if (!symTarget.isEmpty()) {
+      det.insert(QStringLiteral("symlink_target"), symTarget);
+    }
+    det.insert(QStringLiteral("deck_locked"), locked);
+    det.insert(QStringLiteral("file_exists"), QFileInfo::exists(filePath));
+    det.insert(QStringLiteral("retried"), false);
+    log::LogService::instance().log(
+        "Deck", "LoadTrack", "Failed",
+        QString("Rejected symbolic link for Deck %1: %2 (symbolic links cannot "
+                "be loaded)")
+            .arg(deckId, QFileInfo(filePath).fileName()),
+        "File", filePath,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(), QString(), log::ErrorCode::TrackSymlinkRejected, 0.0);
+    const QString uiMsg =
+        tr("Cannot load '%1' into Deck %2: symbolic links are not allowed (Error %3).")
+            .arg(QFileInfo(filePath).fileName(), deckId)
+            .arg(log::ErrorCode::TrackSymlinkRejected);
+    recordTrackLoadFailure(deckId, filePath,
+                           log::ErrorCode::TrackSymlinkRejected, uiMsg);
     return false;
   }
 
@@ -4194,6 +4411,7 @@ bool EngineController::loadTrack(const QString &deckId,
                             .count();
 
   if (ok) {
+    clearTrackLoadFailure();
     if (m_waveformExtractor && !d->trackInfo().path.empty()) {
       m_waveformExtractor->requestWaveform(d->trackInfo().path);
     }
@@ -4235,27 +4453,82 @@ bool EngineController::loadTrack(const QString &deckId,
         QString(), QString(), 0, loadMs);
   } else {
     const bool locked = d->isLocked();
-    const int32_t errCode = locked ? log::ErrorCode::TrackLockedOrCorrupt
-                                   : log::ErrorCode::TrackOpenFailed;
+    const auto openStatus = d->lastOpenStatus();
+    const QString decErr = QString::fromStdString(d->lastOpenError());
+    const bool isSymErr =
+        decErr.contains(QStringLiteral("Symbolic link"), Qt::CaseInsensitive);
+    const bool isNonStereoErr =
+        decErr.contains(QStringLiteral("Non-stereo"), Qt::CaseInsensitive) ||
+        decErr.contains(QStringLiteral("AUD-10"), Qt::CaseInsensitive);
+    const bool isTimeoutErr =
+        (openStatus == engine::decoder::OpenStatus::TimedOut);
+
+    int32_t errCode = log::ErrorCode::TrackOpenFailed;
+    QString stage = QStringLiteral("open");
+    QString reason = QStringLiteral("open_failed");
+    QString summaryParen = QStringLiteral("open failed");
+    QString uiMsg;
+    const QString fileName = QFileInfo(filePath).fileName();
+
+    if (locked) {
+      errCode = log::ErrorCode::TrackLockedOrCorrupt;
+      stage = QStringLiteral("deck_lock_check");
+      reason = QStringLiteral("deck_locked");
+      summaryParen = QStringLiteral("deck locked");
+      uiMsg = tr("Cannot load '%1' into Deck %2: Deck %2 is locked (Error %3).")
+                  .arg(fileName, deckId)
+                  .arg(errCode);
+    } else if (isSymErr) {
+      errCode = log::ErrorCode::TrackSymlinkRejected;
+      stage = QStringLiteral("symlink_check");
+      reason = QStringLiteral("symlink_rejected");
+      summaryParen = QStringLiteral("symbolic link rejected");
+      uiMsg = tr("Cannot load '%1' into Deck %2: symbolic links are not allowed (Error %3).")
+                  .arg(fileName, deckId)
+                  .arg(errCode);
+    } else if (isNonStereoErr) {
+      errCode = log::ErrorCode::TrackNonStereoRejected;
+      stage = QStringLiteral("format_check");
+      reason = QStringLiteral("non_stereo_rejected");
+      summaryParen = QStringLiteral("non-stereo rejected");
+      uiMsg = tr("Cannot load '%1' into Deck %2: only 2-channel stereo audio is supported (Error %3).")
+                  .arg(fileName, deckId)
+                  .arg(errCode);
+    } else if (isTimeoutErr) {
+      errCode = log::ErrorCode::TrackOpenTimeout;
+      stage = QStringLiteral("open_timeout");
+      reason = QStringLiteral("open_timeout");
+      summaryParen = QStringLiteral("open timed out");
+      uiMsg = tr("Cannot load '%1' into Deck %2: decoder open timed out (Error %3).")
+                  .arg(fileName, deckId)
+                  .arg(errCode);
+    } else {
+      uiMsg = tr("Failed to open '%1' into Deck %2 (Error %3: file may be corrupt, unsupported, or unreadable).")
+                  .arg(fileName, deckId)
+                  .arg(errCode);
+    }
+
     QJsonObject det;
     det.insert(QStringLiteral("deck"), deckId);
     det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
     det.insert(QStringLiteral("path"), filePath);
-    det.insert(QStringLiteral("stage"), locked
-                                            ? QStringLiteral("deck_lock_check")
-                                            : QStringLiteral("open"));
+    det.insert(QStringLiteral("stage"), stage);
+    det.insert(QStringLiteral("reason"), reason);
     det.insert(QStringLiteral("deck_locked"), locked);
+    det.insert(QStringLiteral("is_symlink"), isSymErr);
     det.insert(QStringLiteral("file_exists"), QFileInfo::exists(filePath));
     det.insert(QStringLiteral("retried"), false);
+    if (!decErr.isEmpty()) {
+      det.insert(QStringLiteral("decoder_error"), decErr);
+    }
     log::LogService::instance().log(
         "Deck", "LoadTrack", "Failed",
         QString("Failed to load %1 into Deck %2 (%3)")
-            .arg(QFileInfo(filePath).fileName(), deckId,
-                 locked ? QStringLiteral("deck locked")
-                        : QStringLiteral("open failed")),
+            .arg(fileName, deckId, summaryParen),
         "File", filePath,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
         QString(), QString(), errCode, loadMs);
+    recordTrackLoadFailure(deckId, filePath, errCode, uiMsg);
   }
   return ok;
 }
@@ -4270,25 +4543,87 @@ bool EngineController::startFolderSession(const QString &deckId,
   if (!d)
     return false;
 
-  QFileInfo folderInfo(folderPath);
-  if (folderInfo.isSymLink() ||
-      folderInfo.fileName().startsWith(QStringLiteral(".desk32"))) {
+  QString symPath;
+  QString symTarget;
+  if (detectSymlinkOnLoadPath(folderPath, &symPath, &symTarget)) {
+    QJsonObject det;
+    det.insert(QStringLiteral("deck"), deckId);
+    det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
+    det.insert(QStringLiteral("folder_path"), folderPath);
+    det.insert(QStringLiteral("stage"), QStringLiteral("symlink_check"));
+    det.insert(QStringLiteral("reason"), QStringLiteral("symlink_rejected"));
+    det.insert(QStringLiteral("is_symlink"), true);
+    if (!symPath.isEmpty()) {
+      det.insert(QStringLiteral("symlink_path"), symPath);
+    }
+    if (!symTarget.isEmpty()) {
+      det.insert(QStringLiteral("symlink_target"), symTarget);
+    }
+    det.insert(QStringLiteral("file_exists"), QFileInfo::exists(folderPath));
+    log::LogService::instance().log(
+        "FolderSession", "StartSession", "Failed",
+        QString("Rejected symbolic link folder for Deck %1: %2 (symbolic links "
+                "cannot be loaded)")
+            .arg(deckId, folderPath),
+        "Folder", folderPath,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(), QString(), log::ErrorCode::TrackSymlinkRejected, 0.0);
+    const QString uiMsg =
+        tr("Cannot start folder session in Deck %1: symbolic links are not allowed (%2, Error %3).")
+            .arg(deckId, QFileInfo(stripTrailingSlashes(folderPath)).fileName())
+            .arg(log::ErrorCode::TrackSymlinkRejected);
+    recordTrackLoadFailure(deckId, folderPath,
+                           log::ErrorCode::TrackSymlinkRejected, uiMsg);
     return false;
   }
+
+  QFileInfo folderInfo(folderPath);
+  if (folderInfo.fileName().startsWith(QStringLiteral(".desk32"))) {
+    QJsonObject det;
+    det.insert(QStringLiteral("deck"), deckId);
+    det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
+    det.insert(QStringLiteral("folder_path"), folderPath);
+    det.insert(QStringLiteral("stage"), QStringLiteral("workspace_containment_check"));
+    det.insert(QStringLiteral("reason"), QStringLiteral("reserved_internal_folder"));
+    log::LogService::instance().log(
+        "FolderSession", "StartSession", "Failed",
+        QString("Blocked folder session on reserved internal folder: %1")
+            .arg(folderPath),
+        "Folder", folderPath,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(), QString(), log::ErrorCode::WorkspaceContainmentViolation, 0.0);
+    const QString uiMsg =
+        tr("Cannot start folder session in Deck %1: internal '.desk32' folder is reserved (Error %2).")
+            .arg(deckId)
+            .arg(log::ErrorCode::WorkspaceContainmentViolation);
+    recordTrackLoadFailure(deckId, folderPath,
+                           log::ErrorCode::WorkspaceContainmentViolation, uiMsg);
+    return false;
+  }
+  QString blockReason;
   if (engine::workspace::WorkspaceManager::instance()
-          .isPathBlockedByLockedWorkspace(folderPath)) {
+          .isPathBlockedByLockedWorkspace(folderPath, &blockReason)) {
     log::LogService::instance().log(
         "FolderSession", "StartSession", "Failed",
         QString("Blocked folder session in locked workspace: %1")
             .arg(folderPath),
         "Folder", folderPath,
-        QString("{\"deck\":\"%1\",\"stage\":\"workspace_lock_check\"}")
+        QString("{\"deck\":\"%1\",\"stage\":\"workspace_lock_check\",\"reason\":\"workspace_locked\"}")
             .arg(deckId),
         QString(), QString(), log::ErrorCode::WorkspaceLockedAccessDenied, 0.0);
+    const QString uiMsg =
+        blockReason.isEmpty()
+            ? tr("Cannot start folder session in Deck %1: folder belongs to a locked workspace (Error %2).")
+                  .arg(deckId)
+                  .arg(log::ErrorCode::WorkspaceLockedAccessDenied)
+            : blockReason;
+    recordTrackLoadFailure(deckId, folderPath,
+                           log::ErrorCode::WorkspaceLockedAccessDenied, uiMsg);
     return false;
   }
 
   std::vector<std::string> files;
+  int skippedSymlinks = 0;
   QDir dir(folderPath);
   if (fileNames.isEmpty()) {
     QStringList nameFilters;
@@ -4296,19 +4631,25 @@ bool EngineController::startFolderSession(const QString &deckId,
                 << "*.aac" << "*.m4a" << "*.aif" << "*.aiff"
                 << "*.FLAC" << "*.WAV" << "*.MP3" << "*.OGG" << "*.OPUS"
                 << "*.AAC" << "*.M4A" << "*.AIF" << "*.AIFF";
-    QFileInfoList entries =
-        dir.entryInfoList(nameFilters, QDir::Files | QDir::NoSymLinks);
+    QFileInfoList entries = dir.entryInfoList(nameFilters, QDir::Files);
     for (const auto &fi : entries) {
-      if (fi.isSymLink() ||
-          fi.fileName().startsWith(QStringLiteral(".desk32"))) {
+      if (fi.fileName().startsWith(QStringLiteral(".desk32"))) {
+        continue;
+      }
+      if (fi.isSymLink() || detectSymlinkOnLoadPath(fi.filePath())) {
+        ++skippedSymlinks;
         continue;
       }
       files.push_back(fi.fileName().toStdString());
     }
   } else {
     for (const auto &fn : fileNames) {
-      if (fn.startsWith(QStringLiteral(".desk32")) ||
-          QFileInfo(dir.filePath(fn)).isSymLink()) {
+      if (fn.startsWith(QStringLiteral(".desk32"))) {
+        continue;
+      }
+      const QString fullPath = dir.filePath(fn);
+      if (QFileInfo(fullPath).isSymLink() || detectSymlinkOnLoadPath(fullPath)) {
+        ++skippedSymlinks;
         continue;
       }
       files.push_back(fn.toStdString());
@@ -4318,6 +4659,7 @@ bool EngineController::startFolderSession(const QString &deckId,
   bool ok = d->startFolderSession(folderPath.toStdString(), files,
                                   m_deckManager->graphRate());
   if (ok) {
+    clearTrackLoadFailure();
     if (m_waveformExtractor && !d->trackInfo().path.empty()) {
       m_waveformExtractor->requestWaveform(d->trackInfo().path);
     }
@@ -4358,20 +4700,59 @@ bool EngineController::startFolderSession(const QString &deckId,
         "Folder", folderPath,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)));
   } else {
+    const bool locked = d->isLocked();
+    const bool onlySymlinks = (files.empty() && skippedSymlinks > 0);
+    int32_t errCode = log::ErrorCode::TrackOpenFailed;
+    QString stage = QStringLiteral("open");
+    QString reason = QStringLiteral("open_failed");
+    QString logMsg =
+        QString("Failed to start folder session in Deck %1 for %2")
+            .arg(deckId, folderPath);
+    QString uiMsg;
+
+    if (locked) {
+      errCode = log::ErrorCode::TrackLockedOrCorrupt;
+      stage = QStringLiteral("deck_lock_check");
+      reason = QStringLiteral("deck_locked");
+      logMsg = QString("Failed to start folder session in Deck %1 for %2 (deck locked)")
+                   .arg(deckId, folderPath);
+      uiMsg = tr("Cannot start folder session in Deck %1: Deck %1 is locked (Error %2).")
+                  .arg(deckId)
+                  .arg(errCode);
+    } else if (onlySymlinks) {
+      errCode = log::ErrorCode::TrackSymlinkRejected;
+      stage = QStringLiteral("symlink_check");
+      reason = QStringLiteral("symlink_rejected");
+      logMsg = QString("Rejected folder session in Deck %1 for %2 (%3 symbolic "
+                       "link(s) excluded; no regular audio files)")
+                   .arg(deckId, folderPath)
+                   .arg(skippedSymlinks);
+      uiMsg = tr("Cannot start folder session in Deck %1: %2 symbolic link(s) were rejected and no regular audio files remain (Error %3).")
+                  .arg(deckId)
+                  .arg(skippedSymlinks)
+                  .arg(errCode);
+    } else {
+      uiMsg = tr("Failed to start folder session in Deck %1 for '%2' (Error %3).")
+                  .arg(deckId, QFileInfo(stripTrailingSlashes(folderPath)).fileName())
+                  .arg(errCode);
+    }
+
     QJsonObject det;
     det.insert(QStringLiteral("deck"), deckId);
     det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
     det.insert(QStringLiteral("folder_path"), folderPath);
-    det.insert(QStringLiteral("stage"), QStringLiteral("open"));
+    det.insert(QStringLiteral("stage"), stage);
+    det.insert(QStringLiteral("reason"), reason);
+    det.insert(QStringLiteral("deck_locked"), locked);
+    det.insert(QStringLiteral("is_symlink"), onlySymlinks);
+    det.insert(QStringLiteral("skipped_symlinks"), skippedSymlinks);
     det.insert(QStringLiteral("candidate_count"),
                static_cast<int>(files.size()));
     log::LogService::instance().log(
-        "FolderSession", "StartSession", "Failed",
-        QString("Failed to start folder session in Deck %1 for %2")
-            .arg(deckId, folderPath),
-        "Folder", folderPath,
+        "FolderSession", "StartSession", "Failed", logMsg, "Folder", folderPath,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
-        QString(), QString(), log::ErrorCode::TrackOpenFailed, 0.0);
+        QString(), QString(), errCode, 0.0);
+    recordTrackLoadFailure(deckId, folderPath, errCode, uiMsg);
   }
   return ok;
 }
