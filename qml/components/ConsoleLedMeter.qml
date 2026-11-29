@@ -5,6 +5,8 @@ Item {
 
     property double peakValue: 0.0   // linear 0.0 .. 1.0+
     property double rmsValue: 0.0    // linear 0.0 .. 1.0+
+    property double peakHoldValue: 0.0 // linear 0.0 .. 1.0+ (optional peak hold marker)
+    property bool showPeakHold: false
     property bool clipped: false
     property bool horizontal: false
     property bool linearScale: false
@@ -12,6 +14,7 @@ Item {
     property color greenColor: "#00E676"
     property color amberColor: "#F5B841"
     property color redColor: "#FF5252"
+    property color peakHoldColor: "#FF6B6B"
 
     implicitWidth: horizontal ? 160 : 14
     implicitHeight: horizontal ? 12 : 200
@@ -28,9 +31,12 @@ Item {
 
     readonly property double normPeak: linearToNormalized(peakValue)
     readonly property double normRms: linearToNormalized(rmsValue)
+    readonly property double normPeakHold: linearToNormalized(peakHoldValue)
 
     onNormPeakChanged: meterCanvas.requestPaint()
     onNormRmsChanged: meterCanvas.requestPaint()
+    onNormPeakHoldChanged: meterCanvas.requestPaint()
+    onShowPeakHoldChanged: meterCanvas.requestPaint()
     onClippedChanged: meterCanvas.requestPaint()
 
     Rectangle {
@@ -96,6 +102,24 @@ Item {
                             ctx.fillStyle = "#14181f"
                         }
                         ctx.fillRect(0, sy, w, Math.max(1, sh))
+                    }
+                }
+
+                // Optional peak-hold indicator bar (used by Master True Peak meter)
+                if (meterRoot.showPeakHold && meterRoot.normPeakHold > 0.001) {
+                    var holdCol = meterRoot.peakHoldValue >= 1.0 ? meterRoot.redColor : meterRoot.peakHoldColor
+                    if (meterRoot.horizontal) {
+                        var hx = Math.max(1, Math.min(w - 3, meterRoot.normPeakHold * w - 1.5))
+                        ctx.fillStyle = Qt.rgba(holdCol.r, holdCol.g, holdCol.b, 0.35)
+                        ctx.fillRect(hx - 1, 0, 4.5, h)
+                        ctx.fillStyle = holdCol
+                        ctx.fillRect(hx, 0, 2.5, h)
+                    } else {
+                        var hy = Math.max(1, Math.min(h - 3.5, (1.0 - meterRoot.normPeakHold) * h - 1.25))
+                        ctx.fillStyle = Qt.rgba(holdCol.r, holdCol.g, holdCol.b, 0.35)
+                        ctx.fillRect(0, hy - 1, w, 4.5)
+                        ctx.fillStyle = holdCol
+                        ctx.fillRect(0, hy, w, 2.5)
                     }
                 }
             }

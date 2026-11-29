@@ -70,6 +70,22 @@ Item {
         return Math.max(0.0, Math.min(2.0, Math.pow(10.0, db / 20.0)))
     }
 
+    function formatTruePeakDb(lin) {
+        if (!isFinite(lin) || lin <= 1e-5) return "-∞"
+        var db = 20.0 * Math.log10(lin)
+        if (db <= -96.0) return "-∞"
+        var clean = Math.abs(db) < 0.049 ? 0.0 : db
+        return (clean > 0.0 ? "+" : "") + clean.toFixed(1)
+    }
+
+    function truePeakValueColor(lin) {
+        if (!isFinite(lin) || lin <= 1e-5) return "#7C8B9B"
+        var db = 20.0 * Math.log10(lin)
+        if (db >= 0.0) return "#FF5252"
+        if (db >= -1.0) return "#F5B841"
+        return "#EAF2FA"
+    }
+
     function bitPerfectStateColor(state) {
         if (state === 4) return "#00E5FF"
         if (state === 3) return "#00E676"
@@ -1610,16 +1626,16 @@ Item {
                         }
                     }
 
-                    // Recessed Master Gain Bridge (2:1 Width Ratio — Wide Faders:Buttons = 336 : 168)
+                    // Recessed Master Gain Bridge (Balanced for Dual Peak/TP Meters + Dual Faders + Right Switches)
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        spacing: 10
+                        spacing: 8
 
-                        // Left 2/3 (336 px): Wide Master Meters + Dual Faders + Center dB Scale + Mute
+                        // Left Master Panel (~358 px): Dual [PEAK|TP] Meters + TP dBTP Readouts + Dual Faders + Center dB Scale + Mute
                         BrushedMetalPanel {
                             Layout.fillWidth: true
-                            Layout.preferredWidth: 336
+                            Layout.preferredWidth: 358
                             Layout.fillHeight: true
                             baseTint: "#11151b"
                             borderColor: "#2c3440"
@@ -1632,7 +1648,7 @@ Item {
 
                             ColumnLayout {
                                 anchors.fill: parent
-                                anchors.margins: 10
+                                anchors.margins: 8
                                 spacing: 6
 
                                 // Top LINK + BAL + Headroom Strip
@@ -1751,136 +1767,410 @@ Item {
                                     }
                                 }
 
-                                // [Left Meter] [Left Fader] [Engraved Center Scale] [Right Fader] [Right Meter]
+                                // [Left PEAK|TP + dBTP] [Left Fader] [Engraved Center Scale] [Right Fader] [Right TP|PEAK + dBTP]
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    spacing: 6
+                                    spacing: 4
 
+                                    // Left Dual Meter Group: Outer = Sample Peak (current), Inner = 4x True Peak (D-P2-4)
                                     ColumnLayout {
+                                        Layout.fillWidth: false
+                                        Layout.preferredWidth: 72
+                                        Layout.minimumWidth: 72
+                                        Layout.maximumWidth: 72
                                         Layout.fillHeight: true
                                         spacing: 3
-                                        Label {
-                                            Layout.alignment: Qt.AlignHCenter
-                                            text: qsTr("Left")
-                                            font.pixelSize: 11
-                                            color: "#D4DEE8"
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 14
+                                            spacing: 8
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: qsTr("PEAK")
+                                                font.family: "Monospace"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: "#9AA7B5"
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: qsTr("TP")
+                                                font.family: "Monospace"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: "#4CD6F0"
+                                            }
                                         }
-                                        ConsoleLedMeter {
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
                                             Layout.fillHeight: true
-                                            Layout.preferredWidth: 20
-                                            segmentCount: 30
-                                            peakValue: EngineController.masterPeakL
-                                            rmsValue: EngineController.masterRmsL
-                                            clipped: EngineController.masterClipped
+                                            spacing: 8
+
+                                            // Outer Left Bar: Existing Sample Peak + RMS Meter
+                                            ConsoleLedMeter {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                Layout.preferredWidth: 30
+                                                segmentCount: 30
+                                                peakValue: EngineController.masterPeakL
+                                                rmsValue: EngineController.masterRmsL
+                                                clipped: EngineController.masterClipped
+                                            }
+
+                                            // Inner Left Bar: 4x Oversampling True Peak Meter + Peak Hold Marker
+                                            ConsoleLedMeter {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                Layout.preferredWidth: 30
+                                                segmentCount: 30
+                                                greenColor: "#38C4FF"
+                                                amberColor: "#F5B841"
+                                                redColor: "#FF5252"
+                                                peakValue: EngineController.masterTruePeakL
+                                                rmsValue: 0.0
+                                                showPeakHold: true
+                                                peakHoldValue: EngineController.masterTruePeakHoldL
+                                                peakHoldColor: "#FF6B6B"
+                                                clipped: EngineController.masterTruePeakHoldL >= 1.0
+                                            }
+                                        }
+
+                                        // Left True Peak Hold Numerical Window (width = 2 meter bars)
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 46
+                                            Layout.topMargin: 2
+                                            radius: 4
+                                            color: "#06080c"
+                                            border.color: EngineController.masterTruePeakHoldL >= 1.0 ? "#9E2A2F" : "#252E3A"
+                                            border.width: 1
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 3
+                                                anchors.rightMargin: 3
+                                                anchors.topMargin: 5
+                                                anchors.bottomMargin: 5
+                                                spacing: 2
+
+                                                Label {
+                                                    Layout.alignment: Qt.AlignHCenter
+                                                    text: qsTr("TRUE PEAK")
+                                                    font.family: "Monospace"
+                                                    font.pixelSize: 9
+                                                    font.bold: true
+                                                    color: "#E8A838"
+                                                }
+
+                                                Row {
+                                                    Layout.alignment: Qt.AlignHCenter
+                                                    spacing: 2
+
+                                                    Label {
+                                                        id: tpValL
+                                                        anchors.baseline: tpUnitL.baseline
+                                                        text: consoleRoot.formatTruePeakDb(EngineController.masterTruePeakHoldL)
+                                                        font.family: "Monospace"
+                                                        font.pixelSize: text.length >= 5 ? 12 : 14
+                                                        font.bold: true
+                                                        color: consoleRoot.truePeakValueColor(EngineController.masterTruePeakHoldL)
+                                                    }
+                                                    Label {
+                                                        id: tpUnitL
+                                                        text: qsTr("dBTP")
+                                                        font.family: "Monospace"
+                                                        font.pixelSize: 8
+                                                        font.bold: true
+                                                        color: "#8A99A8"
+                                                    }
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: tpHoverL
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                            }
+                                            ToolTip.visible: tpHoverL.containsMouse
+                                            ToolTip.delay: 450
+                                            ToolTip.text: qsTr("Left Master True Peak Hold (4x linear-phase FIR)\nResets on Stop / track end; preserved on Pause")
                                         }
                                     }
 
-                                    ConsoleFader {
-                                        id: masterFaderL
+                                    // Left Master Fader (unchanged independent fader)
+                                    ColumnLayout {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
-                                        labelText: ""
-                                        minValue: -60.0
-                                        maxValue: 6.0
-                                        defaultValue: 0.0
-                                        consoleTaper: true
-                                        showHeaderLed: false
-                                        showReadout: true
-                                        accentColor: "#00E5FF"
-                                        enabled: !consoleRoot.isDirect
-                                        Component.onCompleted: value = consoleRoot.gainToDb(EngineController.masterGainL)
-                                        onValueEdited: function(dbVal) {
-                                            var g = consoleRoot.dbToGain(dbVal)
-                                            if (consoleRoot.linkMasterLR) EngineController.setMasterGain(g)
-                                            else EngineController.setMasterGainL(g)
+                                        spacing: 3
+
+                                        Label {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            Layout.preferredHeight: 14
+                                            text: qsTr("L")
+                                            font.family: "Monospace"
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                            color: "#D4DEE8"
                                         }
-                                        Connections {
-                                            target: EngineController
-                                            function onMasterGainLChanged() {
-                                                if (!masterFaderL.isDragging)
-                                                    masterFaderL.value = consoleRoot.gainToDb(EngineController.masterGainL)
+
+                                        ConsoleFader {
+                                            id: masterFaderL
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            labelText: ""
+                                            minValue: -60.0
+                                            maxValue: 6.0
+                                            defaultValue: 0.0
+                                            consoleTaper: true
+                                            showHeaderLed: false
+                                            showReadout: true
+                                            accentColor: "#00E5FF"
+                                            enabled: !consoleRoot.isDirect
+                                            Component.onCompleted: value = consoleRoot.gainToDb(EngineController.masterGainL)
+                                            onValueEdited: function(dbVal) {
+                                                var g = consoleRoot.dbToGain(dbVal)
+                                                if (consoleRoot.linkMasterLR) EngineController.setMasterGain(g)
+                                                else EngineController.setMasterGainL(g)
+                                            }
+                                            Connections {
+                                                target: EngineController
+                                                function onMasterGainLChanged() {
+                                                    if (!masterFaderL.isDragging)
+                                                        masterFaderL.value = consoleRoot.gainToDb(EngineController.masterGainL)
+                                                }
                                             }
                                         }
                                     }
 
                                     // Engraved White Silkscreen Center Scale aligned pixel-for-pixel with consoleTaper ticks
-                                    Item {
-                                        id: masterScaleCol
-                                        Layout.preferredWidth: 32
-                                        Layout.fillHeight: true
-                                        Layout.bottomMargin: 24   // match ConsoleFader readout + spacing height
-                                        readonly property real padTop: 31
-                                        readonly property real travelH: Math.max(20, height - padTop * 2)
-
-                                        Repeater {
-                                            model: [
-                                                { db: 6.0,   lbl: "+6" },
-                                                { db: 3.0,   lbl: "+3" },
-                                                { db: 0.0,   lbl: "0" },
-                                                { db: -5.0,  lbl: "-5" },
-                                                { db: -10.0, lbl: "-10" },
-                                                { db: -20.0, lbl: "-20" },
-                                                { db: -30.0, lbl: "-30" },
-                                                { db: -36.0, lbl: "-36" },
-                                                { db: -60.0, lbl: "-∞" }
-                                            ]
-                                            Label {
-                                                anchors.horizontalCenter: parent.horizontalCenter
-                                                y: masterScaleCol.padTop + (1.0 - masterFaderL.valueToNormalized(modelData.db)) * masterScaleCol.travelH - height * 0.5
-                                                text: modelData.lbl
-                                                font.family: "Monospace"
-                                                font.pixelSize: modelData.db === 0.0 ? 11 : 9
-                                                font.bold: modelData.db === 0.0 || modelData.db === 6.0
-                                                color: modelData.db === 0.0 ? "#FFFFFF" : (modelData.db > 0 ? "#4CD6F0" : "#CFD9E4")
-                                            }
-                                        }
-                                    }
-
-                                    ConsoleFader {
-                                        id: masterFaderR
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        labelText: ""
-                                        minValue: -60.0
-                                        maxValue: 6.0
-                                        defaultValue: 0.0
-                                        consoleTaper: true
-                                        showHeaderLed: false
-                                        showReadout: true
-                                        accentColor: "#00E5FF"
-                                        enabled: !consoleRoot.isDirect
-                                        Component.onCompleted: value = consoleRoot.gainToDb(EngineController.masterGainR)
-                                        onValueEdited: function(dbVal) {
-                                            var g = consoleRoot.dbToGain(dbVal)
-                                            if (consoleRoot.linkMasterLR) EngineController.setMasterGain(g)
-                                            else EngineController.setMasterGainR(g)
-                                        }
-                                        Connections {
-                                            target: EngineController
-                                            function onMasterGainRChanged() {
-                                                if (!masterFaderR.isDragging)
-                                                    masterFaderR.value = consoleRoot.gainToDb(EngineController.masterGainR)
-                                            }
-                                        }
-                                    }
-
                                     ColumnLayout {
+                                        Layout.preferredWidth: 28
                                         Layout.fillHeight: true
                                         spacing: 3
+
                                         Label {
                                             Layout.alignment: Qt.AlignHCenter
-                                            text: qsTr("Right")
-                                            font.pixelSize: 11
+                                            Layout.preferredHeight: 14
+                                            text: qsTr("SCALE")
+                                            font.family: "Monospace"
+                                            font.pixelSize: 8
+                                            font.bold: true
+                                            color: "#7C8B9B"
+                                        }
+
+                                        Item {
+                                            id: masterScaleCol
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            Layout.bottomMargin: 24   // match ConsoleFader readout + spacing height
+                                            readonly property real padTop: 31
+                                            readonly property real travelH: Math.max(20, height - padTop * 2)
+
+                                            Repeater {
+                                                model: [
+                                                    { db: 6.0,   lbl: "+6" },
+                                                    { db: 3.0,   lbl: "+3" },
+                                                    { db: 0.0,   lbl: "0" },
+                                                    { db: -5.0,  lbl: "-5" },
+                                                    { db: -10.0, lbl: "-10" },
+                                                    { db: -20.0, lbl: "-20" },
+                                                    { db: -30.0, lbl: "-30" },
+                                                    { db: -36.0, lbl: "-36" },
+                                                    { db: -60.0, lbl: "-∞" }
+                                                ]
+                                                Label {
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    y: masterScaleCol.padTop + (1.0 - masterFaderL.valueToNormalized(modelData.db)) * masterScaleCol.travelH - height * 0.5
+                                                    text: modelData.lbl
+                                                    font.family: "Monospace"
+                                                    font.pixelSize: modelData.db === 0.0 ? 11 : 9
+                                                    font.bold: modelData.db === 0.0 || modelData.db === 6.0
+                                                    color: modelData.db === 0.0 ? "#FFFFFF" : (modelData.db > 0 ? "#4CD6F0" : "#CFD9E4")
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Right Master Fader (unchanged independent fader)
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        spacing: 3
+
+                                        Label {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            Layout.preferredHeight: 14
+                                            text: qsTr("R")
+                                            font.family: "Monospace"
+                                            font.pixelSize: 10
+                                            font.bold: true
                                             color: "#D4DEE8"
                                         }
-                                        ConsoleLedMeter {
+
+                                        ConsoleFader {
+                                            id: masterFaderR
+                                            Layout.fillWidth: true
                                             Layout.fillHeight: true
-                                            Layout.preferredWidth: 20
-                                            segmentCount: 30
-                                            peakValue: EngineController.masterPeakR
-                                            rmsValue: EngineController.masterRmsR
-                                            clipped: EngineController.masterClipped
+                                            labelText: ""
+                                            minValue: -60.0
+                                            maxValue: 6.0
+                                            defaultValue: 0.0
+                                            consoleTaper: true
+                                            showHeaderLed: false
+                                            showReadout: true
+                                            accentColor: "#00E5FF"
+                                            enabled: !consoleRoot.isDirect
+                                            Component.onCompleted: value = consoleRoot.gainToDb(EngineController.masterGainR)
+                                            onValueEdited: function(dbVal) {
+                                                var g = consoleRoot.dbToGain(dbVal)
+                                                if (consoleRoot.linkMasterLR) EngineController.setMasterGain(g)
+                                                else EngineController.setMasterGainR(g)
+                                            }
+                                            Connections {
+                                                target: EngineController
+                                                function onMasterGainRChanged() {
+                                                    if (!masterFaderR.isDragging)
+                                                        masterFaderR.value = consoleRoot.gainToDb(EngineController.masterGainR)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Right Dual Meter Group: Inner = 4x True Peak (D-P2-4), Outer = Sample Peak (current)
+                                    ColumnLayout {
+                                        Layout.fillWidth: false
+                                        Layout.preferredWidth: 72
+                                        Layout.minimumWidth: 72
+                                        Layout.maximumWidth: 72
+                                        Layout.fillHeight: true
+                                        spacing: 3
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 14
+                                            spacing: 8
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: qsTr("TP")
+                                                font.family: "Monospace"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: "#4CD6F0"
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: qsTr("PEAK")
+                                                font.family: "Monospace"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: "#9AA7B5"
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            spacing: 8
+
+                                            // Inner Right Bar: 4x Oversampling True Peak Meter + Peak Hold Marker
+                                            ConsoleLedMeter {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                Layout.preferredWidth: 30
+                                                segmentCount: 30
+                                                greenColor: "#38C4FF"
+                                                amberColor: "#F5B841"
+                                                redColor: "#FF5252"
+                                                peakValue: EngineController.masterTruePeakR
+                                                rmsValue: 0.0
+                                                showPeakHold: true
+                                                peakHoldValue: EngineController.masterTruePeakHoldR
+                                                peakHoldColor: "#FF6B6B"
+                                                clipped: EngineController.masterTruePeakHoldR >= 1.0
+                                            }
+
+                                            // Outer Right Bar: Existing Sample Peak + RMS Meter
+                                            ConsoleLedMeter {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                Layout.preferredWidth: 30
+                                                segmentCount: 30
+                                                peakValue: EngineController.masterPeakR
+                                                rmsValue: EngineController.masterRmsR
+                                                clipped: EngineController.masterClipped
+                                            }
+                                        }
+
+                                        // Right True Peak Hold Numerical Window (width = 2 meter bars)
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 46
+                                            Layout.topMargin: 2
+                                            radius: 4
+                                            color: "#06080c"
+                                            border.color: EngineController.masterTruePeakHoldR >= 1.0 ? "#9E2A2F" : "#252E3A"
+                                            border.width: 1
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 3
+                                                anchors.rightMargin: 3
+                                                anchors.topMargin: 5
+                                                anchors.bottomMargin: 5
+                                                spacing: 2
+
+                                                Label {
+                                                    Layout.alignment: Qt.AlignHCenter
+                                                    text: qsTr("TRUE PEAK")
+                                                    font.family: "Monospace"
+                                                    font.pixelSize: 9
+                                                    font.bold: true
+                                                    color: "#E8A838"
+                                                }
+
+                                                Row {
+                                                    Layout.alignment: Qt.AlignHCenter
+                                                    spacing: 2
+
+                                                    Label {
+                                                        id: tpValR
+                                                        anchors.baseline: tpUnitR.baseline
+                                                        text: consoleRoot.formatTruePeakDb(EngineController.masterTruePeakHoldR)
+                                                        font.family: "Monospace"
+                                                        font.pixelSize: text.length >= 5 ? 12 : 14
+                                                        font.bold: true
+                                                        color: consoleRoot.truePeakValueColor(EngineController.masterTruePeakHoldR)
+                                                    }
+                                                    Label {
+                                                        id: tpUnitR
+                                                        text: qsTr("dBTP")
+                                                        font.family: "Monospace"
+                                                        font.pixelSize: 8
+                                                        font.bold: true
+                                                        color: "#8A99A8"
+                                                    }
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: tpHoverR
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                            }
+                                            ToolTip.visible: tpHoverR.containsMouse
+                                            ToolTip.delay: 450
+                                            ToolTip.text: qsTr("Right Master True Peak Hold (4x linear-phase FIR)\nResets on Stop / track end; preserved on Pause")
                                         }
                                     }
                                 }
@@ -1937,10 +2227,10 @@ Item {
                             }
                         }
 
-                        // Right 1/3 (168 px): Exact Requested Stack: RENDER -> DIRECT MODE -> [DIM + LEVEL MATCH] -> GLOBAL BYPASS
+                        // Right Switch Column (148 px; exact button order unchanged): RENDER -> DIRECT MODE -> [DIM + LEVEL MATCH] -> GLOBAL BYPASS
                         ColumnLayout {
                             Layout.fillWidth: false
-                            Layout.preferredWidth: 168
+                            Layout.preferredWidth: 148
                             Layout.fillHeight: true
                             spacing: 8
 
