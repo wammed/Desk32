@@ -8412,12 +8412,16 @@ bool EngineController::applyValidatedDspPresetDocument(
                doc.kind == DspPresetKind::Global ? QStringLiteral("all")
                                                  : dspTargetToString(doc.target));
     det.insert(QStringLiteral("error"), report.errorMessage);
+    const int32_t errCode =
+        report.errorMessage.contains(QStringLiteral("not found"), Qt::CaseInsensitive)
+            ? log::ErrorCode::PresetNotFound
+            : log::ErrorCode::PresetParseFailed;
     log::LogService::instance().log(
         "PresetManagement", "ApplyDspPreset", "Failed",
         QString("Rejected DSP preset '%1': %2").arg(doc.name, report.errorMessage),
         "Preset", doc.id.isEmpty() ? doc.name : doc.id,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
-        QString(), QString(), log::ErrorCode::PresetNotFound, 0.0);
+        QString(), QString(), errCode, 0.0);
     return false;
   }
 

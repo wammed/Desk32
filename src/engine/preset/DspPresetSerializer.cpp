@@ -877,9 +877,14 @@ bool DspPresetSerializer::fromJsonBytes(const QByteArray& bytes,
     outReport = PresetValidationReport{};
     QJsonParseError err{};
     const QJsonDocument jdoc = QJsonDocument::fromJson(bytes, &err);
-    if (err.error != QJsonParseError::NoError || !jdoc.isObject()) {
+    if (err.error != QJsonParseError::NoError) {
         outReport.ok = false;
         outReport.errorMessage = QStringLiteral("Invalid preset JSON: %1").arg(err.errorString());
+        return false;
+    }
+    if (!jdoc.isObject()) {
+        outReport.ok = false;
+        outReport.errorMessage = QStringLiteral("Invalid preset JSON: root value must be an object");
         return false;
     }
     return fromJson(jdoc.object(), outDoc, outReport);

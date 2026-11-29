@@ -8,6 +8,7 @@
 
 #include "core/EngineController.hpp"
 #include "core/SettingsManager.hpp"
+#include "core/log/LogErrorCodes.hpp"
 #include "core/log/LogService.hpp"
 #include "engine/dsp/AlgorithmicReverb.hpp"
 #include "engine/dsp/HighLowPassFilter.hpp"
@@ -84,6 +85,8 @@ private slots:
     // P1: Data model & JSON validation
     void testP1RoundTripAllDspAndGlobal();
     void testP1ClampingDefaultsOverflowUnknownsAndVersionRejection();
+    void testP1SerializerStructuralRejections();
+    void testP1PresetManagerScanLogsRejectedFiles();
     void testP1UserPresetPersistenceOverwriteRenameAndIsolation();
     void testP1LegacyV1Migration();
 
@@ -260,6 +263,340 @@ void TestDspPresets::testP1ClampingDefaultsOverflowUnknownsAndVersionRejection()
     lcScope.insert(QStringLiteral("scope"), QStringLiteral("listening-correction"));
     QVERIFY(!DspPresetSerializer::fromJson(lcScope, badParsed, badRep));
     QVERIFY(!badRep.ok);
+}
+
+void TestDspPresets::testP1SerializerStructuralRejections() {
+    auto makeValidGlobal = []() {
+        return DspPresetSerializer::toJson(BuiltInDspPresets::globalUnity());
+    };
+    auto makeValidPerDsp = [](DspPresetTarget t) {
+        const auto presets = BuiltInDspPresets::presetsFor(DspPresetKind::PerDsp, t);
+        return DspPresetSerializer::toJson(presets.front());
+    };
+
+    auto expectRejectedBytes = [](const QByteArray& raw, const QString& expectedSubstr, const char* label) {
+        DspPresetDocument doc;
+        PresetValidationReport rep;
+        QVERIFY2(!DspPresetSerializer::fromJsonBytes(raw, doc, rep), label);
+        QVERIFY2(!rep.ok, label);
+        QVERIFY2(!rep.errorMessage.isEmpty(), label);
+        QVERIFY2(rep.errorMessage.contains(expectedSubstr, Qt::CaseInsensitive),
+                 qPrintable(QStringLiteral("[%1] expected '%2' in errorMessage: '%3'")
+                                .arg(QString::fromUtf8(label), expectedSubstr, rep.errorMessage)));
+    };
+
+    auto expectRejectedObj = [](const QJsonObject& obj, const QString& expectedSubstr, const char* label) {
+        DspPresetDocument doc;
+        PresetValidationReport rep;
+        QVERIFY2(!DspPresetSerializer::fromJson(obj, doc, rep), label);
+        QVERIFY2(!rep.ok, label);
+        QVERIFY2(!rep.errorMessage.isEmpty(), label);
+        QVERIFY2(rep.errorMessage.contains(expectedSubstr, Qt::CaseInsensitive),
+                 qPrintable(QStringLiteral("[%1] expected '%2' in errorMessage: '%3'")
+                                .arg(QString::fromUtf8(label), expectedSubstr, rep.errorMessage)));
+    };
+
+    // 1. Corrupted JSON syntax and non-object JSON roots
+    expectRejectedBytes(QByteArrayLiteral("{ \"format\": \"desk32-dsp-preset\", \"version\": 2, "),
+                        QStringLiteral("Invalid preset JSON"), "truncated_json");
+    expectRejectedBytes(QByteArrayLiteral(""),
+                        QStringLiteral("Invalid preset JSON"), "empty_bytes");
+    expectRejectedBytes(QByteArrayLiteral("[1, 2, 3]"),
+                        QStringLiteral("root value must be an object"), "json_array_root");
+    expectRejectedBytes(QByteArrayLiteral("\"not-an-object\""),
+                        QStringLiteral("Invalid preset JSON"), "json_string_root");
+
+    // 2. Format missing / mismatch / wrong type
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.remove(QStringLiteral("format"));
+        expectRejectedObj(obj, QStringLiteral("Unsupported preset format"), "missing_format");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("format"), QStringLiteral("unknown-preset-format"));
+        expectRejectedObj(obj, QStringLiteral("Unsupported preset format"), "wrong_format");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("format"), 123);
+        expectRejectedObj(obj, QStringLiteral("Unsupported preset format"), "numeric_format");
+    }
+
+    // 3. Version missing / non-numeric / unsupported (only version == 2 is accepted)
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.remove(QStringLiteral("version"));
+        expectRejectedObj(obj, QStringLiteral("Missing or non-numeric preset 'version'"), "missing_version");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("version"), QStringLiteral("2"));
+        expectRejectedObj(obj, QStringLiteral("Missing or non-numeric preset 'version'"), "string_version");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("version"), QJsonValue::Null);
+        expectRejectedObj(obj, QStringLiteral("Missing or non-numeric preset 'version'"), "null_version");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("version"), true);
+        expectRejectedObj(obj, QStringLiteral("Missing or non-numeric preset 'version'"), "bool_version");
+    }
+    for (int unsupportedVer : {0, -1, 1, 3, 99}) {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("version"), unsupportedVer);
+        DspPresetDocument doc;
+        PresetValidationReport rep;
+        QVERIFY(!DspPresetSerializer::fromJson(obj, doc, rep));
+        QVERIFY(!rep.ok);
+        QCOMPARE(rep.sourceVersion, unsupportedVer);
+        QVERIFY2(rep.errorMessage.contains(QStringLiteral("Unsupported preset version")),
+                 qPrintable(rep.errorMessage));
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("version"), 2.5);
+        expectRejectedObj(obj, QStringLiteral("Unsupported preset version"), "fractional_version");
+    }
+    {
+        QJsonObject legacyBadVer;
+        legacyBadVer.insert(QStringLiteral("category"), QStringLiteral("master_dsp"));
+        legacyBadVer.insert(QStringLiteral("format_version"), 2);
+        expectRejectedObj(legacyBadVer, QStringLiteral("Unsupported legacy preset version"), "legacy_bad_version");
+    }
+
+    // 4. Kind / Scope / Target invalid values and inconsistent combinations
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.remove(QStringLiteral("kind"));
+        expectRejectedObj(obj, QStringLiteral("Invalid preset kind"), "missing_kind");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("kind"), QStringLiteral("channel"));
+        expectRejectedObj(obj, QStringLiteral("Invalid preset kind"), "unknown_kind");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.remove(QStringLiteral("scope"));
+        expectRejectedObj(obj, QStringLiteral("Invalid preset scope"), "missing_scope");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("scope"), QStringLiteral("monitor-only"));
+        expectRejectedObj(obj, QStringLiteral("Invalid preset scope"), "unknown_scope");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("scope"), QStringLiteral("listening-correction"));
+        expectRejectedObj(obj, QStringLiteral("listening-correction"), "global_listening_correction_scope");
+    }
+    {
+        QJsonObject obj = makeValidPerDsp(DspPresetTarget::Peq);
+        obj.insert(QStringLiteral("scope"), QStringLiteral("listening-correction"));
+        expectRejectedObj(obj, QStringLiteral("listening-correction"), "peq_listening_correction_scope");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("target"), QStringLiteral("peq"));
+        expectRejectedObj(obj, QStringLiteral("Global preset must have target 'all'"), "global_non_all_target");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.remove(QStringLiteral("target"));
+        expectRejectedObj(obj, QStringLiteral("Global preset must have target 'all'"), "global_missing_target");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("scope"), QStringLiteral("mastering-chain"));
+        expectRejectedObj(obj, QStringLiteral("Global preset must have scope 'chain'"), "global_mastering_chain_scope");
+    }
+    {
+        QJsonObject obj = makeValidPerDsp(DspPresetTarget::Peq);
+        obj.insert(QStringLiteral("target"), QStringLiteral("all"));
+        expectRejectedObj(obj, QStringLiteral("Unknown per-dsp target"), "per_dsp_all_target");
+    }
+    {
+        QJsonObject obj = makeValidPerDsp(DspPresetTarget::Peq);
+        obj.insert(QStringLiteral("target"), QStringLiteral("chorus"));
+        expectRejectedObj(obj, QStringLiteral("Unknown per-dsp target"), "per_dsp_unknown_target");
+    }
+    {
+        QJsonObject obj = makeValidPerDsp(DspPresetTarget::Peq);
+        obj.insert(QStringLiteral("scope"), QStringLiteral("chain"));
+        expectRejectedObj(obj, QStringLiteral("Per-DSP PEQ preset must have scope 'mastering-chain'"),
+                          "per_dsp_peq_chain_scope");
+    }
+    for (DspPresetTarget nonPeqTarget : {DspPresetTarget::Geq, DspPresetTarget::Hpf,
+                                         DspPresetTarget::Lpf, DspPresetTarget::Compressor,
+                                         DspPresetTarget::Limiter, DspPresetTarget::Reverb}) {
+        QJsonObject obj = makeValidPerDsp(nonPeqTarget);
+        obj.insert(QStringLiteral("scope"), QStringLiteral("mastering-chain"));
+        expectRejectedObj(obj, QStringLiteral("must have scope 'chain'"),
+                          "per_dsp_non_peq_mastering_chain_scope");
+    }
+
+    // 5. Missing or non-object `dsp` payload (both Global and Per-DSP)
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.remove(QStringLiteral("dsp"));
+        expectRejectedObj(obj, QStringLiteral("Missing or non-object 'dsp' payload"), "global_missing_dsp");
+    }
+    {
+        QJsonObject obj = makeValidPerDsp(DspPresetTarget::Compressor);
+        obj.remove(QStringLiteral("dsp"));
+        expectRejectedObj(obj, QStringLiteral("Missing or non-object 'dsp' payload"), "per_dsp_missing_dsp");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("dsp"), QJsonValue::Null);
+        expectRejectedObj(obj, QStringLiteral("Missing or non-object 'dsp' payload"), "dsp_null");
+    }
+    {
+        QJsonObject obj = makeValidGlobal();
+        obj.insert(QStringLiteral("dsp"), QJsonArray{1, 2});
+        expectRejectedObj(obj, QStringLiteral("Missing or non-object 'dsp' payload"), "dsp_array");
+    }
+    {
+        QJsonObject obj = makeValidPerDsp(DspPresetTarget::Limiter);
+        obj.insert(QStringLiteral("dsp"), QStringLiteral("not-an-object"));
+        expectRejectedObj(obj, QStringLiteral("Missing or non-object 'dsp' payload"), "dsp_string");
+    }
+}
+
+void TestDspPresets::testP1PresetManagerScanLogsRejectedFiles() {
+    auto& pm = PresetManager::instance();
+    const QString globalDir = pm.dspPresetDirectory(DspPresetKind::Global);
+    const QString peqDir = pm.dspPresetDirectory(DspPresetKind::PerDsp, DspPresetTarget::Peq);
+
+    QStringList createdFiles;
+    auto writeRawFile = [&](const QString& dirPath, const QString& fileName, const QByteArray& data, QString& outPath) {
+        outPath = dirPath + QLatin1Char('/') + fileName;
+        QFile f(outPath);
+        QVERIFY2(f.open(QIODevice::WriteOnly | QIODevice::Truncate), qPrintable(outPath));
+        QCOMPARE(f.write(data), qint64(data.size()));
+        f.close();
+        createdFiles.append(outPath);
+    };
+    auto writeJsonFile = [&](const QString& dirPath, const QString& fileName, const QJsonObject& obj, QString& outPath) {
+        writeRawFile(dirPath, fileName, QJsonDocument(obj).toJson(QJsonDocument::Indented), outPath);
+    };
+
+    // Write one valid user global preset to verify valid entries still appear alongside rejected ones
+    QJsonObject validGlobalObj = DspPresetSerializer::toJson(BuiltInDspPresets::globalUnity());
+    validGlobalObj.insert(QStringLiteral("id"), QStringLiteral("user.scan.valid"));
+    validGlobalObj.insert(QStringLiteral("name"), QStringLiteral("Scan Valid Global"));
+    validGlobalObj.insert(QStringLiteral("is_factory"), false);
+    QString validGlobalPath;
+    writeJsonFile(globalDir, QStringLiteral("scan_valid_global.json"), validGlobalObj, validGlobalPath);
+
+    // 1. Corrupted JSON syntax in dsp/global
+    QString badJsonPath;
+    writeRawFile(
+        globalDir, QStringLiteral("scan_bad_json.json"),
+        QByteArrayLiteral("{ \"format\": \"desk32-dsp-preset\", \"version\": 2 "),
+        badJsonPath);
+
+    // 2. Format mismatch in dsp/global
+    QJsonObject badFormatObj = validGlobalObj;
+    badFormatObj.insert(QStringLiteral("format"), QStringLiteral("wrong-format"));
+    QString badFormatPath;
+    writeJsonFile(globalDir, QStringLiteral("scan_bad_format.json"), badFormatObj, badFormatPath);
+
+    // 3. Version mismatch in dsp/global
+    QJsonObject badVersionObj = validGlobalObj;
+    badVersionObj.insert(QStringLiteral("version"), 3);
+    QString badVersionPath;
+    writeJsonFile(globalDir, QStringLiteral("scan_bad_version.json"), badVersionObj, badVersionPath);
+
+    // 4. Missing dsp payload in dsp/global
+    QJsonObject missingDspObj = validGlobalObj;
+    missingDspObj.remove(QStringLiteral("dsp"));
+    QString missingDspPath;
+    writeJsonFile(globalDir, QStringLiteral("scan_missing_dsp.json"), missingDspObj, missingDspPath);
+
+    // 5. Kind/scope/target inconsistency in dsp/peq (per-dsp PEQ with scope=chain)
+    QJsonObject badComboObj = DspPresetSerializer::toJson(
+        BuiltInDspPresets::presetsFor(DspPresetKind::PerDsp, DspPresetTarget::Peq).front());
+    badComboObj.insert(QStringLiteral("id"), QStringLiteral("user.scan.badcombo"));
+    badComboObj.insert(QStringLiteral("name"), QStringLiteral("Scan Bad Combo"));
+    badComboObj.insert(QStringLiteral("is_factory"), false);
+    badComboObj.insert(QStringLiteral("scope"), QStringLiteral("chain"));
+    QString badComboPath;
+    writeJsonFile(peqDir, QStringLiteral("scan_bad_combo.json"), badComboObj, badComboPath);
+
+    // 6. Structurally valid GEQ preset placed in dsp/peq (directory target mismatch)
+    QJsonObject wrongTargetObj = DspPresetSerializer::toJson(
+        BuiltInDspPresets::presetsFor(DspPresetKind::PerDsp, DspPresetTarget::Geq).front());
+    wrongTargetObj.insert(QStringLiteral("id"), QStringLiteral("user.scan.wrongtarget"));
+    wrongTargetObj.insert(QStringLiteral("name"), QStringLiteral("Scan Wrong Target"));
+    wrongTargetObj.insert(QStringLiteral("is_factory"), false);
+    QString wrongTargetPath;
+    writeJsonFile(peqDir, QStringLiteral("scan_wrong_target.json"), wrongTargetObj, wrongTargetPath);
+
+    // Trigger scans
+    const auto globalList = pm.listDspPresets(DspPresetKind::Global);
+    const auto peqList = pm.listDspPresets(DspPresetKind::PerDsp, DspPresetTarget::Peq);
+
+    // Verify valid global preset is listed and none of the rejected presets appear
+    bool foundValidGlobal = false;
+    for (const auto& s : globalList) {
+        if (s.id == QLatin1String("user.scan.valid")) {
+            foundValidGlobal = true;
+        }
+        QVERIFY(s.name != QLatin1String("scan_bad_json"));
+        QVERIFY(s.name != QLatin1String("scan_bad_format"));
+        QVERIFY(s.name != QLatin1String("scan_bad_version"));
+        QVERIFY(s.name != QLatin1String("scan_missing_dsp"));
+    }
+    QVERIFY(foundValidGlobal);
+    for (const auto& s : peqList) {
+        QVERIFY(s.id != QLatin1String("user.scan.badcombo"));
+        QVERIFY(s.id != QLatin1String("user.scan.wrongtarget"));
+    }
+
+    // Flush LogService and assert every rejected file left an explicit Log entry with errorMessage
+    desk32::core::log::LogService::instance().flush();
+
+    auto verifyRejectionLogged = [](const QString& filePath, const QString& expectedErrorSubstr) {
+        desk32::core::log::LogFilter f;
+        f.category = "PresetManagement";
+        f.status = "Failed";
+        f.target = filePath.toStdString();
+        const auto logs = desk32::core::log::LogService::instance().queryLogs(f);
+        QVERIFY2(!logs.empty(), qPrintable(QStringLiteral("No log found for rejected file: %1").arg(filePath)));
+
+        bool matched = false;
+        for (const auto& ev : logs) {
+            if (ev.operation != "ScanDspPresets") continue;
+            QCOMPARE(ev.errorCode, desk32::core::log::ErrorCode::PresetParseFailed);
+            const QString msg = QString::fromStdString(ev.message);
+            const QString details = QString::fromStdString(ev.detailsJson);
+            QVERIFY2(msg.contains(expectedErrorSubstr, Qt::CaseInsensitive),
+                     qPrintable(QStringLiteral("Log message '%1' did not contain '%2'")
+                                    .arg(msg, expectedErrorSubstr)));
+            QVERIFY2(details.contains(expectedErrorSubstr, Qt::CaseInsensitive),
+                     qPrintable(QStringLiteral("Log details '%1' did not contain '%2'")
+                                    .arg(details, expectedErrorSubstr)));
+            matched = true;
+            break;
+        }
+        QVERIFY2(matched, qPrintable(QStringLiteral("No ScanDspPresets log matched for: %1").arg(filePath)));
+    };
+
+    verifyRejectionLogged(badJsonPath, QStringLiteral("Invalid preset JSON"));
+    verifyRejectionLogged(badFormatPath, QStringLiteral("Unsupported preset format"));
+    verifyRejectionLogged(badVersionPath, QStringLiteral("Unsupported preset version 3"));
+    verifyRejectionLogged(missingDspPath, QStringLiteral("Missing or non-object 'dsp' payload"));
+    verifyRejectionLogged(badComboPath, QStringLiteral("Per-DSP PEQ preset must have scope 'mastering-chain'"));
+    verifyRejectionLogged(wrongTargetPath, QStringLiteral("Preset target mismatch"));
+
+    // Clean up temporary scan test files
+    for (const QString& path : createdFiles) {
+        QFile::remove(path);
+    }
 }
 
 void TestDspPresets::testP1UserPresetPersistenceOverwriteRenameAndIsolation() {
@@ -593,7 +930,19 @@ void TestDspPresets::testP3InvalidFilePreservesPriorState() {
 
     QVERIFY(!ctrl.applyDspPresetFromFile(brokenPath));
     QCOMPARE(ctrl.lastDspPresetReport().value(QStringLiteral("ok")).toBool(), false);
-    QVERIFY(!ctrl.lastDspPresetReport().value(QStringLiteral("errorMessage")).toString().isEmpty());
+    const QString errMsg = ctrl.lastDspPresetReport().value(QStringLiteral("errorMessage")).toString();
+    QVERIFY(!errMsg.isEmpty());
+
+    desk32::core::log::LogService::instance().flush();
+    desk32::core::log::LogFilter f;
+    f.category = "PresetManagement";
+    f.status = "Failed";
+    f.target = brokenPath.toStdString();
+    const auto logs = desk32::core::log::LogService::instance().queryLogs(f);
+    QVERIFY(!logs.empty());
+    QCOMPARE(QString::fromStdString(logs.front().operation), QStringLiteral("ApplyDspPreset"));
+    QCOMPARE(logs.front().errorCode, desk32::core::log::ErrorCode::PresetParseFailed);
+    QVERIFY(QString::fromStdString(logs.front().message).contains(errMsg));
 
     // Prior Big Band state completely preserved
     QCOMPARE(ctrl.activeGlobalPresetName(), QStringLiteral("Big Band"));

@@ -1,6 +1,8 @@
 #include "PresetManager.hpp"
 #include "BuiltInDspPresets.hpp"
 #include "DspPresetSerializer.hpp"
+#include "core/log/LogErrorCodes.hpp"
+#include "core/log/LogService.hpp"
 #include "engine/dsp/ParametricEQ.hpp"
 #include <QFile>
 #include <QFileInfo>
@@ -10,6 +12,44 @@
 #include <QDebug>
 
 namespace desk32::engine::preset {
+
+namespace {
+
+void logRejectedDspPresetScan(const QString& filePath,
+                              DspPresetKind expectedKind,
+                              DspPresetTarget expectedTarget,
+                              const QString& errorMessage) {
+    const QString expectedKindStr = dspKindToString(expectedKind);
+    const QString expectedTargetStr = (expectedKind == DspPresetKind::Global)
+                                          ? QStringLiteral("all")
+                                          : dspTargetToString(expectedTarget);
+    const QString fileName = QFileInfo(filePath).fileName();
+
+    QJsonObject det;
+    det.insert(QStringLiteral("file_path"), filePath);
+    det.insert(QStringLiteral("file_name"), fileName);
+    det.insert(QStringLiteral("expected_kind"), expectedKindStr);
+    det.insert(QStringLiteral("expected_target"), expectedTargetStr);
+    det.insert(QStringLiteral("error"), errorMessage);
+
+    const QString logMsg = QStringLiteral("Rejected DSP preset file '%1': %2")
+                               .arg(fileName, errorMessage);
+    qWarning().noquote() << logMsg;
+    core::log::LogService::instance().log(
+        QStringLiteral("PresetManagement"),
+        QStringLiteral("ScanDspPresets"),
+        QStringLiteral("Failed"),
+        logMsg,
+        QStringLiteral("Preset"),
+        filePath,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(),
+        QString(),
+        core::log::ErrorCode::PresetParseFailed,
+        0.0);
+}
+
+} // namespace
 
 PresetManager& PresetManager::instance() {
     static PresetManager s_instance;
@@ -423,47 +463,89 @@ QString PresetManager::findUserDspPresetFileLocked(DspPresetKind kind,
 
 std::vector<DspPresetSummary> PresetManager::listDspPresets(DspPresetKind kind,
                                                             DspPresetTarget target) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    struct RejectedScanEntry {
+        QString filePath;
+        QString errorMessage;
+    };
+
     std::vector<DspPresetSummary> result;
+    std::vector<RejectedScanEntry> rejectedEntries;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
 
-    // 1. Read-only built-in presets (Appendix A.12)
-    for (const auto& doc : BuiltInDspPresets::presetsFor(kind, target)) {
-        DspPresetSummary s;
-        s.id = doc.id;
-        s.name = doc.name;
-        s.kind = doc.kind;
-        s.scope = doc.scope;
-        s.target = doc.target;
-        s.isFactory = true;
-        s.createdAt = doc.createdAt;
-        s.modifiedAt = doc.modifiedAt;
-        result.push_back(std::move(s));
-    }
-
-    // 2. User-saved presets in $XDG_CONFIG_HOME/desk32/presets/dsp/...
-    const QDir dir(dspPresetDirectory(kind, target));
-    if (dir.exists()) {
-        const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
-        for (const auto& fi : files) {
-            QFile f(fi.absoluteFilePath());
-            if (!f.open(QIODevice::ReadOnly)) continue;
-            DspPresetDocument doc;
-            PresetValidationReport rep;
-            if (!DspPresetSerializer::fromJsonBytes(f.readAll(), doc, rep)) continue;
-            if (doc.kind != kind) continue;
-            if (kind == DspPresetKind::PerDsp && doc.target != target) continue;
-
+        // 1. Read-only built-in presets (Appendix A.12)
+        for (const auto& doc : BuiltInDspPresets::presetsFor(kind, target)) {
             DspPresetSummary s;
             s.id = doc.id;
-            s.name = doc.name.isEmpty() ? fi.completeBaseName() : doc.name;
+            s.name = doc.name;
             s.kind = doc.kind;
             s.scope = doc.scope;
             s.target = doc.target;
-            s.isFactory = false;
+            s.isFactory = true;
             s.createdAt = doc.createdAt;
             s.modifiedAt = doc.modifiedAt;
             result.push_back(std::move(s));
         }
+
+        // 2. User-saved presets in $XDG_CONFIG_HOME/desk32/presets/dsp/...
+        const QDir dir(dspPresetDirectory(kind, target));
+        if (dir.exists()) {
+            const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
+            for (const auto& fi : files) {
+                const QString filePath = fi.absoluteFilePath();
+                QFile f(filePath);
+                if (!f.open(QIODevice::ReadOnly)) {
+                    rejectedEntries.push_back({
+                        filePath,
+                        QStringLiteral("Failed to open preset file '%1': %2")
+                            .arg(filePath, f.errorString())
+                    });
+                    continue;
+                }
+                DspPresetDocument doc;
+                PresetValidationReport rep;
+                if (!DspPresetSerializer::fromJsonBytes(f.readAll(), doc, rep)) {
+                    rejectedEntries.push_back({
+                        filePath,
+                        rep.errorMessage.isEmpty()
+                            ? QStringLiteral("Failed to parse DSP preset")
+                            : rep.errorMessage
+                    });
+                    continue;
+                }
+                if (doc.kind != kind) {
+                    rejectedEntries.push_back({
+                        filePath,
+                        QStringLiteral("Preset kind mismatch: expected '%1', got '%2'")
+                            .arg(dspKindToString(kind), dspKindToString(doc.kind))
+                    });
+                    continue;
+                }
+                if (kind == DspPresetKind::PerDsp && doc.target != target) {
+                    rejectedEntries.push_back({
+                        filePath,
+                        QStringLiteral("Preset target mismatch: expected '%1', got '%2'")
+                            .arg(dspTargetToString(target), dspTargetToString(doc.target))
+                    });
+                    continue;
+                }
+
+                DspPresetSummary s;
+                s.id = doc.id;
+                s.name = doc.name.isEmpty() ? fi.completeBaseName() : doc.name;
+                s.kind = doc.kind;
+                s.scope = doc.scope;
+                s.target = doc.target;
+                s.isFactory = false;
+                s.createdAt = doc.createdAt;
+                s.modifiedAt = doc.modifiedAt;
+                result.push_back(std::move(s));
+            }
+        }
+    }
+
+    for (const auto& rej : rejectedEntries) {
+        logRejectedDspPresetScan(rej.filePath, kind, target, rej.errorMessage);
     }
 
     return result;
