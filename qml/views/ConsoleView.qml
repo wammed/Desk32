@@ -1465,7 +1465,7 @@ Item {
                                               .arg(EngineController.outputRoutingMode === 0 ? qsTr("LISTENING") : qsTr("RENDER MONITOR"))
                                               .arg(EngineController.masterHeadroomDb.toFixed(1))
                                               .arg(EngineController.directModeEnabled ? qsTr("DIRECT") : (EngineController.globalDspBypass ? qsTr("ON") : qsTr("OFF")))
-                                              .arg(EngineController.externalInsertStateText)
+                                              .arg(EngineController.externalInsertDisplayStatus)
                                               .arg(EngineController.bitPerfectModeStateText)
                                         font.family: "Monospace"
                                         font.pixelSize: 10
@@ -4565,7 +4565,16 @@ Item {
 
                                             var leftLabels = ["SEND L", "SEND R", "RETURN L", "RETURN R"]
                                             var st = EngineController.externalInsertState
-                                            var connected = (st === 3 || st === 4)
+                                            var sev = EngineController.externalInsertStatusSeverity
+                                            var connected = (st === 3 || st === 4 || st === 7)
+                                            var dotColor = (sev === 4) ? "#FF5252"
+                                                           : (sev === 3 ? "#FFB300"
+                                                              : (sev === 2 ? (EngineController.externalInsertCalibrating ? "#00E5FF" : "#F5B841")
+                                                                 : (connected ? "#00E676" : "#44515E")))
+                                            var lineColor = (sev === 4) ? "rgba(255, 82, 82, 0.70)"
+                                                            : (sev === 3 ? "rgba(255, 179, 0, 0.75)"
+                                                               : (sev === 2 ? (EngineController.externalInsertCalibrating ? "rgba(0, 229, 255, 0.75)" : "rgba(245, 184, 65, 0.65)")
+                                                                  : (connected ? "rgba(0, 230, 118, 0.75)" : "rgba(95, 108, 122, 0.35)")))
                                             var sel = (consoleRoot.portDiscoveryList && consoleRoot.portDiscoveryList.length > 0)
                                                       ? consoleRoot.portDiscoveryList[Math.max(0, Math.min(consoleRoot.portDiscoveryList.length - 1, consoleRoot.selectedTargetClientIdx))]
                                                       : null
@@ -4592,12 +4601,12 @@ Item {
                                                 ctx.fillStyle = "#B8C6D4"
                                                 ctx.fillText(leftLabels[i], 4, y + 4)
 
-                                                ctx.fillStyle = connected ? "#00E676" : "#44515E"
+                                                ctx.fillStyle = dotColor
                                                 ctx.beginPath()
                                                 ctx.arc(82, y, 4.5, 0, Math.PI * 2)
                                                 ctx.fill()
 
-                                                ctx.fillStyle = connected ? "#00E676" : "#44515E"
+                                                ctx.fillStyle = dotColor
                                                 ctx.beginPath()
                                                 ctx.arc(width - 135, y, 4.5, 0, Math.PI * 2)
                                                 ctx.fill()
@@ -4605,8 +4614,8 @@ Item {
                                                 ctx.fillStyle = connected ? "#DCE6F0" : "#5F6C7A"
                                                 ctx.fillText(rightLabels[i], width - 125, y + 4)
 
-                                                // Bezier Patch Line (glowing green when connected, dim dashed when unpatched)
-                                                ctx.strokeStyle = connected ? "rgba(0, 230, 118, 0.75)" : "rgba(95, 108, 122, 0.35)"
+                                                // Bezier Patch Line (color-coded by live health/bypass/error state)
+                                                ctx.strokeStyle = lineColor
                                                 ctx.lineWidth = connected ? 2.4 : 1.2
                                                 ctx.beginPath()
                                                 ctx.moveTo(86, y)
@@ -4659,23 +4668,38 @@ Item {
                                     Layout.maximumHeight: 78
                                     spacing: 8
 
-                                    // Left 2/3: Larger STATUS Box
+                                    // Left 2/3: Larger STATUS Box (live health / bypass / warning / error aware)
                                     Rectangle {
-                                        readonly property int st: EngineController.externalInsertState
-                                        readonly property bool isLive: (st === 3 || st === 4)
-                                        readonly property bool isWarn: (st === 7 || st === 9)
-                                        readonly property bool isErr: (st === 5 || st === 6 || st === 10)
+                                        id: extStatusBox
+                                        readonly property int sev: EngineController.externalInsertStatusSeverity
+                                        readonly property bool isErr: (sev === 4)
+                                        readonly property bool isWarn: (sev === 3)
+                                        readonly property bool isCal: (sev === 2 && EngineController.externalInsertCalibrating)
+                                        readonly property bool isBypass: (sev === 2 && !EngineController.externalInsertCalibrating)
+                                        readonly property bool isLive: (sev === 1)
+                                        readonly property string detailText: EngineController.externalInsertHealthWarning.length > 0
+                                                                             ? EngineController.externalInsertHealthWarning
+                                                                             : EngineController.externalInsertLastError
                                         Layout.fillWidth: true
                                         Layout.preferredWidth: 520
                                         Layout.fillHeight: true
                                         radius: 4
-                                        color: isErr ? "#291215" : (isWarn ? "#2C220D" : (isLive ? "#0A1E15" : "#0A1116"))
-                                        border.color: isErr ? "#A83B45" : (isWarn ? "#D49B2A" : (isLive ? "#257852" : "#2D3B48"))
+                                        color: isErr ? "#291215"
+                                               : (isWarn ? "#2C220D"
+                                                  : (isCal ? "#0B2229"
+                                                     : (isBypass ? "#261E0D"
+                                                        : (isLive ? "#0A1E15" : "#0A1116"))))
+                                        border.color: isErr ? "#A83B45"
+                                                      : (isWarn ? "#D49B2A"
+                                                         : (isCal ? "#00B8D4"
+                                                            : (isBypass ? "#B8892E"
+                                                               : (isLive ? "#257852" : "#2D3B48"))))
                                         border.width: 1
 
                                         Column {
                                             anchors.centerIn: parent
-                                            spacing: 3
+                                            width: parent.width - 16
+                                            spacing: 2
                                             Label {
                                                 anchors.horizontalCenter: parent.horizontalCenter
                                                 text: qsTr("INSERT STATUS")
@@ -4689,23 +4713,37 @@ Item {
                                                 Rectangle {
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     width: 9; height: 9; radius: 4.5
-                                                    color: parent.parent.parent.isErr ? "#FF5252"
-                                                           : (parent.parent.parent.isWarn ? "#FFB300"
-                                                              : (parent.parent.parent.isLive ? "#00E676" : "#5B6B7A"))
+                                                    color: extStatusBox.isErr ? "#FF5252"
+                                                           : (extStatusBox.isWarn ? "#FFB300"
+                                                              : (extStatusBox.isCal ? "#00E5FF"
+                                                                 : (extStatusBox.isBypass ? "#F5B841"
+                                                                    : (extStatusBox.isLive ? "#00E676" : "#5B6B7A"))))
                                                 }
                                                 Label {
-                                                    text: EngineController.externalInsertStateText.toUpperCase()
+                                                    text: EngineController.externalInsertDisplayStatus
                                                     font.family: "Monospace"
-                                                    font.pixelSize: 17
+                                                    font.pixelSize: extStatusBox.detailText.length > 0 ? 15 : 17
                                                     font.bold: true
-                                                    color: parent.parent.parent.isErr ? "#FF8A8A"
-                                                           : (parent.parent.parent.isWarn ? "#FFD166"
-                                                              : (parent.parent.parent.isLive ? "#00E676" : "#D2E0EC"))
+                                                    color: extStatusBox.isErr ? "#FF8A8A"
+                                                           : (extStatusBox.isWarn ? "#FFD166"
+                                                              : (extStatusBox.isCal ? "#73E8FF"
+                                                                 : (extStatusBox.isBypass ? "#F5CE7A"
+                                                                    : (extStatusBox.isLive ? "#00E676" : "#D2E0EC"))))
                                                 }
                                             }
+                                            Label {
+                                                visible: extStatusBox.detailText.length > 0 && (extStatusBox.isErr || extStatusBox.isWarn)
+                                                width: parent.width
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideRight
+                                                text: extStatusBox.detailText
+                                                font.family: "Monospace"
+                                                font.pixelSize: 10
+                                                color: extStatusBox.isErr ? "#FFB4B8" : "#FFE082"
+                                            }
                                         }
-                                        ToolTip.visible: extStatusHover.containsMouse && EngineController.externalInsertLastError.length > 0
-                                        ToolTip.text: EngineController.externalInsertLastError
+                                        ToolTip.visible: extStatusHover.containsMouse && extStatusBox.detailText.length > 0
+                                        ToolTip.text: extStatusBox.detailText
                                         MouseArea {
                                             id: extStatusHover
                                             anchors.fill: parent
@@ -4854,7 +4892,7 @@ Item {
                                     ConsoleButton {
                                         Layout.fillWidth: true
                                         implicitHeight: 38
-                                        text: (EngineController.externalInsertState === 3 || EngineController.externalInsertState === 4)
+                                        text: (EngineController.externalInsertState === 3 || EngineController.externalInsertState === 4 || EngineController.externalInsertState === 7)
                                               ? qsTr("RECONNECT HOST")
                                               : qsTr("CONNECT HOST")
                                         fontSize: 11
@@ -4985,7 +5023,21 @@ Item {
                                           .arg(EngineController.externalInsertXRunCount)
                                     font.family: "Monospace"
                                     font.pixelSize: 10
-                                    color: "#A3B2C2"
+                                    font.bold: EngineController.externalInsertXRunCount > 0
+                                    color: EngineController.externalInsertXRunCount > 0 ? "#FFD166" : "#A3B2C2"
+                                    ToolTip.visible: xrunDiagHover.containsMouse && EngineController.externalInsertXRunCount > 0
+                                    ToolTip.text: qsTr("Click to reset External Insert XRUN counter")
+                                    MouseArea {
+                                        id: xrunDiagHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: EngineController.externalInsertXRunCount > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            if (EngineController.externalInsertXRunCount > 0) {
+                                                EngineController.resetInsertXRuns()
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

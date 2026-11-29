@@ -240,39 +240,39 @@ bool EngineController::initialize(bool offlineMode) {
 
   // 1. Initialize 4-Deck Manager & Background Waveform Extractor
   m_waveformExtractor = std::make_unique<engine::audio::WaveformExtractor>();
-  m_waveformExtractor->setReadyCallback([this](const std::string &canonPath,
-                                               bool ok) {
-    if (!ok)
-      return;
-    const QString readyPath = QString::fromStdString(canonPath);
-    QMetaObject::invokeMethod(
-        this,
-        [this, readyPath]() {
-          if (!m_deckManager)
-            return;
-          std::error_code ec;
-          for (char cid : {'A', 'B', 'C', 'D'}) {
-            if (const auto *d = m_deckManager->deck(cid)) {
-              if (!d->isOpen() || d->trackInfo().path.empty())
-                continue;
-              const std::string &tp = d->trackInfo().path;
-              QString deckCanon;
-              if (tp.rfind("synthetic://", 0) == 0) {
-                deckCanon = QString::fromStdString(tp);
-              } else {
-                const auto cp = std::filesystem::weakly_canonical(tp, ec);
-                deckCanon = ec ? QString::fromStdString(tp)
-                               : QString::fromStdString(cp.string());
+  m_waveformExtractor->setReadyCallback(
+      [this](const std::string &canonPath, bool ok) {
+        if (!ok)
+          return;
+        const QString readyPath = QString::fromStdString(canonPath);
+        QMetaObject::invokeMethod(
+            this,
+            [this, readyPath]() {
+              if (!m_deckManager)
+                return;
+              std::error_code ec;
+              for (char cid : {'A', 'B', 'C', 'D'}) {
+                if (const auto *d = m_deckManager->deck(cid)) {
+                  if (!d->isOpen() || d->trackInfo().path.empty())
+                    continue;
+                  const std::string &tp = d->trackInfo().path;
+                  QString deckCanon;
+                  if (tp.rfind("synthetic://", 0) == 0) {
+                    deckCanon = QString::fromStdString(tp);
+                  } else {
+                    const auto cp = std::filesystem::weakly_canonical(tp, ec);
+                    deckCanon = ec ? QString::fromStdString(tp)
+                                   : QString::fromStdString(cp.string());
+                  }
+                  if (deckCanon == readyPath) {
+                    emit deckWaveformReady(QString(cid));
+                  }
+                }
               }
-              if (deckCanon == readyPath) {
-                emit deckWaveformReady(QString(cid));
-              }
-            }
-          }
-          emit waveformCacheChanged();
-        },
-        Qt::QueuedConnection);
-  });
+              emit waveformCacheChanged();
+            },
+            Qt::QueuedConnection);
+      });
   m_deckManager = std::make_unique<engine::deck::DeckManager>(48000.0);
 
   for (char cid : {'A', 'B', 'C', 'D'}) {
@@ -502,7 +502,8 @@ bool EngineController::initialize(bool offlineMode) {
   m_gainSmootherL.reset(m_masterGainL.load(std::memory_order_relaxed));
   m_gainSmootherR.reset(m_masterGainR.load(std::memory_order_relaxed));
 
-  // Synchronize initial Master DSP state (all bypassed) into offline RenderEngine template
+  // Synchronize initial Master DSP state (all bypassed) into offline
+  // RenderEngine template
   syncMasterDspToRenderEngine();
 
   // 5. Initialize Active Audio Backend (PipeWire default or saved JACK)
@@ -1080,9 +1081,9 @@ bool EngineController::setupAudioBackend(const QString &backendName,
                   ? 0.0
                   : (m_masterGainR.load(std::memory_order_relaxed) * balGainR));
           const auto *activeD = m_deckManager->activeDeck();
-          const auto activeState =
-              activeD ? activeD->state()
-                      : engine::deck::TransportState::Stopped;
+          const auto activeState = activeD
+                                       ? activeD->state()
+                                       : engine::deck::TransportState::Stopped;
           const bool activeStopped =
               (activeState == engine::deck::TransportState::Stopped);
           const bool activePaused =
@@ -1247,15 +1248,18 @@ void EngineController::applyInitialSettingsIfLoaded() {
   setExternalInsertPosition(sm.externalInsertPosition());
   setExternalInsertDisconnectPolicy(sm.externalInsertDisconnectPolicy());
 
-  // Restore persisted Console Controls (Master Fader L/R, Balance, Deck A-D Trim)
+  // Restore persisted Console Controls (Master Fader L/R, Balance, Deck A-D
+  // Trim)
   const double savedGainL = sm.masterGainL();
   const double savedGainR = sm.masterGainR();
   const double savedBal = sm.masterBalance();
   setMasterGainL(savedGainL);
   setMasterGainR(savedGainR);
   setMasterBalance(savedBal);
-  const double balGainL = (savedBal > 0.0) ? std::max(0.0, 1.0 - savedBal) : 1.0;
-  const double balGainR = (savedBal < 0.0) ? std::max(0.0, 1.0 + savedBal) : 1.0;
+  const double balGainL =
+      (savedBal > 0.0) ? std::max(0.0, 1.0 - savedBal) : 1.0;
+  const double balGainR =
+      (savedBal < 0.0) ? std::max(0.0, 1.0 + savedBal) : 1.0;
   m_gainSmootherL.reset(savedGainL * balGainL);
   m_gainSmootherR.reset(savedGainR * balGainR);
 
@@ -1433,8 +1437,9 @@ void EngineController::checkAudioHealthAndGraph() {
       } else if (m_pipeline && effectiveQuantum > 0) {
         m_pipeline->prepareTruePeakDetector(
             m_pipeline->graphSampleRate(),
-            std::max<size_t>(effectiveQuantum,
-                             engine::pipeline::AudioPipeline::MAX_LEVEL1_FRAMES));
+            std::max<size_t>(
+                effectiveQuantum,
+                engine::pipeline::AudioPipeline::MAX_LEVEL1_FRAMES));
       }
       emit diagnosticsChanged();
     }
@@ -1693,8 +1698,7 @@ void EngineController::pollExternalInsertHealth() {
   const bool rtMismatch = bridge.consumeRtMismatchNotice(rtMismatchIsRate);
 
   const bool activeOrConnected =
-      (st == engine::insert::InsertState::Connected ||
-       st == engine::insert::InsertState::Active);
+      engine::insert::ExternalInsertBridge::isOperationalState(st);
 
   if (rtDisconnected ||
       (activeOrConnected && m_insertTransport->consumeGraphDisconnectEvent())) {
@@ -1703,6 +1707,8 @@ void EngineController::pollExternalInsertHealth() {
     }
     bridge.handleDisconnect();
     syncExternalInsertBypassToPipeline(true);
+    m_insertStallTicks = 0;
+    m_insertXRunHoldTicks = 0;
     log::LogService::instance().log(
         QStringLiteral("ExternalInsert"), QStringLiteral("GraphDisconnect"),
         QStringLiteral("Warning"), QString::fromStdString(bridge.lastError()),
@@ -1723,20 +1729,27 @@ void EngineController::pollExternalInsertHealth() {
     const auto diag = m_insertTransport->diagnostics();
     const std::string detail =
         diag.errorDetail.empty()
-            ? (isRate ? (m_activeAudioBackend.toStdString() +
-                         " insert sample rate mismatch (actual=" +
-                         std::to_string(diag.negotiatedSendRate) + " Hz, expected=" +
-                         std::to_string(static_cast<uint32_t>(bridge.config().sampleRate)) + " Hz)")
-                      : (m_activeAudioBackend.toStdString() +
-                         " insert buffer quantum mismatch (actual=" +
-                         std::to_string(diag.negotiatedQuantum) + " frames, expected=" +
-                         std::to_string(bridge.config().bufferSize) + " frames)"))
+            ? (isRate
+                   ? (m_activeAudioBackend.toStdString() +
+                      " insert sample rate mismatch (actual=" +
+                      std::to_string(diag.negotiatedSendRate) +
+                      " Hz, expected=" +
+                      std::to_string(
+                          static_cast<uint32_t>(bridge.config().sampleRate)) +
+                      " Hz)")
+                   : (m_activeAudioBackend.toStdString() +
+                      " insert buffer quantum mismatch (actual=" +
+                      std::to_string(diag.negotiatedQuantum) +
+                      " frames, expected=" +
+                      std::to_string(bridge.config().bufferSize) + " frames)"))
             : diag.errorDetail;
     bridge.handleTransportMismatch(
         isRate ? engine::insert::InsertState::RateMismatch
                : engine::insert::InsertState::BufferMismatch,
         detail);
     syncExternalInsertBypassToPipeline(true);
+    m_insertStallTicks = 0;
+    m_insertXRunHoldTicks = 0;
     log::LogService::instance().log(
         QStringLiteral("ExternalInsert"),
         isRate ? QStringLiteral("RateMismatch")
@@ -1748,11 +1761,104 @@ void EngineController::pollExternalInsertHealth() {
         log::ErrorCode::ExternalHostFailed, 0.0);
     emit externalInsertStatusChanged();
     emit diagnosticsChanged();
+  } else if (activeOrConnected && m_insertTransport->isConnected()) {
+    const auto diag = m_insertTransport->diagnostics();
+    if (m_insertAnomalyLogCooldownTicks > 0) {
+      --m_insertAnomalyLogCooldownTicks;
+    }
+
+    bool anomalyActive = false;
+    std::string anomalyDetail;
+
+    // 1. Detect new transport XRUNs / underruns / return-ring overflows
+    const bool newOverflow =
+        (diag.returnRingOverflowCount > m_lastObservedReturnOverflows);
+    const bool newXRun = (diag.xrunOrUnderruns > m_lastObservedTransportXRuns);
+    if (newOverflow || newXRun) {
+      m_lastObservedReturnOverflows = diag.returnRingOverflowCount;
+      m_lastObservedTransportXRuns = diag.xrunOrUnderruns;
+      anomalyActive = true;
+      if (newOverflow) {
+        anomalyDetail =
+            "Return ring overflow detected (overflows=" +
+            std::to_string(diag.returnRingOverflowCount) +
+            ", buffered=" + std::to_string(diag.returnRingBufferedFrames) +
+            " fr)";
+      } else {
+        anomalyDetail = "Transport XRUN / dropout detected (xruns=" +
+                        std::to_string(diag.xrunOrUnderruns) + ")";
+      }
+    }
+
+    // 2. Detect abnormal return-ring backlog accumulation on live transports
+    if (!diag.simulationMode && diag.returnRingCapacityFrames > 0) {
+      const uint32_t expectedBuf = std::max<uint32_t>(
+          256u, static_cast<uint32_t>(bridge.config().bufferSize));
+      const uint32_t backlogThreshold =
+          std::min<uint32_t>(diag.returnRingCapacityFrames / 2u,
+                             std::max<uint32_t>(expectedBuf * 6u, 4096u));
+      if (diag.returnRingBufferedFrames > backlogThreshold) {
+        anomalyActive = true;
+        anomalyDetail = "Abnormal return ring backlog (" +
+                        std::to_string(diag.returnRingBufferedFrames) + " / " +
+                        std::to_string(diag.returnRingCapacityFrames) +
+                        " frames)";
+      }
+    }
+
+    // 3. Detect return callback stall while Audio Thread keeps sending blocks
+    if (!diag.simulationMode) {
+      const bool sendAdvanced =
+          (diag.sendBlocksWritten > m_lastObservedInsertSendBlocks);
+      const bool returnAdvanced =
+          (diag.transportReturnCallbacks > m_lastObservedInsertReturnCallbacks);
+      m_lastObservedInsertSendBlocks = diag.sendBlocksWritten;
+      m_lastObservedInsertReturnCallbacks = diag.transportReturnCallbacks;
+      if (sendAdvanced && !returnAdvanced) {
+        ++m_insertStallTicks;
+      } else if (returnAdvanced) {
+        m_insertStallTicks = 0;
+      }
+      if (m_insertStallTicks >= 30) { // ~1 second without return callbacks
+        anomalyActive = true;
+        anomalyDetail =
+            "External insert return stream stalled (no return callbacks)";
+      }
+    }
+
+    if (anomalyActive) {
+      m_insertXRunHoldTicks = 90; // Hold warning visibly for ~3s after recovery
+      bridge.recordTransportAnomaly(static_cast<uint32_t>(std::min<uint64_t>(
+                                        diag.xrunOrUnderruns, UINT32_MAX)),
+                                    anomalyDetail);
+      if (m_insertAnomalyLogCooldownTicks == 0) {
+        m_insertAnomalyLogCooldownTicks = 30; // Rate-limit to ~1 log/sec
+        log::LogService::instance().log(
+            QStringLiteral("ExternalInsert"),
+            QStringLiteral("TransportAnomaly"), QStringLiteral("Warning"),
+            QString::fromStdString(anomalyDetail),
+            QStringLiteral("InsertBridge"),
+            QString::fromStdString(bridge.config().clientName));
+      }
+    } else if (st == engine::insert::InsertState::XRun) {
+      if (m_insertXRunHoldTicks > 0) {
+        --m_insertXRunHoldTicks;
+      }
+      if (m_insertXRunHoldTicks == 0) {
+        bridge.clearXRunState();
+      }
+    }
   }
 
   const int polledSt = static_cast<int>(bridge.state());
-  if (polledSt != m_lastPolledInsertState) {
+  const uint32_t polledXRuns = bridge.xrunCount();
+  const QString polledWarn = externalInsertHealthWarning();
+  if (polledSt != m_lastPolledInsertState ||
+      polledXRuns != m_lastPolledInsertXRuns ||
+      polledWarn != m_lastPolledInsertWarning) {
     m_lastPolledInsertState = polledSt;
+    m_lastPolledInsertXRuns = polledXRuns;
+    m_lastPolledInsertWarning = polledWarn;
     emit externalInsertStatusChanged();
     emit diagnosticsChanged();
   }
@@ -1930,7 +2036,7 @@ void EngineController::followActiveDeckSampleRateIfDirectMode() {
     targetRateD = 48000.0;
   if (directOn) {
     auto *active = m_deckManager->activeDeck();
-    if (!active || active->trackInfo().sampleRate <= 0.0) {
+    if (!active || !active->isOpen() || active->trackInfo().sampleRate <= 0.0) {
       return;
     }
     targetRateD = active->trackInfo().sampleRate;
@@ -1960,8 +2066,7 @@ void EngineController::followActiveDeckSampleRateIfDirectMode() {
     m_gainSmootherR.configure(actualRateD, 15.0);
     if (m_insertNode) {
       const auto st = m_insertNode->bridge().state();
-      if ((st == engine::insert::InsertState::Connected ||
-           st == engine::insert::InsertState::Active) &&
+      if (engine::insert::ExternalInsertBridge::isOperationalState(st) &&
           std::abs(m_insertNode->bridge().config().sampleRate - actualRateD) >
               0.5) {
         m_insertNode->bridge().handleTransportMismatch(
@@ -2028,8 +2133,7 @@ bool EngineController::setFixedGraphSampleRate(double sampleRate) {
   m_gainSmootherR.configure(actualRate, 15.0);
   if (m_insertNode) {
     const auto st = m_insertNode->bridge().state();
-    if ((st == engine::insert::InsertState::Connected ||
-         st == engine::insert::InsertState::Active) &&
+    if (engine::insert::ExternalInsertBridge::isOperationalState(st) &&
         std::abs(m_insertNode->bridge().config().sampleRate - actualRate) >
             0.5) {
       m_insertNode->bridge().handleTransportMismatch(
@@ -2185,8 +2289,7 @@ bool EngineController::setOutputBufferFrames(int bufferFrames) {
   }
   if (ok && m_insertNode) {
     const auto st = m_insertNode->bridge().state();
-    if ((st == engine::insert::InsertState::Connected ||
-         st == engine::insert::InsertState::Active) &&
+    if (engine::insert::ExternalInsertBridge::isOperationalState(st) &&
         m_insertNode->bridge().config().bufferSize !=
             static_cast<size_t>(bufferFrames)) {
       m_insertNode->bridge().handleTransportMismatch(
@@ -2276,6 +2379,7 @@ void EngineController::setDirectModeEnabled(bool enabled) {
     if (m_pipeline) {
       m_pipeline->invalidateLevel1Measurement();
     }
+    emit externalInsertStatusChanged();
     emit diagnosticsChanged();
     log::LogService::instance().log(
         QStringLiteral("AudioEngine"), QStringLiteral("DirectModeToggle"),
@@ -2560,8 +2664,8 @@ bool EngineController::exportBitPerfectReportToJson(
   }
   if (targetPath.isEmpty()) {
     log::LogService::instance().log(
-        QStringLiteral("AudioEngine"),
-        QStringLiteral("ExportBitPerfectReport"), QStringLiteral("Failed"),
+        QStringLiteral("AudioEngine"), QStringLiteral("ExportBitPerfectReport"),
+        QStringLiteral("Failed"),
         QStringLiteral("Export aborted: target file path is empty."),
         QStringLiteral("File"), QString());
     return false;
@@ -2577,10 +2681,11 @@ bool EngineController::exportBitPerfectReportToJson(
   const int offsetSecs = localNow.offsetFromUtc();
   const char sign = (offsetSecs >= 0) ? '+' : '-';
   const int absSecs = std::abs(offsetSecs);
-  const QString offsetStr = QStringLiteral("%1%2:%3")
-                                .arg(sign)
-                                .arg(absSecs / 3600, 2, 10, QLatin1Char('0'))
-                                .arg((absSecs % 3600) / 60, 2, 10, QLatin1Char('0'));
+  const QString offsetStr =
+      QStringLiteral("%1%2:%3")
+          .arg(sign)
+          .arg(absSecs / 3600, 2, 10, QLatin1Char('0'))
+          .arg((absSecs % 3600) / 60, 2, 10, QLatin1Char('0'));
 
   root.insert(QStringLiteral("schemaVersion"), 1);
   root.insert(QStringLiteral("appName"), QStringLiteral("Desk32"));
@@ -2595,7 +2700,8 @@ bool EngineController::exportBitPerfectReportToJson(
 #ifdef DESK32_GIT_DIRTY
   root.insert(QStringLiteral("gitDirty"), DESK32_GIT_DIRTY != 0);
 #endif
-  root.insert(QStringLiteral("exportedUtc"), utcNow.toString(Qt::ISODateWithMs));
+  root.insert(QStringLiteral("exportedUtc"),
+              utcNow.toString(Qt::ISODateWithMs));
   root.insert(QStringLiteral("exportedLocal"),
               localNow.toString(Qt::ISODateWithMs));
   root.insert(QStringLiteral("exportedLocalOffset"), offsetStr);
@@ -2614,8 +2720,8 @@ bool EngineController::exportBitPerfectReportToJson(
   const QFileInfo fi(targetPath);
   if (!QDir().mkpath(fi.absolutePath())) {
     log::LogService::instance().log(
-        QStringLiteral("AudioEngine"),
-        QStringLiteral("ExportBitPerfectReport"), QStringLiteral("Failed"),
+        QStringLiteral("AudioEngine"), QStringLiteral("ExportBitPerfectReport"),
+        QStringLiteral("Failed"),
         QStringLiteral("Failed to create directory for Bit-Perfect report: %1")
             .arg(targetPath),
         QStringLiteral("File"), targetPath);
@@ -2625,9 +2731,10 @@ bool EngineController::exportBitPerfectReportToJson(
   QSaveFile save(targetPath);
   if (!save.open(QIODevice::WriteOnly)) {
     log::LogService::instance().log(
-        QStringLiteral("AudioEngine"),
-        QStringLiteral("ExportBitPerfectReport"), QStringLiteral("Failed"),
-        QStringLiteral("Failed to open file for Bit-Perfect JSON export: %1 (%2)")
+        QStringLiteral("AudioEngine"), QStringLiteral("ExportBitPerfectReport"),
+        QStringLiteral("Failed"),
+        QStringLiteral(
+            "Failed to open file for Bit-Perfect JSON export: %1 (%2)")
             .arg(targetPath, save.errorString()),
         QStringLiteral("File"), targetPath);
     return false;
@@ -2637,8 +2744,8 @@ bool EngineController::exportBitPerfectReportToJson(
       QJsonDocument(root).toJson(QJsonDocument::Indented);
   if (save.write(jsonBytes) != jsonBytes.size() || !save.commit()) {
     log::LogService::instance().log(
-        QStringLiteral("AudioEngine"),
-        QStringLiteral("ExportBitPerfectReport"), QStringLiteral("Failed"),
+        QStringLiteral("AudioEngine"), QStringLiteral("ExportBitPerfectReport"),
+        QStringLiteral("Failed"),
         QStringLiteral("Failed to write Bit-Perfect JSON report: %1 (%2)")
             .arg(targetPath, save.errorString()),
         QStringLiteral("File"), targetPath);
@@ -2646,8 +2753,8 @@ bool EngineController::exportBitPerfectReportToJson(
   }
 
   log::LogService::instance().log(
-      QStringLiteral("AudioEngine"),
-      QStringLiteral("ExportBitPerfectReport"), QStringLiteral("Success"),
+      QStringLiteral("AudioEngine"), QStringLiteral("ExportBitPerfectReport"),
+      QStringLiteral("Success"),
       QStringLiteral("Exported Bit-Perfect verification report JSON (%1)")
           .arg(targetPath),
       QStringLiteral("File"), targetPath);
@@ -2781,6 +2888,131 @@ QString EngineController::externalInsertStateText() const {
     return "Not Configured";
   return QString::fromUtf8(engine::insert::ExternalInsertBridge::stateToString(
       m_insertNode->bridge().state()));
+}
+
+QString EngineController::externalInsertHealthWarning() const {
+  if (!m_insertNode) {
+    return QString();
+  }
+  const auto &bridge = m_insertNode->bridge();
+  const auto st = bridge.state();
+
+  if (st == engine::insert::InsertState::XRun) {
+    const QString err = QString::fromStdString(bridge.lastError());
+    return err.isEmpty() ? QStringLiteral("Transport XRUN / dropout detected")
+                         : err;
+  }
+
+  if (!engine::insert::ExternalInsertBridge::isOperationalState(st)) {
+    return QString();
+  }
+
+  if (!m_calLastError.isEmpty()) {
+    return m_calLastError;
+  }
+
+  const auto cand = bridge.latencyCalibrationCandidate();
+  if (cand.hasMeasurement &&
+      (cand.confidence == engine::insert::LatencyConfidence::LowSnr ||
+       cand.confidence == engine::insert::LatencyConfidence::Unstable)) {
+    return QString::fromStdString(cand.summary);
+  }
+
+  if (cand.hasMeasurement &&
+      cand.confidence == engine::insert::LatencyConfidence::High &&
+      cand.recommendedFrames >= 0) {
+    const int64_t applied =
+        static_cast<int64_t>(m_insertNode->delayBuffer().delayFrames());
+    if (applied > 0 && std::abs(cand.recommendedFrames - applied) > 2) {
+      return QStringLiteral("Alignment drift: measured %1 fr vs applied %2 fr")
+          .arg(cand.recommendedFrames)
+          .arg(applied);
+    }
+  }
+
+  return QString();
+}
+
+int EngineController::externalInsertStatusSeverity() const {
+  if (!m_insertNode) {
+    return 0;
+  }
+  const auto st = m_insertNode->bridge().state();
+  switch (st) {
+  case engine::insert::InsertState::HostNotFound:
+  case engine::insert::InsertState::RateMismatch:
+  case engine::insert::InsertState::BufferMismatch:
+  case engine::insert::InsertState::Disconnected:
+  case engine::insert::InsertState::Error:
+    return 4; // Error (red)
+  case engine::insert::InsertState::XRun:
+  case engine::insert::InsertState::Recovering:
+    return 3; // Warning (amber/yellow)
+  case engine::insert::InsertState::Connected:
+  case engine::insert::InsertState::Active:
+    if (!externalInsertHealthWarning().isEmpty()) {
+      return 3; // Warning (calibration held/timeout or alignment drift)
+    }
+    if (m_calActive || m_directModeEnabled.load(std::memory_order_acquire) ||
+        m_globalDspBypass.load(std::memory_order_relaxed) ||
+        m_insertNode->isBypassed()) {
+      return 2; // Calibrating or Bypassed (non-active dry)
+    }
+    return 1; // Live healthy (green)
+  case engine::insert::InsertState::NotConfigured:
+  case engine::insert::InsertState::PortsFound:
+  default:
+    return 0; // Inactive / neutral
+  }
+}
+
+QString EngineController::externalInsertDisplayStatus() const {
+  if (!m_insertNode) {
+    return QStringLiteral("NOT CONFIGURED");
+  }
+  const auto st = m_insertNode->bridge().state();
+  switch (st) {
+  case engine::insert::InsertState::NotConfigured:
+    return QStringLiteral("NOT CONFIGURED");
+  case engine::insert::InsertState::HostNotFound:
+    return QStringLiteral("HOST NOT FOUND");
+  case engine::insert::InsertState::PortsFound:
+    return QStringLiteral("PORTS FOUND");
+  case engine::insert::InsertState::RateMismatch:
+    return QStringLiteral("RATE MISMATCH");
+  case engine::insert::InsertState::BufferMismatch:
+    return QStringLiteral("BUFFER MISMATCH");
+  case engine::insert::InsertState::XRun:
+    return QStringLiteral("XRUN / DROPOUT");
+  case engine::insert::InsertState::Disconnected:
+    return QStringLiteral("DISCONNECTED");
+  case engine::insert::InsertState::Recovering:
+    return QStringLiteral("RECOVERING");
+  case engine::insert::InsertState::Error:
+    return QStringLiteral("ERROR");
+  case engine::insert::InsertState::Connected:
+  case engine::insert::InsertState::Active: {
+    if (m_calActive) {
+      return QStringLiteral("CALIBRATING...");
+    }
+    if (!externalInsertHealthWarning().isEmpty()) {
+      return QStringLiteral("LATENCY WARNING");
+    }
+    if (m_directModeEnabled.load(std::memory_order_acquire)) {
+      return QStringLiteral("BYPASSED (DIRECT)");
+    }
+    if (m_globalDspBypass.load(std::memory_order_relaxed)) {
+      return QStringLiteral("BYPASSED (GLOBAL)");
+    }
+    if (m_insertNode->isBypassed()) {
+      return QStringLiteral("BYPASSED (DRY)");
+    }
+    return st == engine::insert::InsertState::Active
+               ? QStringLiteral("ACTIVE")
+               : QStringLiteral("CONNECTED");
+  }
+  }
+  return QStringLiteral("UNKNOWN");
 }
 
 bool EngineController::isExternalInsertBypassed() const {
@@ -3094,6 +3326,7 @@ void EngineController::setGlobalDspBypass(bool bypass) {
     syncMasterDspToRenderEngine();
   }
   emit globalDspBypassChanged(bypass);
+  emit externalInsertStatusChanged();
   emit diagnosticsChanged();
   emit peqParametersChanged();
   emit geqParametersChanged();
@@ -3228,8 +3461,10 @@ void EngineController::setMonitorDimEnabled(bool dim) {
 void EngineController::setMasterGain(double gain) {
   const double clamped = std::clamp(gain, 0.0, 2.0);
   const double prev = m_masterGain.exchange(clamped);
-  const double prevL = m_masterGainL.exchange(clamped, std::memory_order_relaxed);
-  const double prevR = m_masterGainR.exchange(clamped, std::memory_order_relaxed);
+  const double prevL =
+      m_masterGainL.exchange(clamped, std::memory_order_relaxed);
+  const double prevR =
+      m_masterGainR.exchange(clamped, std::memory_order_relaxed);
   if (prev != clamped || prevL != clamped || prevR != clamped) {
     if (SettingsManager::instance().isLoaded() && !m_applyingInitialSettings) {
       SettingsManager::instance().setMasterGainL(clamped, false);
@@ -3245,7 +3480,8 @@ void EngineController::setMasterGain(double gain) {
 
 void EngineController::setMasterGainL(double gain) {
   const double clamped = std::clamp(gain, 0.0, 2.0);
-  const double prev = m_masterGainL.exchange(clamped, std::memory_order_relaxed);
+  const double prev =
+      m_masterGainL.exchange(clamped, std::memory_order_relaxed);
   if (prev != clamped) {
     if (SettingsManager::instance().isLoaded() && !m_applyingInitialSettings) {
       SettingsManager::instance().setMasterGainL(clamped, false);
@@ -3262,7 +3498,8 @@ void EngineController::setMasterGainL(double gain) {
 
 void EngineController::setMasterGainR(double gain) {
   const double clamped = std::clamp(gain, 0.0, 2.0);
-  const double prev = m_masterGainR.exchange(clamped, std::memory_order_relaxed);
+  const double prev =
+      m_masterGainR.exchange(clamped, std::memory_order_relaxed);
   if (prev != clamped) {
     if (SettingsManager::instance().isLoaded() && !m_applyingInitialSettings) {
       SettingsManager::instance().setMasterGainR(clamped, false);
@@ -4610,22 +4847,23 @@ void EngineController::setFilterParams(double hpfFreq, bool hpfOn, int hpfSlope,
   const uint8_t lpfSlopeCode = static_cast<uint8_t>(parsedLpfSlope);
 
   const bool paramEdited =
-      std::abs(m_uiFilter.hpfFrequency() - std::clamp(hpfFreq, 10.0, 1000.0)) > 1e-4 ||
-      std::abs(m_uiFilter.lpfFrequency() - std::clamp(lpfFreq, 1000.0, 22000.0)) > 1e-4 ||
+      std::abs(m_uiFilter.hpfFrequency() - std::clamp(hpfFreq, 10.0, 1000.0)) >
+          1e-4 ||
+      std::abs(m_uiFilter.lpfFrequency() -
+               std::clamp(lpfFreq, 1000.0, 22000.0)) > 1e-4 ||
       m_uiFilter.hpfSlope() != parsedHpfSlope ||
       m_uiFilter.lpfSlope() != parsedLpfSlope ||
       std::abs(m_uiFilter.hpfQ() - clampedHpfQ) > 1e-4 ||
       std::abs(m_uiFilter.lpfQ() - clampedLpfQ) > 1e-4;
-  const bool nodeEnableChanged =
-      (m_uiFilter.isHpfEnabled() != hpfOn) || (m_uiFilter.isLpfEnabled() != lpfOn);
+  const bool nodeEnableChanged = (m_uiFilter.isHpfEnabled() != hpfOn) ||
+                                 (m_uiFilter.isLpfEnabled() != lpfOn);
 
   if (m_pipeline) {
     // P0-21: Continuous parameter update exclusively via lock-free
     // DspParameterMailbox
     m_pipeline->paramMailbox().setFilterParams(
-        static_cast<float>(hpfFreq), static_cast<float>(lpfFreq),
-        hpfSlopeCode, lpfSlopeCode, hpfOn,
-        lpfOn, static_cast<float>(clampedHpfQ),
+        static_cast<float>(hpfFreq), static_cast<float>(lpfFreq), hpfSlopeCode,
+        lpfSlopeCode, hpfOn, lpfOn, static_cast<float>(clampedHpfQ),
         static_cast<float>(clampedLpfQ));
   }
   m_uiFilter.setHpfFrequency(hpfFreq);
@@ -4653,12 +4891,14 @@ QVariantMap EngineController::getFilterParams() {
   map["hpfFrequency"] = m_uiFilter.hpfFrequency();
   map["hpfEnabled"] = m_uiFilter.isHpfEnabled();
   map["hpfSlope"] = static_cast<int>(m_uiFilter.hpfSlope());
-  map["hpfSlopeDbOct"] = HighLowPassFilter::slopeToDbPerOct(m_uiFilter.hpfSlope());
+  map["hpfSlopeDbOct"] =
+      HighLowPassFilter::slopeToDbPerOct(m_uiFilter.hpfSlope());
   map["hpfQ"] = m_uiFilter.hpfQ();
   map["lpfFrequency"] = m_uiFilter.lpfFrequency();
   map["lpfEnabled"] = m_uiFilter.isLpfEnabled();
   map["lpfSlope"] = static_cast<int>(m_uiFilter.lpfSlope());
-  map["lpfSlopeDbOct"] = HighLowPassFilter::slopeToDbPerOct(m_uiFilter.lpfSlope());
+  map["lpfSlopeDbOct"] =
+      HighLowPassFilter::slopeToDbPerOct(m_uiFilter.lpfSlope());
   map["lpfQ"] = m_uiFilter.lpfQ();
   map["bypassed"] = m_filterBypassed.load(std::memory_order_relaxed);
   return map;
@@ -4784,11 +5024,11 @@ void EngineController::setReverbLimits(double maxTailRetentionSeconds,
                                         std::memory_order_relaxed);
   m_reverbMaxProcessingTimeMs.store(clampedBudgetMs, std::memory_order_relaxed);
   if (m_pipeline) {
-    m_pipeline->updateReverb(m_uiReverb.roomSize(), m_uiReverb.damping(),
-                             m_uiReverb.wetLevel(), m_uiReverb.predelayMs(),
-                             m_uiReverb.isTailPreserving(), true,
-                             clampedRetention, clampedBudgetMs,
-                             m_uiReverb.usesExplicitDecay() ? m_uiReverb.decaySeconds() : -1.0);
+    m_pipeline->updateReverb(
+        m_uiReverb.roomSize(), m_uiReverb.damping(), m_uiReverb.wetLevel(),
+        m_uiReverb.predelayMs(), m_uiReverb.isTailPreserving(), true,
+        clampedRetention, clampedBudgetMs,
+        m_uiReverb.usesExplicitDecay() ? m_uiReverb.decaySeconds() : -1.0);
   }
   if (SettingsManager::instance().isLoaded() && !m_applyingInitialSettings) {
     SettingsManager::instance().setReverbMaxTailSeconds(clampedRetention);
@@ -5288,9 +5528,9 @@ bool EngineController::resyncDspNodeBypass(const QString &nodeName) {
   const bool state =
       (nodeName == "GEQ")
           ? (rawState || m_geqGlobalBypass.load(std::memory_order_relaxed))
-          : ((nodeName == "PEQ")
-                 ? (rawState || m_peqGlobalBypass.load(std::memory_order_relaxed))
-                 : rawState);
+          : ((nodeName == "PEQ") ? (rawState || m_peqGlobalBypass.load(
+                                                    std::memory_order_relaxed))
+                                 : rawState);
   engine::dsp::DspCommand cmd;
   cmd.type = engine::dsp::DspCommandType::SetNodeBypass;
   cmd.index = nodeIndex;
@@ -5575,6 +5815,14 @@ bool EngineController::configureExternalInsertWithMetadata(
       hostPresetReference.toStdString()};
 
   bool ok = m_insertNode->bridge().configure(info, sRate, bSize);
+  m_lastObservedTransportXRuns = 0;
+  m_lastObservedReturnOverflows = 0;
+  m_lastObservedInsertSendBlocks = 0;
+  m_lastObservedInsertReturnCallbacks = 0;
+  m_insertStallTicks = 0;
+  m_insertXRunHoldTicks = 0;
+  m_insertAnomalyLogCooldownTicks = 0;
+  m_calLastError.clear();
   if (ok) {
     syncExternalInsertBypassToPipeline(false);
     const auto trDiag = m_insertNode->bridge().transportDiagnostics();
@@ -5717,8 +5965,7 @@ void EngineController::calibrateInsertLatency() {
 
   auto &bridge = m_insertNode->bridge();
   const auto st = bridge.state();
-  if ((st != engine::insert::InsertState::Connected &&
-       st != engine::insert::InsertState::Active) ||
+  if (!engine::insert::ExternalInsertBridge::isOperationalState(st) ||
       !bridge.isTransportLiveConnected()) {
     log::LogService::instance().log(
         QStringLiteral("ExternalInsert"), QStringLiteral("CalibrateLatency"),
@@ -5745,6 +5992,7 @@ void EngineController::calibrateInsertLatency() {
   if (m_pipeline) {
     m_pipeline->setCalibrationMonitorMute(true);
   }
+  m_calLastError.clear();
   bridge.beginLatencyCalibrationSession();
   m_calTargetProbes = 3;
   m_calCompletedProbes = 0;
@@ -5861,6 +6109,8 @@ void EngineController::pollHardwareCalibrationProbe() {
   }
 
   if (timedOut || frames < 0) {
+    m_calLastError = QStringLiteral(
+        "Calibration timed out: no return impulse received from external host");
     finishHardwareCalibration(m_calRestoreBypass, false);
     log::LogService::instance().log(
         QStringLiteral("ExternalInsert"), QStringLiteral("CalibrateLatency"),
@@ -5995,6 +6245,7 @@ bool EngineController::confirmRecommendedInsertLatency(
   auto &b = m_insertNode->bridge();
   const bool applied = b.confirmRecommendedLatency(allowOverrideUnsafe);
   if (applied) {
+    m_calLastError.clear();
     m_insertNode->delayBuffer().setDelayFrames(
         static_cast<size_t>(std::max<int64_t>(0, b.delayCompensationFrames())));
     const auto cand = b.latencyCalibrationCandidate();
@@ -6014,6 +6265,7 @@ bool EngineController::confirmRecommendedInsertLatency(
 void EngineController::cancelInsertLatencyCalibration() {
   if (!m_insertNode)
     return;
+  m_calLastError.clear();
   if (m_calActive) {
     finishHardwareCalibration(m_calRestoreBypass, true);
   } else {
@@ -6071,6 +6323,9 @@ QVariantMap EngineController::getExternalInsertStatus() const {
   map["state"] = static_cast<int>(b.state());
   map["stateText"] = QString::fromUtf8(
       engine::insert::ExternalInsertBridge::stateToString(b.state()));
+  map["displayStatus"] = externalInsertDisplayStatus();
+  map["statusSeverity"] = externalInsertStatusSeverity();
+  map["healthWarning"] = externalInsertHealthWarning();
   map["isBypassed"] = m_insertNode->isBypassed();
   map["clientName"] = QString::fromStdString(cfg.clientName);
   map["sendPortL"] = QString::fromStdString(cfg.sendPortL);
@@ -6102,6 +6357,12 @@ QVariantMap EngineController::getExternalInsertStatus() const {
   map["transportResolvedPorts"] = static_cast<int>(trDiag.resolvedTargetPorts);
   map["transportActiveLinks"] = static_cast<int>(trDiag.activeLinksCreated);
   map["transportError"] = QString::fromStdString(trDiag.errorDetail);
+  map["returnRingBufferedFrames"] =
+      static_cast<int>(trDiag.returnRingBufferedFrames);
+  map["returnRingCapacityFrames"] =
+      static_cast<int>(trDiag.returnRingCapacityFrames);
+  map["returnRingOverflowCount"] = QVariant::fromValue(
+      static_cast<qulonglong>(trDiag.returnRingOverflowCount));
 
   return map;
 }
@@ -6112,6 +6373,9 @@ void EngineController::disconnectExternalInsert() {
   if (m_calActive) {
     finishHardwareCalibration(false, true);
   }
+  m_insertStallTicks = 0;
+  m_insertXRunHoldTicks = 0;
+  m_calLastError.clear();
   m_insertNode->bridge().handleDisconnect();
   syncExternalInsertBypassToPipeline(true);
   log::LogService::instance().log(
@@ -6154,8 +6418,17 @@ bool EngineController::reconnectExternalInsert() {
 void EngineController::resetInsertXRuns() {
   if (!m_insertNode)
     return;
+  if (m_insertTransport) {
+    const auto diag = m_insertTransport->diagnostics();
+    m_lastObservedTransportXRuns = diag.xrunOrUnderruns;
+    m_lastObservedReturnOverflows = diag.returnRingOverflowCount;
+  }
+  m_insertXRunHoldTicks = 0;
+  m_insertStallTicks = 0;
+  m_calLastError.clear();
   m_insertNode->bridge().resetXRunCount();
   emit externalInsertStatusChanged();
+  emit diagnosticsChanged();
 }
 
 void EngineController::simulateInsertDisconnect() {
@@ -6964,38 +7237,51 @@ QVariantMap EngineController::getRenderDspSummary() const {
   const bool globalByp = m_globalDspBypass.load(std::memory_order_relaxed);
   QStringList activeNodes;
 
-  const bool peqOn = !globalByp && m_renderIncludePeq.load(std::memory_order_relaxed) &&
+  const bool peqOn = !globalByp &&
+                     m_renderIncludePeq.load(std::memory_order_relaxed) &&
                      !m_peqBypassed.load(std::memory_order_relaxed) &&
                      !m_peqGlobalBypass.load(std::memory_order_relaxed);
-  const bool geqOn = !globalByp && m_renderIncludeGeq.load(std::memory_order_relaxed) &&
+  const bool geqOn = !globalByp &&
+                     m_renderIncludeGeq.load(std::memory_order_relaxed) &&
                      !m_geqBypassed.load(std::memory_order_relaxed) &&
                      !m_geqGlobalBypass.load(std::memory_order_relaxed);
-  const bool fltOn = !globalByp && m_renderIncludeFilter.load(std::memory_order_relaxed) &&
+  const bool fltOn = !globalByp &&
+                     m_renderIncludeFilter.load(std::memory_order_relaxed) &&
                      !m_filterBypassed.load(std::memory_order_relaxed);
   const bool hpfOn = fltOn && m_uiFilter.isHpfEnabled();
   const bool lpfOn = fltOn && m_uiFilter.isLpfEnabled();
-  const bool compOn = !globalByp && m_renderIncludeCompressor.load(std::memory_order_relaxed) &&
-                      !m_compBypassed.load(std::memory_order_relaxed);
-  const bool revOn = !globalByp && m_renderIncludeReverb.load(std::memory_order_relaxed) &&
+  const bool compOn =
+      !globalByp && m_renderIncludeCompressor.load(std::memory_order_relaxed) &&
+      !m_compBypassed.load(std::memory_order_relaxed);
+  const bool revOn = !globalByp &&
+                     m_renderIncludeReverb.load(std::memory_order_relaxed) &&
                      !m_reverbBypassed.load(std::memory_order_relaxed);
-  const bool limOn = !globalByp && m_renderIncludeLimiter.load(std::memory_order_relaxed) &&
+  const bool limOn = !globalByp &&
+                     m_renderIncludeLimiter.load(std::memory_order_relaxed) &&
                      !m_limiterBypassed.load(std::memory_order_relaxed);
 
-  if (peqOn) activeNodes.append(QStringLiteral("PEQ"));
-  if (geqOn) activeNodes.append(QStringLiteral("GEQ"));
+  if (peqOn)
+    activeNodes.append(QStringLiteral("PEQ"));
+  if (geqOn)
+    activeNodes.append(QStringLiteral("GEQ"));
   if (hpfOn) {
-    activeNodes.append(QString("HPF %1Hz/%2dB")
-                           .arg(qRound(m_uiFilter.hpfFrequency()))
-                           .arg(HighLowPassFilter::slopeToDbPerOct(m_uiFilter.hpfSlope())));
+    activeNodes.append(
+        QString("HPF %1Hz/%2dB")
+            .arg(qRound(m_uiFilter.hpfFrequency()))
+            .arg(HighLowPassFilter::slopeToDbPerOct(m_uiFilter.hpfSlope())));
   }
   if (lpfOn) {
-    activeNodes.append(QString("LPF %1Hz/%2dB")
-                           .arg(qRound(m_uiFilter.lpfFrequency()))
-                           .arg(HighLowPassFilter::slopeToDbPerOct(m_uiFilter.lpfSlope())));
+    activeNodes.append(
+        QString("LPF %1Hz/%2dB")
+            .arg(qRound(m_uiFilter.lpfFrequency()))
+            .arg(HighLowPassFilter::slopeToDbPerOct(m_uiFilter.lpfSlope())));
   }
-  if (compOn) activeNodes.append(QStringLiteral("COMP"));
-  if (revOn) activeNodes.append(QStringLiteral("REV"));
-  if (limOn) activeNodes.append(QStringLiteral("LIM"));
+  if (compOn)
+    activeNodes.append(QStringLiteral("COMP"));
+  if (revOn)
+    activeNodes.append(QStringLiteral("REV"));
+  if (limOn)
+    activeNodes.append(QStringLiteral("LIM"));
 
   QVariantMap out;
   out["syncEnabled"] = syncOn;
@@ -7183,12 +7469,14 @@ QVariantMap EngineController::verifyRenderTapConsistency() {
             true);
         if (hasPendingControlUpdates) {
           rev->setBypassed(m_reverbBypassed.load(std::memory_order_relaxed));
-          rev->prepareInstance(sr, m_uiReverb.roomSize(), m_uiReverb.damping(),
-                               m_uiReverb.wetLevel(), m_uiReverb.predelayMs(),
-                               m_uiReverb.isTailPreserving(), true,
-                               m_reverbMaxTailRetentionSeconds.load(std::memory_order_relaxed),
-                               m_reverbMaxProcessingTimeMs.load(std::memory_order_relaxed),
-                               m_uiReverb.usesExplicitDecay() ? m_uiReverb.decaySeconds() : -1.0);
+          rev->prepareInstance(
+              sr, m_uiReverb.roomSize(), m_uiReverb.damping(),
+              m_uiReverb.wetLevel(), m_uiReverb.predelayMs(),
+              m_uiReverb.isTailPreserving(), true,
+              m_reverbMaxTailRetentionSeconds.load(std::memory_order_relaxed),
+              m_reverbMaxProcessingTimeMs.load(std::memory_order_relaxed),
+              m_uiReverb.usesExplicitDecay() ? m_uiReverb.decaySeconds()
+                                             : -1.0);
         }
       } else if (auto *lim =
                      dynamic_cast<engine::pipeline::PeakLimiterNode *>(node)) {
@@ -7868,8 +8156,7 @@ QVariantMap EngineController::getDeckWaveformPeaks(const QString &deckId,
   rmsR.reserve(bins);
 
   const size_t srcN = data.bucketCount;
-  const bool hasRms =
-      (data.rmsL.size() == srcN && data.rmsR.size() == srcN);
+  const bool hasRms = (data.rmsL.size() == srcN && data.rmsR.size() == srcN);
   for (int i = 0; i < bins; ++i) {
     const size_t s0 =
         (static_cast<size_t>(i) * srcN) / static_cast<size_t>(bins);
@@ -7884,8 +8171,10 @@ QVariantMap EngineController::getDeckWaveformPeaks(const QString &deckId,
       mnR = std::min(mnR, data.minR[s]);
       mxR = std::max(mxR, data.maxR[s]);
       if (hasRms) {
-        sqL += static_cast<double>(data.rmsL[s]) * static_cast<double>(data.rmsL[s]);
-        sqR += static_cast<double>(data.rmsR[s]) * static_cast<double>(data.rmsR[s]);
+        sqL += static_cast<double>(data.rmsL[s]) *
+               static_cast<double>(data.rmsL[s]);
+        sqR += static_cast<double>(data.rmsR[s]) *
+               static_cast<double>(data.rmsR[s]);
       }
       ++cnt;
     }
@@ -7994,10 +8283,9 @@ QVariantList EngineController::getSpectrumBins(int channelMode, int numBins,
         (m_outputRoutingMode.load(std::memory_order_relaxed) == 1)
             ? m_pipeline->renderMonitorMuted()
             : m_pipeline->listeningMuted();
-    const bool channelMuted = pathMuted || muteAll ||
-                              (effectiveCh == 1 && muteL) ||
-                              (effectiveCh == 2 && muteR) ||
-                              (effectiveCh == 0 && muteL && muteR);
+    const bool channelMuted =
+        pathMuted || muteAll || (effectiveCh == 1 && muteL) ||
+        (effectiveCh == 2 && muteR) || (effectiveCh == 0 && muteL && muteR);
     if (channelMuted) {
       for (int i = 0; i < bins; ++i)
         result.append(-90.0);
@@ -8177,12 +8465,14 @@ void EngineController::applyGeqEffectiveBypassToPipeline() {
 }
 
 void EngineController::setGeqGlobalBypass(bool bypass) {
-  const bool prev = m_geqGlobalBypass.exchange(bypass, std::memory_order_relaxed);
+  const bool prev =
+      m_geqGlobalBypass.exchange(bypass, std::memory_order_relaxed);
   if (prev == bypass) {
     return;
   }
-  // Spec §11.1: GEQ全体バイパス is temporary bypass independent of DSP node ON/OFF,
-  // excluded from presets, preset-applied indicators, and Global `modified` diff.
+  // Spec §11.1: GEQ全体バイパス is temporary bypass independent of DSP node
+  // ON/OFF, excluded from presets, preset-applied indicators, and Global
+  // `modified` diff.
   applyGeqEffectiveBypassToPipeline();
   emit geqParametersChanged();
   emit diagnosticsChanged();
@@ -8215,12 +8505,14 @@ void EngineController::applyPeqEffectiveBypassToPipeline() {
 }
 
 void EngineController::setPeqGlobalBypass(bool bypass) {
-  const bool prev = m_peqGlobalBypass.exchange(bypass, std::memory_order_relaxed);
+  const bool prev =
+      m_peqGlobalBypass.exchange(bypass, std::memory_order_relaxed);
   if (prev == bypass) {
     return;
   }
   // Temporary PEQ bypass independent of DSP node ON/OFF,
-  // excluded from presets, preset-applied indicators, and Global `modified` diff.
+  // excluded from presets, preset-applied indicators, and Global `modified`
+  // diff.
   applyPeqEffectiveBypassToPipeline();
   emit peqParametersChanged();
   emit diagnosticsChanged();
@@ -8243,8 +8535,8 @@ void EngineController::setHpfNodeEnabled(bool enabled) {
     setFilterParams(m_uiFilter.hpfFrequency(), enabled,
                     static_cast<int>(m_uiFilter.hpfSlope()),
                     m_uiFilter.lpfFrequency(), lpfOn,
-                    static_cast<int>(m_uiFilter.lpfSlope()),
-                    m_uiFilter.hpfQ(), m_uiFilter.lpfQ());
+                    static_cast<int>(m_uiFilter.lpfSlope()), m_uiFilter.hpfQ(),
+                    m_uiFilter.lpfQ());
   }
   notifyDspNodeBypassChanged();
   if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
@@ -8265,8 +8557,8 @@ void EngineController::setLpfNodeEnabled(bool enabled) {
     setFilterParams(m_uiFilter.hpfFrequency(), hpfOn,
                     static_cast<int>(m_uiFilter.hpfSlope()),
                     m_uiFilter.lpfFrequency(), enabled,
-                    static_cast<int>(m_uiFilter.lpfSlope()),
-                    m_uiFilter.hpfQ(), m_uiFilter.lpfQ());
+                    static_cast<int>(m_uiFilter.lpfSlope()), m_uiFilter.hpfQ(),
+                    m_uiFilter.lpfQ());
   }
   notifyDspNodeBypassChanged();
   if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
@@ -8351,15 +8643,24 @@ EngineController::captureCurrentGlobalDspState() const {
   g.reverb.damping = m_uiReverb.damping();
   g.reverb.wetDryPct = std::clamp(m_uiReverb.wetLevel() * 100.0, 0.0, 100.0);
 
-  // 7. DSP Node ON/OFF (excluding GEQ global bypass, Trim, Master, External Insert, LC)
-  const bool outerFilterActive = !m_filterBypassed.load(std::memory_order_relaxed);
-  g.setNodeEnabled(DspPresetTarget::Peq, !m_peqBypassed.load(std::memory_order_relaxed));
-  g.setNodeEnabled(DspPresetTarget::Geq, !m_geqBypassed.load(std::memory_order_relaxed));
-  g.setNodeEnabled(DspPresetTarget::Hpf, outerFilterActive && m_uiFilter.isHpfEnabled());
-  g.setNodeEnabled(DspPresetTarget::Lpf, outerFilterActive && m_uiFilter.isLpfEnabled());
-  g.setNodeEnabled(DspPresetTarget::Compressor, !m_compBypassed.load(std::memory_order_relaxed));
-  g.setNodeEnabled(DspPresetTarget::Limiter, !m_limiterBypassed.load(std::memory_order_relaxed));
-  g.setNodeEnabled(DspPresetTarget::Reverb, !m_reverbBypassed.load(std::memory_order_relaxed));
+  // 7. DSP Node ON/OFF (excluding GEQ global bypass, Trim, Master, External
+  // Insert, LC)
+  const bool outerFilterActive =
+      !m_filterBypassed.load(std::memory_order_relaxed);
+  g.setNodeEnabled(DspPresetTarget::Peq,
+                   !m_peqBypassed.load(std::memory_order_relaxed));
+  g.setNodeEnabled(DspPresetTarget::Geq,
+                   !m_geqBypassed.load(std::memory_order_relaxed));
+  g.setNodeEnabled(DspPresetTarget::Hpf,
+                   outerFilterActive && m_uiFilter.isHpfEnabled());
+  g.setNodeEnabled(DspPresetTarget::Lpf,
+                   outerFilterActive && m_uiFilter.isLpfEnabled());
+  g.setNodeEnabled(DspPresetTarget::Compressor,
+                   !m_compBypassed.load(std::memory_order_relaxed));
+  g.setNodeEnabled(DspPresetTarget::Limiter,
+                   !m_limiterBypassed.load(std::memory_order_relaxed));
+  g.setNodeEnabled(DspPresetTarget::Reverb,
+                   !m_reverbBypassed.load(std::memory_order_relaxed));
   return g;
 }
 
@@ -8387,7 +8688,8 @@ void EngineController::notifyDspNodeBypassChanged() {
   emit dspPresetStateChanged();
 }
 
-void EngineController::applyPeqPresetData(const engine::preset::PeqPresetData &peq) {
+void EngineController::applyPeqPresetData(
+    const engine::preset::PeqPresetData &peq) {
   std::vector<ParametricEQ::BandConfig> leftVec;
   std::vector<ParametricEQ::BandConfig> rightVec;
   leftVec.reserve(ParametricEQ::BANDS_PER_CHANNEL + peq.overflowLeft.size());
@@ -8406,8 +8708,10 @@ void EngineController::applyPeqPresetData(const engine::preset::PeqPresetData &p
     leftVec.push_back(toBandCfg(peq.leftBands[i]));
     rightVec.push_back(toBandCfg(peq.rightBands[i]));
   }
-  for (const auto &ob : peq.overflowLeft) leftVec.push_back(toBandCfg(ob));
-  for (const auto &ob : peq.overflowRight) rightVec.push_back(toBandCfg(ob));
+  for (const auto &ob : peq.overflowLeft)
+    leftVec.push_back(toBandCfg(ob));
+  for (const auto &ob : peq.overflowRight)
+    rightVec.push_back(toBandCfg(ob));
 
   (void)m_uiPeq.importBandsWithReport(leftVec, rightVec);
   m_uiPeq.setPreampDb(peq.preampDb);
@@ -8432,13 +8736,15 @@ void EngineController::applyPeqPresetData(const engine::preset::PeqPresetData &p
       rArr[b].enabled = rb.enabled ? 1 : 0;
       rArr[b].modified = 1;
     }
-    m_pipeline->paramMailbox().applyPeqPreset(lArr, rArr, static_cast<float>(peq.preampDb));
+    m_pipeline->paramMailbox().applyPeqPreset(lArr, rArr,
+                                              static_cast<float>(peq.preampDb));
     m_pipeline->invalidateLevel1Measurement();
   }
   emit peqParametersChanged();
 }
 
-void EngineController::applyGeqPresetData(const engine::preset::GeqPresetData &geq) {
+void EngineController::applyGeqPresetData(
+    const engine::preset::GeqPresetData &geq) {
   std::array<float, 32> gainsF{};
   for (size_t b = 0; b < GraphicEQ::NUM_BANDS; ++b) {
     m_uiGeq.setBandEnabled(b, geq.bandEnabled[b]);
@@ -8454,24 +8760,25 @@ void EngineController::applyGeqPresetData(const engine::preset::GeqPresetData &g
   emit geqParametersChanged();
 }
 
-void EngineController::applyHpfPresetData(const engine::preset::HpfPresetData &hpf,
-                                          const bool *optEnabled) {
+void EngineController::applyHpfPresetData(
+    const engine::preset::HpfPresetData &hpf, const bool *optEnabled) {
   const bool hpfOn = optEnabled ? *optEnabled : m_uiFilter.isHpfEnabled();
-  const int hpfSlopeCode = static_cast<int>(HighLowPassFilter::slopeFromDbPerOct(hpf.slopeDbOct));
-  setFilterParams(hpf.cutoffHz, hpfOn, hpfSlopeCode,
-                  m_uiFilter.lpfFrequency(), m_uiFilter.isLpfEnabled(),
-                  static_cast<int>(m_uiFilter.lpfSlope()),
-                  hpf.q, m_uiFilter.lpfQ());
+  const int hpfSlopeCode =
+      static_cast<int>(HighLowPassFilter::slopeFromDbPerOct(hpf.slopeDbOct));
+  setFilterParams(hpf.cutoffHz, hpfOn, hpfSlopeCode, m_uiFilter.lpfFrequency(),
+                  m_uiFilter.isLpfEnabled(),
+                  static_cast<int>(m_uiFilter.lpfSlope()), hpf.q,
+                  m_uiFilter.lpfQ());
 }
 
-void EngineController::applyLpfPresetData(const engine::preset::LpfPresetData &lpf,
-                                          const bool *optEnabled) {
+void EngineController::applyLpfPresetData(
+    const engine::preset::LpfPresetData &lpf, const bool *optEnabled) {
   const bool lpfOn = optEnabled ? *optEnabled : m_uiFilter.isLpfEnabled();
-  const int lpfSlopeCode = static_cast<int>(HighLowPassFilter::slopeFromDbPerOct(lpf.slopeDbOct));
+  const int lpfSlopeCode =
+      static_cast<int>(HighLowPassFilter::slopeFromDbPerOct(lpf.slopeDbOct));
   setFilterParams(m_uiFilter.hpfFrequency(), m_uiFilter.isHpfEnabled(),
-                  static_cast<int>(m_uiFilter.hpfSlope()),
-                  lpf.cutoffHz, lpfOn, lpfSlopeCode,
-                  m_uiFilter.hpfQ(), lpf.q);
+                  static_cast<int>(m_uiFilter.hpfSlope()), lpf.cutoffHz, lpfOn,
+                  lpfSlopeCode, m_uiFilter.hpfQ(), lpf.q);
 }
 
 void EngineController::applyCompressorPresetData(
@@ -8482,15 +8789,18 @@ void EngineController::applyCompressorPresetData(
 
 void EngineController::applyLimiterPresetData(
     const engine::preset::LimiterPresetData &lim) {
-  // Lookahead is excluded from presets per Appendix A.8; preserve implementation fixed value.
+  // Lookahead is excluded from presets per Appendix A.8; preserve
+  // implementation fixed value.
   setLimiterParams(lim.ceilingDbfs, lim.releaseMs, m_uiLimiter.lookaheadMs());
 }
 
 void EngineController::applyReverbPresetData(
     const engine::preset::ReverbPresetData &rev) {
-  // Tail mode is excluded from presets per Appendix A.9; preserve current tailPreserving setting.
-  setReverbParams(rev.size, rev.damping, std::clamp(rev.wetDryPct / 100.0, 0.0, 1.0),
-                  rev.predelayMs, m_uiReverb.isTailPreserving(), rev.decayS);
+  // Tail mode is excluded from presets per Appendix A.9; preserve current
+  // tailPreserving setting.
+  setReverbParams(rev.size, rev.damping,
+                  std::clamp(rev.wetDryPct / 100.0, 0.0, 1.0), rev.predelayMs,
+                  m_uiReverb.isTailPreserving(), rev.decayS);
 }
 
 bool EngineController::applyValidatedDspPresetDocument(
@@ -8509,24 +8819,27 @@ bool EngineController::applyValidatedDspPresetDocument(
     det.insert(QStringLiteral("preset_id"), doc.id);
     det.insert(QStringLiteral("preset_name"), doc.name);
     det.insert(QStringLiteral("kind"), dspKindToString(doc.kind));
-    det.insert(QStringLiteral("target"),
-               doc.kind == DspPresetKind::Global ? QStringLiteral("all")
-                                                 : dspTargetToString(doc.target));
+    det.insert(QStringLiteral("target"), doc.kind == DspPresetKind::Global
+                                             ? QStringLiteral("all")
+                                             : dspTargetToString(doc.target));
     det.insert(QStringLiteral("error"), report.errorMessage);
     const int32_t errCode =
-        report.errorMessage.contains(QStringLiteral("not found"), Qt::CaseInsensitive)
+        report.errorMessage.contains(QStringLiteral("not found"),
+                                     Qt::CaseInsensitive)
             ? log::ErrorCode::PresetNotFound
             : log::ErrorCode::PresetParseFailed;
     log::LogService::instance().log(
         "PresetManagement", "ApplyDspPreset", "Failed",
-        QString("Rejected DSP preset '%1': %2").arg(doc.name, report.errorMessage),
+        QString("Rejected DSP preset '%1': %2")
+            .arg(doc.name, report.errorMessage),
         "Preset", doc.id.isEmpty() ? doc.name : doc.id,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
         QString(), QString(), errCode, 0.0);
     return false;
   }
 
-  // All-or-nothing atomic application guarded so internal setters do not fire manual-edit transitions
+  // All-or-nothing atomic application guarded so internal setters do not fire
+  // manual-edit transitions
   {
     ScopedPresetApplyGuard guard(m_applyingDspPreset);
     if (doc.kind == DspPresetKind::Global) {
@@ -8536,23 +8849,30 @@ bool EngineController::applyValidatedDspPresetDocument(
 
       const bool hpfOn = g.isNodeEnabled(DspPresetTarget::Hpf);
       const bool lpfOn = g.isNodeEnabled(DspPresetTarget::Lpf);
-      const int hpfSlopeCode = static_cast<int>(HighLowPassFilter::slopeFromDbPerOct(g.hpf.slopeDbOct));
-      const int lpfSlopeCode = static_cast<int>(HighLowPassFilter::slopeFromDbPerOct(g.lpf.slopeDbOct));
-      setFilterParams(g.hpf.cutoffHz, hpfOn, hpfSlopeCode,
-                      g.lpf.cutoffHz, lpfOn, lpfSlopeCode,
-                      g.hpf.q, g.lpf.q);
+      const int hpfSlopeCode = static_cast<int>(
+          HighLowPassFilter::slopeFromDbPerOct(g.hpf.slopeDbOct));
+      const int lpfSlopeCode = static_cast<int>(
+          HighLowPassFilter::slopeFromDbPerOct(g.lpf.slopeDbOct));
+      setFilterParams(g.hpf.cutoffHz, hpfOn, hpfSlopeCode, g.lpf.cutoffHz,
+                      lpfOn, lpfSlopeCode, g.hpf.q, g.lpf.q);
 
       applyCompressorPresetData(g.compressor);
       applyLimiterPresetData(g.limiter);
       applyReverbPresetData(g.reverb);
 
-      // Apply all 7 DSP node ON/OFF flags (GEQ global bypass remains untouched per §11.1)
-      setDspNodeBypass(QStringLiteral("PEQ"), !g.isNodeEnabled(DspPresetTarget::Peq));
-      setDspNodeBypass(QStringLiteral("GEQ"), !g.isNodeEnabled(DspPresetTarget::Geq));
+      // Apply all 7 DSP node ON/OFF flags (GEQ global bypass remains untouched
+      // per §11.1)
+      setDspNodeBypass(QStringLiteral("PEQ"),
+                       !g.isNodeEnabled(DspPresetTarget::Peq));
+      setDspNodeBypass(QStringLiteral("GEQ"),
+                       !g.isNodeEnabled(DspPresetTarget::Geq));
       setDspNodeBypass(QStringLiteral("Filter"), !(hpfOn || lpfOn));
-      setDspNodeBypass(QStringLiteral("Compressor"), !g.isNodeEnabled(DspPresetTarget::Compressor));
-      setDspNodeBypass(QStringLiteral("Limiter"), !g.isNodeEnabled(DspPresetTarget::Limiter));
-      setDspNodeBypass(QStringLiteral("Reverb"), !g.isNodeEnabled(DspPresetTarget::Reverb));
+      setDspNodeBypass(QStringLiteral("Compressor"),
+                       !g.isNodeEnabled(DspPresetTarget::Compressor));
+      setDspNodeBypass(QStringLiteral("Limiter"),
+                       !g.isNodeEnabled(DspPresetTarget::Limiter));
+      setDspNodeBypass(QStringLiteral("Reverb"),
+                       !g.isNodeEnabled(DspPresetTarget::Reverb));
     } else {
       switch (doc.target) {
       case DspPresetTarget::Peq:
@@ -8582,7 +8902,8 @@ bool EngineController::applyValidatedDspPresetDocument(
     }
   }
 
-  // Synchronize Render template chain so Render outputs reflect Global/Per-DSP presets (Spec §11.1)
+  // Synchronize Render template chain so Render outputs reflect Global/Per-DSP
+  // presets (Spec §11.1)
   if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
     syncMasterDspToRenderEngine();
   }
@@ -8592,7 +8913,8 @@ bool EngineController::applyValidatedDspPresetDocument(
   {
     std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
     if (doc.kind == DspPresetKind::Global) {
-      m_presetStateTracker.onGlobalPresetApplied(doc.id, doc.name, doc.global, curState);
+      m_presetStateTracker.onGlobalPresetApplied(doc.id, doc.name, doc.global,
+                                                 curState);
     } else {
       m_presetStateTracker.onPerDspPresetApplied(doc.target, curState);
     }
@@ -8604,24 +8926,32 @@ bool EngineController::applyValidatedDspPresetDocument(
   det.insert(QStringLiteral("preset_name"), doc.name);
   det.insert(QStringLiteral("kind"), dspKindToString(doc.kind));
   det.insert(QStringLiteral("scope"), dspScopeToString(doc.scope));
-  det.insert(QStringLiteral("target"),
-             doc.kind == DspPresetKind::Global ? QStringLiteral("all")
-                                               : dspTargetToString(doc.target));
+  det.insert(QStringLiteral("target"), doc.kind == DspPresetKind::Global
+                                           ? QStringLiteral("all")
+                                           : dspTargetToString(doc.target));
   det.insert(QStringLiteral("migrated_from_legacy"), report.migratedFromLegacy);
   if (report.hasWarnings()) {
-    det.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(report.warnings));
-    det.insert(QStringLiteral("clamped"), QJsonArray::fromStringList(report.clampedFields));
-    det.insert(QStringLiteral("unknown_keys"), QJsonArray::fromStringList(report.unknownKeys));
-    det.insert(QStringLiteral("unknown_enums"), QJsonArray::fromStringList(report.unknownEnumFields));
-    det.insert(QStringLiteral("peq_overflow_left"), static_cast<int>(report.peqOverflowLeft));
-    det.insert(QStringLiteral("peq_overflow_right"), static_cast<int>(report.peqOverflowRight));
+    det.insert(QStringLiteral("warnings"),
+               QJsonArray::fromStringList(report.warnings));
+    det.insert(QStringLiteral("clamped"),
+               QJsonArray::fromStringList(report.clampedFields));
+    det.insert(QStringLiteral("unknown_keys"),
+               QJsonArray::fromStringList(report.unknownKeys));
+    det.insert(QStringLiteral("unknown_enums"),
+               QJsonArray::fromStringList(report.unknownEnumFields));
+    det.insert(QStringLiteral("peq_overflow_left"),
+               static_cast<int>(report.peqOverflowLeft));
+    det.insert(QStringLiteral("peq_overflow_right"),
+               static_cast<int>(report.peqOverflowRight));
   }
   log::LogService::instance().log(
-      "PresetManagement", "ApplyDspPreset", report.hasWarnings() ? "Warning" : "Success",
+      "PresetManagement", "ApplyDspPreset",
+      report.hasWarnings() ? "Warning" : "Success",
       QString("Applied %1 DSP preset '%2' (target=%3)")
           .arg(dspKindToString(doc.kind), doc.name,
-               doc.kind == DspPresetKind::Global ? QStringLiteral("all")
-                                                 : dspTargetToString(doc.target)),
+               doc.kind == DspPresetKind::Global
+                   ? QStringLiteral("all")
+                   : dspTargetToString(doc.target)),
       "Preset", doc.id,
       QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)));
 
@@ -8662,7 +8992,8 @@ bool EngineController::isDspPresetApplied(const QString &target) const {
 
 QVariantList EngineController::listGlobalDspPresets() const {
   QVariantList out;
-  for (const auto &s : m_presetManager.listDspPresets(engine::preset::DspPresetKind::Global)) {
+  for (const auto &s :
+       m_presetManager.listDspPresets(engine::preset::DspPresetKind::Global)) {
     out.append(presetSummaryToMap(s));
   }
   return out;
@@ -8674,7 +9005,8 @@ QVariantList EngineController::listPerDspPresets(const QString &target) const {
   if (!engine::preset::dspTargetFromString(target, t)) {
     return out;
   }
-  for (const auto &s : m_presetManager.listDspPresets(engine::preset::DspPresetKind::PerDsp, t)) {
+  for (const auto &s : m_presetManager.listDspPresets(
+           engine::preset::DspPresetKind::PerDsp, t)) {
     out.append(presetSummaryToMap(s));
   }
   return out;
@@ -8753,7 +9085,8 @@ bool EngineController::applyDspPresetFromFile(const QString &filePath) {
   return applyValidatedDspPresetDocument(doc, report);
 }
 
-bool EngineController::saveGlobalDspPreset(const QString &name, bool overwrite) {
+bool EngineController::saveGlobalDspPreset(const QString &name,
+                                           bool overwrite) {
   engine::preset::DspPresetDocument doc;
   doc.kind = engine::preset::DspPresetKind::Global;
   doc.scope = engine::preset::DspPresetScope::Chain;
@@ -8780,7 +9113,8 @@ bool EngineController::saveGlobalDspPreset(const QString &name, bool overwrite) 
   const auto curState = captureCurrentGlobalDspState();
   {
     std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
-    m_presetStateTracker.onGlobalPresetSaved(doc.id, doc.name, doc.global, curState);
+    m_presetStateTracker.onGlobalPresetSaved(doc.id, doc.name, doc.global,
+                                             curState);
     m_lastDspPresetReport = engine::preset::PresetValidationReport{};
   }
   log::LogService::instance().log(
@@ -8820,7 +9154,8 @@ bool EngineController::savePerDspPreset(const QString &target,
     }
     log::LogService::instance().log(
         "PresetManagement", "SaveDspPreset", "Failed",
-        QString("Failed to save per-DSP (%1) preset '%2': %3").arg(target, name, err),
+        QString("Failed to save per-DSP (%1) preset '%2': %3")
+            .arg(target, name, err),
         "Preset", name);
     return false;
   }
@@ -8831,7 +9166,8 @@ bool EngineController::savePerDspPreset(const QString &target,
   }
   log::LogService::instance().log(
       "PresetManagement", "SaveDspPreset", "Success",
-      QString("Saved per-DSP (%1) preset '%2' (id=%3)").arg(target, doc.name, doc.id),
+      QString("Saved per-DSP (%1) preset '%2' (id=%3)")
+          .arg(target, doc.name, doc.id),
       "Preset", doc.id);
   emit presetManagementChanged();
   return true;
@@ -8863,7 +9199,8 @@ bool EngineController::renameUserDspPreset(const QString &kind,
     }
     log::LogService::instance().log(
         "PresetManagement", "RenameDspPreset", "Failed",
-        QString("Failed to rename DSP preset '%1' -> '%2': %3").arg(id, newName, err),
+        QString("Failed to rename DSP preset '%1' -> '%2': %3")
+            .arg(id, newName, err),
         "Preset", id);
     return false;
   }
@@ -8874,8 +9211,8 @@ bool EngineController::renameUserDspPreset(const QString &kind,
   }
   log::LogService::instance().log(
       "PresetManagement", "RenameDspPreset", "Success",
-      QString("Renamed DSP preset '%1' -> '%2'").arg(id, newName),
-      "Preset", id);
+      QString("Renamed DSP preset '%1' -> '%2'").arg(id, newName), "Preset",
+      id);
   emit dspPresetStateChanged();
   emit presetManagementChanged();
   return true;
@@ -8912,8 +9249,8 @@ bool EngineController::deleteUserDspPreset(const QString &kind,
 
   log::LogService::instance().log(
       "PresetManagement", "DeleteDspPreset", "Success",
-      QString("Deleted user DSP preset '%1'").arg(idOrName),
-      "Preset", idOrName);
+      QString("Deleted user DSP preset '%1'").arg(idOrName), "Preset",
+      idOrName);
   emit presetManagementChanged();
   return true;
 }

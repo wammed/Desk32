@@ -91,7 +91,11 @@ struct InsertTransportDiagnostics {
     uint32_t activeLinksCreated = 0;
     uint64_t sendBlocksWritten = 0;
     uint64_t returnBlocksRead = 0;
+    uint64_t transportReturnCallbacks = 0;
     uint64_t xrunOrUnderruns = 0;
+    uint64_t returnRingOverflowCount = 0;
+    uint32_t returnRingBufferedFrames = 0;
+    uint32_t returnRingCapacityFrames = 0;
     uint32_t negotiatedSendRate = 0;
     uint32_t negotiatedReturnRate = 0;
     uint32_t negotiatedQuantum = 0;
@@ -115,6 +119,15 @@ public:
 
     /// Real-time thread call: strictly zero heap allocations and zero blocking locks.
     virtual bool exchangeBlock(double* inOutLeft, double* inOutRight, size_t frames) noexcept = 0;
+
+    /// Real-time thread call used while the insert is bypassed/idle:
+    /// sends silence and drains return frames 1:1 so transport ring buffers stay phase-locked
+    /// without touching dry program audio or accumulating return ring lag.
+    /// Strictly zero heap allocations and zero blocking locks.
+    virtual bool exchangeSilence(size_t frames) noexcept {
+        (void)frames;
+        return false;
+    }
 
     [[nodiscard]] virtual bool hasRateMismatch() const noexcept = 0;
     [[nodiscard]] virtual bool hasBufferMismatch() const noexcept = 0;
@@ -222,8 +235,40 @@ public:
         m_state.store(InsertState::XRun, std::memory_order_release);
     }
 
+    /// Control-thread anomaly reporter: syncs transport XRUN/overflow/stall counters,
+    /// preserves human-readable diagnostic detail, and transitions Connected/Active -> XRun
+    /// without halting audio processing.
+    void recordTransportAnomaly(uint32_t minXRunCount, const std::string& detail) {
+        uint32_t cur = m_xrunCount.load(std::memory_order_relaxed);
+        if (minXRunCount > cur) {
+            m_xrunCount.store(minXRunCount, std::memory_order_relaxed);
+        } else if (minXRunCount == 0) {
+            m_xrunCount.fetch_add(1, std::memory_order_relaxed);
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_configMutex);
+            m_lastError = detail;
+        }
+        const InsertState st = m_state.load(std::memory_order_acquire);
+        if (st == InsertState::Connected || st == InsertState::Active || st == InsertState::XRun) {
+            m_state.store(InsertState::XRun, std::memory_order_release);
+        }
+    }
+
+    /// Clear transient XRun warning state once transport health stabilizes (or on user reset).
+    void clearXRunState() {
+        InsertState expected = InsertState::XRun;
+        if (m_state.compare_exchange_strong(expected, InsertState::Active,
+                                            std::memory_order_acq_rel,
+                                            std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(m_configMutex);
+            m_lastError.clear();
+        }
+    }
+
     void resetXRunCount() noexcept {
         m_xrunCount.store(0, std::memory_order_relaxed);
+        clearXRunState();
     }
 
     /// Set mock processing function for testing or simulated plugins (lock-free Prepared Instance Exchange, P0-21/P0-27)
@@ -466,6 +511,7 @@ public:
 
         m_state.store(InsertState::Connected, std::memory_order_release);
         m_isBypassed.store(false, std::memory_order_release);
+        m_xrunCount.store(0, std::memory_order_relaxed);
         m_lastError.clear();
         return true;
     }
@@ -728,6 +774,66 @@ public:
         }
     }
 
+    [[nodiscard]] static bool isOperationalState(InsertState s) noexcept {
+        return s == InsertState::Connected ||
+               s == InsertState::Active ||
+               s == InsertState::XRun;
+    }
+
+    /// Audio Thread maintenance while bypassed (node bypass, chain bypass, or Direct Mode).
+    /// Keeps live transport Send/Return rings phase-locked by exchanging silence 1:1
+    /// without touching dry audio buffers, meters, or mock processors.
+    void maintainBypassedTransport(size_t frames) noexcept {
+        if (frames == 0) {
+            return;
+        }
+
+        // Activate prepared mock processor at block boundary if present (preserves lock-free lifecycle)
+        if (auto* prepared = m_preparedMock.exchange(nullptr, std::memory_order_acq_rel)) {
+            if (m_activeMock) {
+                retireMock(m_activeMock);
+            }
+            m_activeMock = prepared;
+        }
+
+        IExternalInsertTransport* tr = m_rtTransport.load(std::memory_order_acquire);
+        if (tr) {
+            if (tr->consumeGraphDisconnectEvent()) {
+                m_state.store(InsertState::Disconnected, std::memory_order_release);
+                m_isBypassed.store(true, std::memory_order_release);
+                m_rtDisconnectNotice.store(true, std::memory_order_release);
+                return;
+            }
+            if (tr->hasRateMismatch()) {
+                m_state.store(InsertState::RateMismatch, std::memory_order_release);
+                m_isBypassed.store(true, std::memory_order_release);
+                m_rtMismatchIsRate.store(true, std::memory_order_release);
+                m_rtMismatchNotice.store(true, std::memory_order_release);
+                return;
+            }
+            if (tr->hasBufferMismatch()) {
+                m_state.store(InsertState::BufferMismatch, std::memory_order_release);
+                m_isBypassed.store(true, std::memory_order_release);
+                m_rtMismatchIsRate.store(false, std::memory_order_release);
+                m_rtMismatchNotice.store(true, std::memory_order_release);
+                return;
+            }
+        }
+
+        const InsertState curState = m_state.load(std::memory_order_acquire);
+        if (!isOperationalState(curState)) {
+            return;
+        }
+
+        m_sendPeak.store(0.0, std::memory_order_relaxed);
+        m_returnPeak.store(0.0, std::memory_order_relaxed);
+
+        const bool hasMock = (m_activeMock && m_activeMock->func);
+        if (!hasMock && tr && tr->isConnected()) {
+            (void)tr->exchangeSilence(frames);
+        }
+    }
+
     /// Audio block processing through insert
     /// If bypassed or disconnected, applies DisconnectPolicy (AutoBypass dry pass-through, MuteOutput silence, StopPlayback flag + silence).
     /// Audio Thread execution: strictly zero dynamic allocations, zero deallocations, zero blocking locks (P0-21/P0-23/P0-27).
@@ -780,10 +886,17 @@ public:
         }
 
         if (m_isBypassed.load(std::memory_order_acquire) ||
-            (curState != InsertState::Connected && curState != InsertState::Active)) {
-            // Passthrough (dry)
+            !isOperationalState(curState)) {
+            // Passthrough (dry); keep connected live transport rings phase-locked with silence
             m_sendPeak.store(0.0, std::memory_order_relaxed);
             m_returnPeak.store(0.0, std::memory_order_relaxed);
+            if (isOperationalState(curState)) {
+                const bool hasMock = (m_activeMock && m_activeMock->func);
+                if (auto* tr = m_rtTransport.load(std::memory_order_acquire);
+                    !hasMock && tr && tr->isConnected()) {
+                    (void)tr->exchangeSilence(frames);
+                }
+            }
             return;
         }
 

@@ -106,6 +106,9 @@ class EngineController : public QObject {
     // Phase 3: External Insert & Host Bridge Telemetry
     Q_PROPERTY(int externalInsertState READ externalInsertState NOTIFY externalInsertStatusChanged)
     Q_PROPERTY(QString externalInsertStateText READ externalInsertStateText NOTIFY externalInsertStatusChanged)
+    Q_PROPERTY(QString externalInsertDisplayStatus READ externalInsertDisplayStatus NOTIFY externalInsertStatusChanged)
+    Q_PROPERTY(int externalInsertStatusSeverity READ externalInsertStatusSeverity NOTIFY externalInsertStatusChanged)
+    Q_PROPERTY(QString externalInsertHealthWarning READ externalInsertHealthWarning NOTIFY externalInsertStatusChanged)
     Q_PROPERTY(bool externalInsertBypassed READ isExternalInsertBypassed WRITE setExternalInsertBypass NOTIFY externalInsertStatusChanged)
     Q_PROPERTY(int externalInsertReportedLatency READ externalInsertReportedLatency NOTIFY externalInsertStatusChanged)
     Q_PROPERTY(int externalInsertMeasuredLatency READ externalInsertMeasuredLatency NOTIFY externalInsertStatusChanged)
@@ -248,6 +251,9 @@ public:
     // Phase 3 Getters
     [[nodiscard]] int externalInsertState() const;
     [[nodiscard]] QString externalInsertStateText() const;
+    [[nodiscard]] QString externalInsertDisplayStatus() const;
+    [[nodiscard]] int externalInsertStatusSeverity() const;
+    [[nodiscard]] QString externalInsertHealthWarning() const;
     [[nodiscard]] bool isExternalInsertBypassed() const;
     [[nodiscard]] int externalInsertReportedLatency() const;
     [[nodiscard]] int externalInsertMeasuredLatency() const;
@@ -702,6 +708,16 @@ private:
     uint64_t m_lastSpectrumWritePos{0};
     int m_spectrumStaleCount{0};
     int m_lastPolledInsertState{-1};
+    uint32_t m_lastPolledInsertXRuns{0};
+    uint64_t m_lastObservedTransportXRuns{0};
+    uint64_t m_lastObservedReturnOverflows{0};
+    uint64_t m_lastObservedInsertSendBlocks{0};
+    uint64_t m_lastObservedInsertReturnCallbacks{0};
+    int m_insertStallTicks{0};
+    int m_insertXRunHoldTicks{0};
+    int m_insertAnomalyLogCooldownTicks{0};
+    QString m_lastPolledInsertWarning;
+    QString m_calLastError;
     QString m_graphicsBackend{QStringLiteral("Unknown")};
     QString m_gpuRendererName{QStringLiteral("Unknown")};
 

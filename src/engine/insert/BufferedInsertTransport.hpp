@@ -56,6 +56,14 @@ public:
             return true;
         }
 
+        if (m_returnOverflowDetected.exchange(false, std::memory_order_acq_rel)) {
+            const size_t avail = m_returnRing.availableRead();
+            const size_t keepTarget = std::max<size_t>(frames, m_expectedBufferSize);
+            if (avail > keepTarget) {
+                m_returnRing.discardConsumer(avail - keepTarget);
+            }
+        }
+
         size_t remaining = frames;
         size_t offset = 0;
         bool anyRead = false;
@@ -97,6 +105,71 @@ public:
         return anyRead;
     }
 
+    bool exchangeSilence(size_t frames) noexcept override {
+        if (frames == 0 || !m_connected.load(std::memory_order_acquire)) {
+            return false;
+        }
+
+        if (m_simulationMode.load(std::memory_order_acquire)) {
+            const size_t delay = static_cast<size_t>(m_simLatencyFrames.load(std::memory_order_acquire));
+            const size_t cap = m_simDelayL.size();
+            const size_t mask = cap - 1;
+            for (size_t i = 0; i < frames; ++i) {
+                const size_t wIdx = (m_simWritePos + delay) & mask;
+                m_simDelayL[wIdx] = 0.0;
+                m_simDelayR[wIdx] = 0.0;
+
+                const size_t rIdx = m_simWritePos & mask;
+                m_simDelayL[rIdx] = 0.0;
+                m_simDelayR[rIdx] = 0.0;
+                ++m_simWritePos;
+            }
+            m_sendBlocksWritten.fetch_add(1, std::memory_order_relaxed);
+            m_returnBlocksRead.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+
+        if (m_returnOverflowDetected.exchange(false, std::memory_order_acq_rel)) {
+            const size_t avail = m_returnRing.availableRead();
+            const size_t keepTarget = std::max<size_t>(frames, m_expectedBufferSize);
+            if (avail > keepTarget) {
+                m_returnRing.discardConsumer(avail - keepTarget);
+            }
+        }
+
+        size_t remaining = frames;
+        bool anyRead = false;
+        bool hadWriteDrop = false;
+        bool hadReadUnderrun = false;
+        const uint64_t priorRetBlocks = m_returnBlocksRead.load(std::memory_order_relaxed);
+
+        while (remaining > 0) {
+            const size_t chunk = std::min(remaining, kZeroChunk.size());
+            const size_t written = m_sendRing.writePlanar(kZeroChunk.data(), kZeroChunk.data(), chunk);
+            if (written < chunk) {
+                hadWriteDrop = true;
+            }
+
+            const size_t discarded = m_returnRing.discardConsumer(chunk);
+            if (discarded > 0) {
+                anyRead = true;
+            }
+            if (discarded < chunk) {
+                hadReadUnderrun = true;
+            }
+            remaining -= chunk;
+        }
+        if (hadWriteDrop) {
+            m_xrunOrUnderruns.fetch_add(1, std::memory_order_relaxed);
+        }
+        m_sendBlocksWritten.fetch_add(1, std::memory_order_relaxed);
+        if (hadReadUnderrun && priorRetBlocks > 4) {
+            m_xrunOrUnderruns.fetch_add(1, std::memory_order_relaxed);
+        }
+        m_returnBlocksRead.fetch_add(1, std::memory_order_relaxed);
+        return anyRead;
+    }
+
     [[nodiscard]] bool hasRateMismatch() const noexcept override {
         return m_rateMismatch.load(std::memory_order_acquire);
     }
@@ -117,7 +190,11 @@ public:
         d.activeLinksCreated = m_activeLinksCreated.load(std::memory_order_acquire);
         d.sendBlocksWritten = m_sendBlocksWritten.load(std::memory_order_relaxed);
         d.returnBlocksRead = m_returnBlocksRead.load(std::memory_order_relaxed);
+        d.transportReturnCallbacks = m_transportReturnCallbacks.load(std::memory_order_relaxed);
         d.xrunOrUnderruns = m_xrunOrUnderruns.load(std::memory_order_relaxed);
+        d.returnRingOverflowCount = m_returnRingOverflowCount.load(std::memory_order_relaxed);
+        d.returnRingBufferedFrames = static_cast<uint32_t>(m_returnRing.availableRead());
+        d.returnRingCapacityFrames = static_cast<uint32_t>(m_returnRing.capacity());
         d.negotiatedSendRate = m_negotiatedSendRate.load(std::memory_order_acquire);
         d.negotiatedReturnRate = m_negotiatedReturnRate.load(std::memory_order_acquire);
         d.negotiatedQuantum = m_negotiatedQuantum.load(std::memory_order_acquire);
@@ -171,6 +248,7 @@ protected:
         }
         m_sendRing.fullReset();
         m_returnRing.fullReset();
+        m_returnOverflowDetected.store(false, std::memory_order_release);
         std::fill(m_simDelayL.begin(), m_simDelayL.end(), 0.0);
         std::fill(m_simDelayR.begin(), m_simDelayR.end(), 0.0);
         m_simWritePos = 0;
@@ -182,12 +260,31 @@ protected:
         m_activeLinksCreated.store(0, std::memory_order_release);
         m_sendBlocksWritten.store(0, std::memory_order_release);
         m_returnBlocksRead.store(0, std::memory_order_release);
+        m_transportReturnCallbacks.store(0, std::memory_order_release);
         m_xrunOrUnderruns.store(0, std::memory_order_release);
+        m_returnRingOverflowCount.store(0, std::memory_order_release);
         m_negotiatedSendRate.store(0, std::memory_order_release);
         m_negotiatedReturnRate.store(0, std::memory_order_release);
         m_negotiatedQuantum.store(0, std::memory_order_release);
         m_sendNodeId.store(0, std::memory_order_release);
         m_returnNodeId.store(0, std::memory_order_release);
+    }
+
+    /// PRODUCER (PipeWire / JACK RT Thread) ONLY: Write returned audio frames into m_returnRing.
+    /// Records an overflow flag if the consumer fell behind so the consumer can safely discard
+    /// stale backlog on its next block without violating SPSC memory-safety guarantees.
+    size_t writeReturnBlockFromTransport(const double* left, const double* right, size_t frames) noexcept {
+        if (!left || !right || frames == 0) {
+            return 0;
+        }
+        m_transportReturnCallbacks.fetch_add(1, std::memory_order_relaxed);
+        const size_t written = m_returnRing.writePlanar(left, right, frames);
+        if (written < frames) {
+            m_returnOverflowDetected.store(true, std::memory_order_release);
+            m_returnRingOverflowCount.fetch_add(1, std::memory_order_relaxed);
+            m_xrunOrUnderruns.fetch_add(1, std::memory_order_relaxed);
+        }
+        return written;
     }
 
     bool completeSimulationConnect() noexcept {
@@ -216,13 +313,17 @@ protected:
     std::atomic<uint32_t> m_activeLinksCreated{0};
     std::atomic<uint64_t> m_sendBlocksWritten{0};
     std::atomic<uint64_t> m_returnBlocksRead{0};
+    std::atomic<uint64_t> m_transportReturnCallbacks{0};
     std::atomic<uint64_t> m_xrunOrUnderruns{0};
+    std::atomic<uint64_t> m_returnRingOverflowCount{0};
     std::atomic<uint32_t> m_negotiatedSendRate{0};
     std::atomic<uint32_t> m_negotiatedReturnRate{0};
     std::atomic<uint32_t> m_negotiatedQuantum{0};
     std::atomic<uint32_t> m_sendNodeId{0};
     std::atomic<uint32_t> m_returnNodeId{0};
+    std::atomic<bool> m_returnOverflowDetected{false};
 
+    inline static constexpr std::array<double, 8192> kZeroChunk{};
     buffer::PcmRingBuffer m_sendRing{RING_CAPACITY_FRAMES};
     buffer::PcmRingBuffer m_returnRing{RING_CAPACITY_FRAMES};
     std::array<double, 8192> m_rtReadL{};

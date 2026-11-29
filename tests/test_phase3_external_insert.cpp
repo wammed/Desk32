@@ -145,6 +145,15 @@ private slots:
   // 19. Chunked RT ring exchange for >8192-frame resampler priming bursts
   void testBufferedInsertChunkedExchangeAbove8192Frames();
 
+  // 20. Regression: External Insert bypass / chain bypass / Direct Mode must
+  // not accumulate +30720-frame return ring lag in calibration or wet audio
+  void testBypassTogglePreservesLatencyAndWetPathAlignment();
+
+  // 21. Status visibility: bypass, calibration warning/drift, transport XRUN /
+  // overflow / backlog, and error states must change UI display status &
+  // severity rather than remaining green ACTIVE
+  void testInsertStatusReflectsBypassAndAnomalies();
+
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
 };
@@ -1684,6 +1693,415 @@ void TestPhase3ExternalInsert::testBufferedInsertChunkedExchangeAbove8192Frames(
   QVERIFY(std::abs(blk2L[8192] - (inL[8192] * 0.5)) < 1e-9);
   QVERIFY(std::abs(blk2L[kLargeBlock - 1] - (inL[kLargeBlock - 1] * 0.5)) < 1e-9);
   QVERIFY(std::abs(blk2R[kLargeBlock - 1] - (inR[kLargeBlock - 1] * -0.5)) < 1e-9);
+}
+
+void TestPhase3ExternalInsert::
+    testBypassTogglePreservesLatencyAndWetPathAlignment() {
+  // Deterministic live-ring transport modeling real PipeWire / JACK callbacks
+  // (192 kHz, quantum 1024, steady-state round-trip latency = 3072 frames:
+  //  1024 send prime + 2048 steady return ring fill, matching real UR22 graph).
+  class LiveRingLoopbackTransport final : public BufferedInsertTransport {
+  public:
+    bool configureAndConnect(const ExternalPortInfo &target,
+                             double engineSampleRate,
+                             size_t engineBufferSize) override {
+      resetCommonTransportState(target, engineSampleRate, engineBufferSize);
+      m_simulationMode.store(false, std::memory_order_release);
+      m_resolvedTargetPorts.store(4, std::memory_order_release);
+      m_activeLinksCreated.store(4, std::memory_order_release);
+      m_negotiatedSendRate.store(static_cast<uint32_t>(engineSampleRate),
+                                 std::memory_order_release);
+      m_negotiatedReturnRate.store(static_cast<uint32_t>(engineSampleRate),
+                                   std::memory_order_release);
+      m_negotiatedQuantum.store(static_cast<uint32_t>(engineBufferSize),
+                                std::memory_order_release);
+
+      // Prime 1 quantum in sendRing + 2 quanta in returnRing => 3072 frames
+      // steady-state round-trip latency at quantum = 1024.
+      std::vector<double> zeros(engineBufferSize * 2, 0.0);
+      m_sendRing.writePlanar(zeros.data(), zeros.data(), engineBufferSize);
+      m_returnRing.writePlanar(zeros.data(), zeros.data(),
+                               engineBufferSize * 2);
+
+      m_connected.store(true, std::memory_order_release);
+      return true;
+    }
+
+    void disconnect() override {
+      m_connected.store(false, std::memory_order_release);
+    }
+
+    // Simulates one PipeWire/JACK graph cycle: onSendProcess -> loopback ->
+    // onReturnProcess (always runs unconditionally while graph is active).
+    void runTransportCycle(size_t quantum) {
+      const size_t n = std::min(quantum, m_pwSendTmpL.size());
+      const size_t read =
+          m_sendRing.readPlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), n);
+      if (read < n) {
+        std::fill_n(m_pwSendTmpL.data() + read, n - read, 0.0);
+        std::fill_n(m_pwSendTmpR.data() + read, n - read, 0.0);
+      }
+      writeReturnBlockFromTransport(m_pwSendTmpL.data(), m_pwSendTmpR.data(), n);
+    }
+
+    [[nodiscard]] size_t returnRingBufferedFrames() const noexcept {
+      return m_returnRing.availableRead();
+    }
+  };
+
+  constexpr double kSampleRate = 192000.0;
+  constexpr size_t kQuantum = 1024;
+  constexpr int64_t kExpectedLatency = 3072; // 3 quanta @ 1024
+
+  auto transport = std::make_shared<LiveRingLoopbackTransport>();
+  auto insertNode = std::make_shared<ExternalInsertNode>(
+      "External Insert", desk32::engine::pipeline::NodeAffiliation::RenderCommon);
+  auto &bridge = insertNode->bridge();
+  bridge.setTransport(transport);
+  bridge.setRequireLiveTransport(true);
+
+  ExternalPortInfo cfg{"UR22_Loopback", "ur22:in_1", "ur22:in_2",
+                       "ur22:out_1",    "ur22:out_2", kSampleRate,
+                       kQuantum,        0};
+  QVERIFY(bridge.configure(cfg, kSampleRate, kQuantum));
+  insertNode->setBypassed(false);
+
+  desk32::engine::pipeline::AudioPipeline pipeline(kSampleRate, kQuantum);
+  auto masterChain = std::make_unique<desk32::engine::pipeline::AudioChain>(
+      "Master Chain", desk32::engine::pipeline::ChainPurpose::MasteringChain);
+  masterChain->appendNode(insertNode);
+  pipeline.swapMasterChain(std::move(masterChain));
+
+  std::vector<double> bufL(kQuantum, 0.0), bufR(kQuantum, 0.0);
+  std::vector<float> pcmOut(kQuantum * 2, 0.0f);
+
+  auto runAudioAndGraphBlock = [&](bool directModeBypass = false,
+                                   double fillVal = 0.0) {
+    std::fill(bufL.begin(), bufL.end(), fillVal);
+    std::fill(bufR.begin(), bufR.end(), -fillVal);
+    pipeline.process(bufL.data(), bufR.data(), kQuantum, pcmOut.data(),
+                     desk32::engine::format::SampleFormat::Float32, false,
+                     nullptr, nullptr, 1.0, directModeBypass);
+    transport->runTransportCycle(kQuantum);
+  };
+
+  // Run 3-sample isolated hardware probe calibration through live pipeline
+  auto runThreeSampleCalibration = [&]() -> LatencyCalibrationCandidate {
+    const bool wasBypassed = insertNode->isBypassed();
+    if (wasBypassed) {
+      insertNode->setBypassed(false);
+    }
+    bridge.beginLatencyCalibrationSession();
+    bridge.setCalibrationHoldMute(true);
+    for (int settle = 0; settle < 6; ++settle) {
+      runAudioAndGraphBlock(false, 0.0);
+    }
+    for (int sample = 0; sample < 3; ++sample) {
+      bridge.startHardwareProbe(8192, 48000);
+      int64_t frames = -1;
+      double snrDb = 0.0;
+      bool timedOut = false;
+      bool gotResult = false;
+      for (int iter = 0; iter < 60; ++iter) {
+        runAudioAndGraphBlock(false, 0.0);
+        if (bridge.pollHardwareProbe(frames, snrDb, timedOut)) {
+          gotResult = true;
+          break;
+        }
+      }
+      Q_ASSERT(gotResult && !timedOut);
+      if (gotResult && !timedOut && frames >= 0) {
+        bridge.recordLatencyCalibrationSample(frames, snrDb);
+      }
+    }
+    bridge.setCalibrationHoldMute(false);
+    if (wasBypassed) {
+      insertNode->setBypassed(true);
+    }
+    return bridge.latencyCalibrationCandidate();
+  };
+
+  // Measure actual wet audio path delay directly by injecting an impulse into
+  // normal program audio passing through ExternalInsertBridge (without PDC).
+  auto measureActualWetAudioDelay = [&]() -> int64_t {
+    // Flush any prior audio
+    for (int i = 0; i < 6; ++i) {
+      std::fill(bufL.begin(), bufL.end(), 0.0);
+      std::fill(bufR.begin(), bufR.end(), 0.0);
+      bridge.process(bufL.data(), bufR.data(), kQuantum);
+      transport->runTransportCycle(kQuantum);
+    }
+    constexpr size_t kSendOffset = 37;
+    int64_t foundDelay = -1;
+    for (size_t blk = 0; blk < 40; ++blk) {
+      std::fill(bufL.begin(), bufL.end(), 0.0);
+      std::fill(bufR.begin(), bufR.end(), 0.0);
+      if (blk == 0) {
+        bufL[kSendOffset] = 0.75;
+        bufR[kSendOffset] = 0.75;
+      }
+      bridge.process(bufL.data(), bufR.data(), kQuantum);
+      transport->runTransportCycle(kQuantum);
+      for (size_t i = 0; i < kQuantum; ++i) {
+        const int64_t absPos = static_cast<int64_t>(blk * kQuantum + i);
+        if (absPos > static_cast<int64_t>(kSendOffset) &&
+            std::abs(bufL[i]) > 0.5) {
+          foundDelay = absPos - static_cast<int64_t>(kSendOffset);
+          break;
+        }
+      }
+      if (foundDelay >= 0) {
+        break;
+      }
+    }
+    return foundDelay;
+  };
+
+  // 1. Baseline calibration after configure -> exact 3072 frames, spread 0
+  const auto baselineCal = runThreeSampleCalibration();
+  QCOMPARE(baselineCal.confidence, LatencyConfidence::High);
+  QCOMPARE(baselineCal.recommendedFrames, kExpectedLatency);
+  QCOMPARE(baselineCal.spreadFrames, int64_t(0));
+  QVERIFY(baselineCal.peakSnrDb > 18.0);
+  QVERIFY(bridge.confirmRecommendedLatency(false));
+  QCOMPARE(bridge.delayCompensationFrames(), kExpectedLatency);
+  QCOMPARE(measureActualWetAudioDelay(), kExpectedLatency);
+
+  // 2. Engage node bypass for 50 quanta (51200 frames > 32768 ring capacity).
+  //    Previously this filled m_returnRing to 32768 and latched +30720 lag.
+  insertNode->setBypassed(true);
+  // Settle brief 5ms crossfade first
+  for (int i = 0; i < 2; ++i) {
+    runAudioAndGraphBlock(false, 0.25);
+  }
+
+  // Verify RT zero-allocation and bit-exact dry passthrough while bypassed
+  t_isAudioThread = true;
+  s_allocationCount.store(0, std::memory_order_relaxed);
+  s_trackAllocations.store(true, std::memory_order_release);
+  for (int i = 0; i < 50; ++i) {
+    runAudioAndGraphBlock(false, 0.25);
+    QCOMPARE(bufL[0], 0.25);
+    QCOMPARE(bufR[0], -0.25);
+    QCOMPARE(bufL[kQuantum - 1], 0.25);
+    QCOMPARE(bufR[kQuantum - 1], -0.25);
+  }
+  s_trackAllocations.store(false, std::memory_order_release);
+  t_isAudioThread = false;
+  QCOMPARE(s_allocationCount.load(std::memory_order_relaxed), size_t(0));
+  QCOMPARE(bridge.sendPeak(), 0.0);
+  QCOMPARE(bridge.returnPeak(), 0.0);
+  QCOMPARE(transport->returnRingBufferedFrames(), size_t(2048));
+
+  // 3. Single-toggle calibration (calibrating while still bypassed, §4)
+  const auto calWhileBypassed = runThreeSampleCalibration();
+  QCOMPARE(calWhileBypassed.confidence, LatencyConfidence::High);
+  QCOMPARE(calWhileBypassed.recommendedFrames, kExpectedLatency);
+  QCOMPARE(calWhileBypassed.spreadFrames, int64_t(0));
+  QVERIFY(insertNode->isBypassed());
+
+  // 4. Disengage bypass -> calibration AND actual wet audio path remain 3072
+  insertNode->setBypassed(false);
+  for (int i = 0; i < 2; ++i) {
+    runAudioAndGraphBlock(false, 0.0);
+  }
+  const auto postBypassCal = runThreeSampleCalibration();
+  QCOMPARE(postBypassCal.confidence, LatencyConfidence::High);
+  QCOMPARE(postBypassCal.recommendedFrames, kExpectedLatency);
+  QCOMPARE(postBypassCal.spreadFrames, int64_t(0));
+  QCOMPARE(measureActualWetAudioDelay(), kExpectedLatency);
+  QCOMPARE(bridge.delayCompensationFrames(), kExpectedLatency);
+
+  // 5. Repeated bypass toggles (5 cycles x 40 quanta each) must never drift
+  for (int cycle = 0; cycle < 5; ++cycle) {
+    insertNode->setBypassed(true);
+    for (int i = 0; i < 40; ++i) {
+      runAudioAndGraphBlock(false, 0.125);
+    }
+    insertNode->setBypassed(false);
+    for (int i = 0; i < 4; ++i) {
+      runAudioAndGraphBlock(false, 0.0);
+    }
+    const auto repCal = runThreeSampleCalibration();
+    QCOMPARE(repCal.confidence, LatencyConfidence::High);
+    QCOMPARE(repCal.recommendedFrames, kExpectedLatency);
+    QCOMPARE(repCal.spreadFrames, int64_t(0));
+  }
+
+  // 6. Master Chain Global Bypass for 50 quanta must also preserve 3072 frames
+  {
+    desk32::engine::dsp::DspCommand cmd;
+    cmd.type = desk32::engine::dsp::DspCommandType::SetGlobalBypass;
+    cmd.subIndex = 0; // Master chain
+    cmd.boolFlag1 = 1;
+    QVERIFY(pipeline.paramQueue().push(cmd));
+    for (int i = 0; i < 50; ++i) {
+      runAudioAndGraphBlock(false, 0.3);
+    }
+    cmd.boolFlag1 = 0;
+    QVERIFY(pipeline.paramQueue().push(cmd));
+    for (int i = 0; i < 4; ++i) {
+      runAudioAndGraphBlock(false, 0.0);
+    }
+    const auto afterGlobalBypass = runThreeSampleCalibration();
+    QCOMPARE(afterGlobalBypass.confidence, LatencyConfidence::High);
+    QCOMPARE(afterGlobalBypass.recommendedFrames, kExpectedLatency);
+    QCOMPARE(afterGlobalBypass.spreadFrames, int64_t(0));
+    QCOMPARE(measureActualWetAudioDelay(), kExpectedLatency);
+  }
+
+  // 7. Direct Mode bypass for 50 quanta must preserve Level-1 bit-exact dry
+  //    output AND preserve 3072-frame insert latency without allocations
+  t_isAudioThread = true;
+  s_allocationCount.store(0, std::memory_order_relaxed);
+  s_trackAllocations.store(true, std::memory_order_release);
+  for (int i = 0; i < 50; ++i) {
+    runAudioAndGraphBlock(true, 0.5);
+    QCOMPARE(bufL[0], 0.5);
+    QCOMPARE(bufR[0], -0.5);
+  }
+  s_trackAllocations.store(false, std::memory_order_release);
+  t_isAudioThread = false;
+  QCOMPARE(s_allocationCount.load(std::memory_order_relaxed), size_t(0));
+  QVERIFY(pipeline.level1SamplesIdentical());
+
+  const auto afterDirectMode = runThreeSampleCalibration();
+  QCOMPARE(afterDirectMode.confidence, LatencyConfidence::High);
+  QCOMPARE(afterDirectMode.recommendedFrames, kExpectedLatency);
+  QCOMPARE(afterDirectMode.spreadFrames, int64_t(0));
+  QCOMPARE(measureActualWetAudioDelay(), kExpectedLatency);
+
+  // 8. Safety-net test: even if Audio Thread stalls completely for 50 quanta
+  //    while PipeWire/JACK keeps pushing return audio (causing ring overflow),
+  //    consumer recovery must discard stale backlog rather than latching +30720.
+  const uint64_t xrunsBefore = transport->diagnostics().xrunOrUnderruns;
+  for (int i = 0; i < 50; ++i) {
+    transport->runTransportCycle(kQuantum);
+  }
+  QVERIFY(transport->diagnostics().xrunOrUnderruns > xrunsBefore);
+  // First audio block after stall drops overflow backlog safely
+  runAudioAndGraphBlock(false, 0.0);
+  QVERIFY2(transport->returnRingBufferedFrames() <= kQuantum * 2,
+           qPrintable(QString("residual returnRing=%1")
+                          .arg(transport->returnRingBufferedFrames())));
+  const int64_t postStallDelay = measureActualWetAudioDelay();
+  QVERIFY2(postStallDelay <= kExpectedLatency,
+           qPrintable(QString("postStallDelay=%1").arg(postStallDelay)));
+}
+
+void TestPhase3ExternalInsert::testInsertStatusReflectsBypassAndAnomalies() {
+  EngineController &ctrl = EngineController::instance();
+  QVERIFY(ctrl.initialize(true));
+  ctrl.setDirectModeEnabled(false);
+  ctrl.setGlobalDspBypass(false);
+  ctrl.setFixedGraphSampleRate(48000.0);
+
+  // Connect at current graph sample rate in simulation mode and drive 1 block -> Active (severity 1)
+  const double graphSr = ctrl.graphSampleRate();
+  ctrl.insertTransport()->setSimulationLoopbackLatencyFrames(64);
+  QVERIFY(ctrl.configureExternalInsert("StatusHost", "s:in1", "s:in2", "s:out1",
+                                       "s:out2", graphSr, 256, 0));
+  std::vector<float> dummyOut(256 * 2, 0.0f);
+  ctrl.renderOfflineBlock(dummyOut.data(), 256);
+  QCOMPARE(ctrl.externalInsertStateText(), QString("Active"));
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("ACTIVE"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 1);
+  QVERIFY(ctrl.externalInsertHealthWarning().isEmpty());
+
+  // 1. Node bypass, Global DSP bypass, and Direct Mode must NOT stay green ACTIVE
+  ctrl.setExternalInsertBypass(true);
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("BYPASSED (DRY)"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 2);
+
+  ctrl.setExternalInsertBypass(false);
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("ACTIVE"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 1);
+
+  ctrl.setGlobalDspBypass(true);
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("BYPASSED (GLOBAL)"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 2);
+
+  ctrl.setDirectModeEnabled(true);
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("BYPASSED (DIRECT)"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 2);
+
+  ctrl.setDirectModeEnabled(false);
+  ctrl.setGlobalDspBypass(false);
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("ACTIVE"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 1);
+
+  // 2. Calibration warnings (LowSnr / Unstable) must elevate severity to Warning
+  ctrl.beginInsertLatencyCalibration();
+  QVERIFY(!ctrl.recordInsertLatencyCalibrationSample(64, 8.0)); // LowSnr
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("LATENCY WARNING"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 3);
+  QVERIFY(ctrl.externalInsertHealthWarning().contains("Low SNR"));
+
+  ctrl.beginInsertLatencyCalibration();
+  QVERIFY(ctrl.recordInsertLatencyCalibrationSample(64, 40.0));
+  QVERIFY(!ctrl.recordInsertLatencyCalibrationSample(90, 40.0)); // Unstable
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("LATENCY WARNING"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 3);
+  QVERIFY(ctrl.externalInsertHealthWarning().contains("jitter"));
+
+  // Confirm stable 64 fr -> clean ACTIVE; subsequent drift measurement -> Warning
+  ctrl.beginInsertLatencyCalibration();
+  QVERIFY(ctrl.recordInsertLatencyCalibrationSample(64, 42.0));
+  QVERIFY(ctrl.recordInsertLatencyCalibrationSample(64, 42.0));
+  QVERIFY(ctrl.confirmRecommendedInsertLatency(false));
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("ACTIVE"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 1);
+
+  ctrl.beginInsertLatencyCalibration();
+  QVERIFY(ctrl.recordInsertLatencyCalibrationSample(128, 42.0));
+  QVERIFY(ctrl.recordInsertLatencyCalibrationSample(128, 42.0));
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("LATENCY WARNING"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 3);
+  QVERIFY(ctrl.externalInsertHealthWarning().contains("Alignment drift"));
+
+  QVERIFY(ctrl.confirmRecommendedInsertLatency(false));
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("ACTIVE"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 1);
+
+  // 3. Transport XRUN / anomaly must switch STATUS to XRUN / DROPOUT (severity 3)
+  //    while keeping audio processing operational, and resetInsertXRuns recovers.
+  ctrl.insertNode()->bridge().recordTransportAnomaly(
+      2, "Return ring overflow detected (overflows=1, buffered=32768 fr)");
+  QCOMPARE(ctrl.externalInsertState(), static_cast<int>(InsertState::XRun));
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("XRUN / DROPOUT"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 3);
+  QCOMPARE(ctrl.externalInsertXRunCount(), 2);
+  QVERIFY(ctrl.externalInsertHealthWarning().contains("overflow"));
+
+  // Audio processing must continue running even while in XRun warning state
+  {
+    std::vector<double> l(256, 0.0), r(256, 0.0);
+    l[0] = 0.5;
+    r[0] = -0.5;
+    ctrl.insertNode()->bridge().process(l.data(), r.data(), 256);
+    QVERIFY(std::abs(l[64] - 0.5) < 1e-6);
+    QVERIFY(std::abs(r[64] + 0.5) < 1e-6);
+  }
+
+  ctrl.resetInsertXRuns();
+  QCOMPARE(ctrl.externalInsertXRunCount(), 0);
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("ACTIVE"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 1);
+
+  // 4. Rate mismatch and Disconnected must report severity 4 (Error)
+  ctrl.insertTransport()->simulateRateMismatch(
+      static_cast<uint32_t>(graphSr > 48000.0 ? 48000 : 96000));
+  ctrl.renderOfflineBlock(dummyOut.data(), 256);
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("RATE MISMATCH"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 4);
+
+  ctrl.disconnectExternalInsert();
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("DISCONNECTED"));
+  QCOMPARE(ctrl.externalInsertStatusSeverity(), 4);
+
+  const QVariantMap statusMap = ctrl.getExternalInsertStatus();
+  QCOMPARE(statusMap["displayStatus"].toString(), QString("DISCONNECTED"));
+  QCOMPARE(statusMap["statusSeverity"].toInt(), 4);
 }
 
 QTEST_GUILESS_MAIN(TestPhase3ExternalInsert)

@@ -106,11 +106,19 @@ public:
     /// - Zero dynamic memory allocations or deallocations
     /// - Zero blocking locks or waits
     /// - Planar double float buffers
+    void maintainBypassedTransport(size_t frameCount) noexcept override {
+        if (m_bridge && frameCount > 0) {
+            m_bridge->maintainBypassedTransport(frameCount);
+        }
+    }
+
     void process(double* left, double* right, size_t frameCount) override {
         if (!left || !right || frameCount == 0) return;
 
         // 1. If bypassed (and not in brief RT fade-out), pass through untouched (dry)
+        //    while keeping live transport send/return rings phase-locked with silence.
         if (m_bridge->isBypassed() || pipeline::AudioNode::isEffectivelyBypassed()) {
+            m_bridge->maintainBypassedTransport(frameCount);
             return;
         }
 

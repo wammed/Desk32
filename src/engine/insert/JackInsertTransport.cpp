@@ -408,7 +408,7 @@ int JackInsertTransport::onProcessCallback(uint32_t nframes, void* arg)
         self->m_pwRetTmpL[i] = static_cast<double>(retL[i]);
         self->m_pwRetTmpR[i] = static_cast<double>(retR[i]);
     }
-    self->m_returnRing.writePlanar(self->m_pwRetTmpL.data(), self->m_pwRetTmpR.data(), nRet);
+    self->writeReturnBlockFromTransport(self->m_pwRetTmpL.data(), self->m_pwRetTmpR.data(), nRet);
     return 0;
 }
 

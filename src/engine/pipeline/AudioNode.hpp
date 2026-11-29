@@ -143,6 +143,11 @@ public:
     /// Hook for composite nodes whose internal sub-stages carry trims while bypassed.
     virtual void processBypassedTrimsOnly(double* /*left*/, double* /*right*/, size_t /*frameCount*/) noexcept {}
 
+    /// Hook invoked on Audio Thread when this node (or its chain/pipeline) is bypassed,
+    /// allowing live external transports to keep ring buffers phase-locked without touching dry audio.
+    /// Strictly RT-safe: zero allocations, zero locks.
+    virtual void maintainBypassedTransport(size_t /*frameCount*/) noexcept {}
+
     /// Static non-advancing versions used on dry scratch during global chain bypass crossfade.
     virtual void applyInputTrimStatic(double* left, double* right, size_t frameCount) const noexcept {
         applyTrimStaticImpl(left, right, frameCount,

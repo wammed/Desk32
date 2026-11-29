@@ -632,7 +632,11 @@ public:
         double tapPeakR = 0.0;
 
         if (directModeBypass) {
-            // Spec §2.6 Direct Mode: Bypass all DSP, External Insert, Listening Correction, dither, and software gain/mute
+            // Spec §2.6 Direct Mode: Bypass all DSP, External Insert, Listening Correction, dither, and software gain/mute.
+            // Keep any connected live External Insert transport rings phase-locked with silence without touching dry buffers.
+            if (masterGuard.chain) {
+                masterGuard.chain->maintainBypassedTransports(frameCount);
+            }
             for (size_t i = 0; i < frameCount; ++i) {
                 tapPeakL = std::max(tapPeakL, std::abs(left[i]));
                 tapPeakR = std::max(tapPeakR, std::abs(right[i]));

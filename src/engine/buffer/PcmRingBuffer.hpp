@@ -139,6 +139,28 @@ public:
         return toRead;
     }
 
+    /// CONSUMER (AUDIO THREAD) ONLY: Discard up to `frames` unread frames without copying.
+    /// Strictly RT-safe and SPSC-safe: only mutates consumer read index with zero locks/allocations.
+    size_t discardConsumer(size_t frames) noexcept {
+        if (frames == 0) return 0;
+
+        uint64_t readIdx = m_readIndex.load(std::memory_order_relaxed);
+        uint64_t discardTarget = m_discardTarget.load(std::memory_order_acquire);
+        if (discardTarget > readIdx) {
+            readIdx = discardTarget;
+            m_readIndex.store(readIdx, std::memory_order_release);
+        }
+
+        uint64_t writeIdx = m_writeIndex.load(std::memory_order_acquire);
+        uint64_t available = (writeIdx >= readIdx) ? (writeIdx - readIdx) : 0;
+        size_t toDiscard = std::min(frames, static_cast<size_t>(available));
+
+        if (toDiscard == 0) return 0;
+
+        m_readIndex.store(readIdx + toDiscard, std::memory_order_release);
+        return toDiscard;
+    }
+
     /// PRODUCER ONLY (DecoderWorker): Request discarding of all unread frames up to current write index.
     /// Thread-safe: strictly does NOT mutate consumer read index or require Audio Thread locks (P0-04).
     void resetProducer() noexcept {

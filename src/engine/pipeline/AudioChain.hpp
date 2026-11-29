@@ -135,6 +135,15 @@ public:
     [[nodiscard]] bool isBypassed() const noexcept { return m_bypassed.load(std::memory_order_relaxed); }
     void setBypassed(bool bypassed) noexcept { m_bypassed.store(bypassed, std::memory_order_relaxed); }
 
+    /// Keep live external transports phase-locked when the entire chain is bypassed (e.g. Direct Mode)
+    /// without touching dry audio buffers.
+    inline void maintainBypassedTransports(size_t frameCount) noexcept {
+        const size_t nNodes = std::min(m_nodes.size(), MAX_NODES);
+        for (size_t i = 0; i < nNodes; ++i) {
+            m_nodes[i]->maintainBypassedTransport(frameCount);
+        }
+    }
+
     /// Real-time audio processing (zero heap allocations).
     /// Executes sequentially across active nodes and applies ~5ms linear dry/wet smoothing on bypass transitions (§5.9).
     /// Node input/output trims remain in the signal path even when individual nodes or the chain are bypassed.
@@ -159,6 +168,7 @@ public:
                     node->process(left, right, frameCount);
                 } else {
                     node->processBypassedTrimsOnly(left, right, frameCount);
+                    node->maintainBypassedTransport(frameCount);
                 }
                 node->applyOutputTrim(left, right, frameCount);
             }
@@ -231,6 +241,7 @@ public:
             } else {
                 m_nodeFadeRemaining[i] = 0;
                 node->processBypassedTrimsOnly(left, right, frameCount);
+                node->maintainBypassedTransport(frameCount);
             }
 
             node->applyOutputTrim(left, right, frameCount);
@@ -249,6 +260,7 @@ private:
             auto& node = m_nodes[i];
             node->applyInputTrim(left, right, frameCount);
             node->processBypassedTrimsOnly(left, right, frameCount);
+            node->maintainBypassedTransport(frameCount);
             node->applyOutputTrim(left, right, frameCount);
         }
     }

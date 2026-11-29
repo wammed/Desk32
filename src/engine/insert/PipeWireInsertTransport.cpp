@@ -1118,7 +1118,7 @@ void PipeWireInsertTransport::onReturnProcess(void* data)
                 self->m_pwRetTmpL[i] = static_cast<double>(inPtr[i * 2]);
                 self->m_pwRetTmpR[i] = static_cast<double>(inPtr[i * 2 + 1]);
             }
-            self->m_returnRing.writePlanar(self->m_pwRetTmpL.data(), self->m_pwRetTmpR.data(), chunk);
+            self->writeReturnBlockFromTransport(self->m_pwRetTmpL.data(), self->m_pwRetTmpR.data(), chunk);
             offset += chunk;
             remaining -= chunk;
         }
