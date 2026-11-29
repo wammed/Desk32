@@ -492,6 +492,7 @@ bool EngineController::initialize(bool offlineMode) {
 
   // 4. Initialize Audio Pipeline with Logical Render Tap
   m_pipeline = std::make_shared<engine::pipeline::AudioPipeline>(48000.0);
+  m_pipeline->setTransportStopped(true);
   m_pipeline->swapMasterChain(std::move(masterChain));
   m_pipeline->swapListeningChain(std::move(listeningChain));
   m_pipeline->paramMailbox().setListeningPreset("Monitor Flat");
@@ -794,6 +795,11 @@ bool EngineController::initialize(bool offlineMode) {
                   QJsonDocument(det).toJson(QJsonDocument::Compact)),
               QString(), QString(),
               completed ? 0 : rejectErrorCode(res.rejectReason), 0.0);
+          if (m_pipeline && m_deckManager->activeDeckId() == c) {
+            m_pipeline->setTransportStopped(true);
+            m_pipeline->resetTruePeakHold();
+            emit dspTelemetryChanged();
+          }
         }
         const bool trackChanged = d->checkAndResetTrackChanged();
         if (m_waveformExtractor && !d->trackInfo().path.empty()) {
@@ -1074,6 +1080,26 @@ bool EngineController::setupAudioBackend(const QString &backendName,
                   ? 0.0
                   : (m_masterGainR.load(std::memory_order_relaxed) * balGainR));
           const auto *activeD = m_deckManager->activeDeck();
+          const auto activeState =
+              activeD ? activeD->state()
+                      : engine::deck::TransportState::Stopped;
+          const bool activeStopped =
+              (activeState == engine::deck::TransportState::Stopped);
+          const bool activePaused =
+              (activeState == engine::deck::TransportState::Paused);
+          if (m_pipeline->isTransportPaused() != activePaused) {
+            m_pipeline->setTransportPaused(activePaused);
+          }
+          if (activeStopped) {
+            if (!m_pipeline->isTransportStopped()) {
+              m_pipeline->setTransportStopped(true);
+              m_pipeline->resetTruePeakHold();
+            }
+          } else {
+            if (m_pipeline->isTransportStopped()) {
+              m_pipeline->setTransportStopped(false);
+            }
+          }
           const double levelMatchGain =
               activeD ? activeD->levelMatchLinearGain() : 1.0;
           const bool directBypass =
@@ -1352,6 +1378,9 @@ void EngineController::recordSessionEnd(const QString &reason) {
 void EngineController::checkAudioHealthAndGraph() {
   (void)engine::workspace::WorkspaceManager::instance()
       .handleMissingOpenWorkspaceRootIfNeeded();
+  if (m_pipeline) {
+    m_pipeline->reclaimRetiredMemory();
+  }
   if (m_audioOutput) {
     const auto diag = m_audioOutput->diagnostics();
     const uint32_t effectiveQuantum = (diag.negotiatedQuantum > 0)
@@ -1401,6 +1430,11 @@ void EngineController::checkAudioHealthAndGraph() {
         m_gainSmootherL.configure(actualSr, 15.0);
         m_gainSmootherR.configure(actualSr, 15.0);
         emit graphSampleRateChanged(actualSr);
+      } else if (m_pipeline && effectiveQuantum > 0) {
+        m_pipeline->prepareTruePeakDetector(
+            m_pipeline->graphSampleRate(),
+            std::max<size_t>(effectiveQuantum,
+                             engine::pipeline::AudioPipeline::MAX_LEVEL1_FRAMES));
       }
       emit diagnosticsChanged();
     }
@@ -1812,6 +1846,22 @@ double EngineController::masterPeakR() const {
   return m_pipeline ? m_pipeline->masterPeakR() : 0.0;
 }
 
+double EngineController::masterTruePeakL() const {
+  return m_pipeline ? m_pipeline->masterTruePeakL() : 0.0;
+}
+
+double EngineController::masterTruePeakR() const {
+  return m_pipeline ? m_pipeline->masterTruePeakR() : 0.0;
+}
+
+double EngineController::masterTruePeakHoldL() const {
+  return m_pipeline ? m_pipeline->masterTruePeakHoldL() : 0.0;
+}
+
+double EngineController::masterTruePeakHoldR() const {
+  return m_pipeline ? m_pipeline->masterTruePeakHoldR() : 0.0;
+}
+
 double EngineController::preDspPeakL() const {
   return m_pipeline ? m_pipeline->preDspPeakL() : 0.0;
 }
@@ -2123,6 +2173,12 @@ bool EngineController::setOutputBufferFrames(int bufferFrames) {
     return false;
   const bool ok = m_audioControlManager->applyLatencySetting(
       static_cast<uint32_t>(bufferFrames), graphSampleRate());
+  if (ok && m_pipeline) {
+    m_pipeline->prepareTruePeakDetector(
+        graphSampleRate(),
+        std::max<size_t>(static_cast<size_t>(bufferFrames),
+                         engine::pipeline::AudioPipeline::MAX_LEVEL1_FRAMES));
+  }
   if (ok && SettingsManager::instance().isLoaded() &&
       !m_applyingInitialSettings) {
     SettingsManager::instance().setAudioBufferFrames(bufferFrames);
@@ -3270,6 +3326,8 @@ void EngineController::play(const QString &deckId) {
     followActiveDeckSampleRateIfDirectMode();
     if (m_pipeline) {
       m_pipeline->invalidateLevel1Measurement();
+      m_pipeline->setTransportStopped(false);
+      m_pipeline->setTransportPaused(false);
     }
     d->play();
     emit deckStateChanged(deckId);
@@ -3300,6 +3358,9 @@ void EngineController::pause(const QString &deckId) {
   auto *d = m_deckManager->deck(id);
   if (d) {
     d->pause();
+    if (m_pipeline && m_deckManager->activeDeckId() == id) {
+      m_pipeline->setTransportPaused(true);
+    }
     emit deckStateChanged(deckId);
     const auto info = d->trackInfo();
     const double sr = info.sampleRate;
@@ -3335,6 +3396,12 @@ void EngineController::stop(const QString &deckId) {
         (sr > 0.0) ? (static_cast<double>(info.totalFrames) * 1000.0 / sr)
                    : 0.0;
     d->stop();
+    if (m_pipeline && m_deckManager->activeDeckId() == id) {
+      m_pipeline->setTransportPaused(false);
+      m_pipeline->setTransportStopped(true);
+      m_pipeline->resetTruePeakHold();
+      emit dspTelemetryChanged();
+    }
     emit deckStateChanged(deckId);
     QJsonObject det;
     det.insert(QStringLiteral("deck"), deckId);
@@ -3446,6 +3513,14 @@ void EngineController::switchDeck(const QString &targetDeckId, int mode) {
     updateSourceBitDepthFromActiveDeck();
     if (m_pipeline) {
       m_pipeline->invalidateLevel1Measurement();
+      const auto *actDeck = m_deckManager->activeDeck();
+      const bool actStopped =
+          (!actDeck ||
+           actDeck->state() == engine::deck::TransportState::Stopped);
+      m_pipeline->setTransportStopped(actStopped);
+      if (actStopped) {
+        m_pipeline->resetTruePeakHold();
+      }
     }
     emit activeDeckChanged(targetDeckId);
     emit deckStateChanged("A");
@@ -3482,6 +3557,14 @@ void EngineController::quickSwitchAB() {
     updateSourceBitDepthFromActiveDeck();
     if (m_pipeline) {
       m_pipeline->invalidateLevel1Measurement();
+      const auto *actDeck = m_deckManager->activeDeck();
+      const bool actStopped =
+          (!actDeck ||
+           actDeck->state() == engine::deck::TransportState::Stopped);
+      m_pipeline->setTransportStopped(actStopped);
+      if (actStopped) {
+        m_pipeline->resetTruePeakHold();
+      }
     }
     QString act(res.targetDeck);
     emit activeDeckChanged(act);
@@ -3887,6 +3970,8 @@ bool EngineController::loadTrack(const QString &deckId,
       updateSourceBitDepthFromActiveDeck();
       if (m_pipeline) {
         m_pipeline->invalidateLevel1Measurement();
+        m_pipeline->setTransportStopped(true);
+        m_pipeline->resetTruePeakHold();
       }
     }
     emit deckStateChanged(deckId);
@@ -4009,6 +4094,8 @@ bool EngineController::startFolderSession(const QString &deckId,
       updateSourceBitDepthFromActiveDeck();
       if (m_pipeline) {
         m_pipeline->invalidateLevel1Measurement();
+        m_pipeline->setTransportStopped(true);
+        m_pipeline->resetTruePeakHold();
       }
     }
     emit deckStateChanged(deckId);
@@ -4082,6 +4169,8 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
       updateSourceBitDepthFromActiveDeck();
       if (m_pipeline) {
         m_pipeline->invalidateLevel1Measurement();
+        m_pipeline->setTransportStopped(true);
+        m_pipeline->resetTruePeakHold();
       }
     }
     emit deckStateChanged(deckId);
@@ -4141,6 +4230,12 @@ bool EngineController::advanceFolderNext(const QString &deckId) {
       updateSourceBitDepthFromActiveDeck();
       if (m_pipeline) {
         m_pipeline->invalidateLevel1Measurement();
+        const bool isStopped =
+            (d->state() == engine::deck::TransportState::Stopped);
+        m_pipeline->setTransportStopped(isStopped);
+        if (isStopped) {
+          m_pipeline->resetTruePeakHold();
+        }
       }
     }
   }
@@ -4200,6 +4295,12 @@ bool EngineController::retreatFolderPrevious(const QString &deckId) {
       updateSourceBitDepthFromActiveDeck();
       if (m_pipeline) {
         m_pipeline->invalidateLevel1Measurement();
+        const bool isStopped =
+            (d->state() == engine::deck::TransportState::Stopped);
+        m_pipeline->setTransportStopped(isStopped);
+        if (isStopped) {
+          m_pipeline->resetTruePeakHold();
+        }
       }
     }
   }

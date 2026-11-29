@@ -58,6 +58,10 @@ class EngineController : public QObject {
     Q_PROPERTY(bool monitorDimEnabled READ isMonitorDimEnabled WRITE setMonitorDimEnabled NOTIFY monitorDimEnabledChanged)
     Q_PROPERTY(double masterPeakL READ masterPeakL NOTIFY dspTelemetryChanged)
     Q_PROPERTY(double masterPeakR READ masterPeakR NOTIFY dspTelemetryChanged)
+    Q_PROPERTY(double masterTruePeakL READ masterTruePeakL NOTIFY dspTelemetryChanged)
+    Q_PROPERTY(double masterTruePeakR READ masterTruePeakR NOTIFY dspTelemetryChanged)
+    Q_PROPERTY(double masterTruePeakHoldL READ masterTruePeakHoldL NOTIFY dspTelemetryChanged)
+    Q_PROPERTY(double masterTruePeakHoldR READ masterTruePeakHoldR NOTIFY dspTelemetryChanged)
     Q_PROPERTY(double preDspPeakL READ preDspPeakL NOTIFY dspTelemetryChanged)
     Q_PROPERTY(double preDspPeakR READ preDspPeakR NOTIFY dspTelemetryChanged)
     Q_PROPERTY(double preDspRmsL READ preDspRmsL NOTIFY dspTelemetryChanged)
@@ -187,6 +191,10 @@ public:
     [[nodiscard]] bool isMonitorDimEnabled() const;
     [[nodiscard]] double masterPeakL() const;
     [[nodiscard]] double masterPeakR() const;
+    [[nodiscard]] double masterTruePeakL() const;
+    [[nodiscard]] double masterTruePeakR() const;
+    [[nodiscard]] double masterTruePeakHoldL() const;
+    [[nodiscard]] double masterTruePeakHoldR() const;
     [[nodiscard]] double preDspPeakL() const;
     [[nodiscard]] double preDspPeakR() const;
     [[nodiscard]] double preDspRmsL() const;

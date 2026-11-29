@@ -3,6 +3,7 @@
 #include "AudioChain.hpp"
 #include "BuiltInDspNodes.hpp"
 #include "engine/dsp/Resampler.hpp"
+#include "engine/dsp/TruePeakDetector.hpp"
 #include "engine/dsp/ParameterCommandQueue.hpp"
 #include "engine/dsp/DspParameterMailbox.hpp"
 #include "engine/dsp/ParameterSmoother.hpp"
@@ -41,6 +42,11 @@ struct DspTelemetry {
     double preDspRmsR = 0.0;
     double masterPeakL = 0.0;
     double masterPeakR = 0.0;
+    double masterTruePeakL = 0.0;
+    double masterTruePeakR = 0.0;
+    double masterTruePeakHoldL = 0.0;
+    double masterTruePeakHoldR = 0.0;
+    uint64_t truePeakResetGen = 0;
     double renderTapPeakL = 0.0;
     double renderTapPeakR = 0.0;
     double masterRmsL = 0.0;
@@ -64,8 +70,9 @@ public:
     static constexpr size_t MAX_COMMANDS_PER_BLOCK = 64; ///< Upper bound on discrete commands drained per Audio Thread block (P0-29)
     static constexpr size_t MAX_LEVEL1_FRAMES = 4096;
 
-    explicit AudioPipeline(double graphSampleRate = 48000.0)
+    explicit AudioPipeline(double graphSampleRate = 48000.0, size_t maxBlockSize = MAX_LEVEL1_FRAMES)
         : m_graphSampleRate(graphSampleRate)
+        , m_truePeakMaxBlockSize(std::max<size_t>(1, maxBlockSize))
     {
         if (graphSampleRate != 48000.0) {
             m_paramMailbox.setSampleRate(graphSampleRate);
@@ -77,6 +84,11 @@ public:
         for (auto& buf : m_telemetryBuffers) {
             buf.graphSampleRate = graphSampleRate;
         }
+
+        // Pre-allocate True Peak 4x polyphase FIR detector (Control Thread, zero RT alloc)
+        auto tp = std::make_unique<dsp::TruePeakDetector>();
+        tp->prepare(graphSampleRate, m_truePeakMaxBlockSize.load(std::memory_order_relaxed));
+        m_activeTruePeak = tp.release();
 
         // Initialize default empty chains
         auto masterChain = std::make_unique<AudioChain>("Default Master Chain", ChainPurpose::MasteringChain);
@@ -91,6 +103,12 @@ public:
     ~AudioPipeline() {
         m_masterReclaimer.drainAll();
         m_listeningReclaimer.drainAll();
+        reclaimRetiredTruePeak();
+        if (auto* unconsumed = m_preparedTruePeak.exchange(nullptr, std::memory_order_acq_rel)) {
+            delete unconsumed;
+        }
+        delete m_activeTruePeak;
+        m_activeTruePeak = nullptr;
     }
 
     [[nodiscard]] double graphSampleRate() const noexcept { return m_graphSampleRate.load(std::memory_order_relaxed); }
@@ -103,6 +121,7 @@ public:
         m_listeningVolSmoother.configure(sampleRate, 10.0);
         m_renderMonVolSmoother.configure(sampleRate, 10.0);
         m_levelMatchSmoother.configure(sampleRate, 10.0);
+        prepareTruePeakDetector(sampleRate, m_truePeakMaxBlockSize.load(std::memory_order_relaxed));
 
         // Safely deep-clone Master Chain under ReadGuard protection, then configure and swap
         std::unique_ptr<AudioChain> newMaster;
@@ -215,7 +234,53 @@ public:
             m_readerTelemetryIndex = static_cast<int>(oldShared & 3);
             m_cachedTelemetry = m_telemetryBuffers[static_cast<size_t>(m_readerTelemetryIndex)];
         }
-        return m_cachedTelemetry;
+        DspTelemetry snap = m_cachedTelemetry;
+        if (snap.truePeakResetGen != m_truePeakHoldResetGen.load(std::memory_order_acquire) ||
+            m_transportStopped.load(std::memory_order_acquire)) {
+            snap.masterTruePeakHoldL = 0.0;
+            snap.masterTruePeakHoldR = 0.0;
+        }
+        return snap;
+    }
+
+    /// Control Thread: Prepare a new TruePeakDetector instance for sample rate or block size changes (D-P2-4).
+    /// Follows the prepareInstance pattern: allocates & computes coefficients on Control Thread,
+    /// swaps atomically on Audio Thread at the next block boundary.
+    void prepareTruePeakDetector(double sampleRate, size_t maxBlockSize) {
+        const size_t clampedBlock = std::max<size_t>(1, maxBlockSize);
+        auto next = std::make_unique<dsp::TruePeakDetector>();
+        next->prepare(sampleRate, clampedBlock);
+        dsp::TruePeakDetector* raw = next.release();
+        m_truePeakMaxBlockSize.store(clampedBlock, std::memory_order_relaxed);
+        dsp::TruePeakDetector* unconsumed = m_preparedTruePeak.exchange(raw, std::memory_order_acq_rel);
+        if (unconsumed) {
+            delete unconsumed;
+        }
+        reclaimRetiredTruePeak();
+    }
+
+    /// Lock-free, RT-safe True Peak hold reset request (callable from Control Thread or Audio Thread).
+    void resetTruePeakHold() noexcept {
+        m_truePeakHoldResetGen.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    /// Track active transport paused state (true = Paused -> freeze True Peak hold & suppress pause-cut Gibbs overshoot).
+    void setTransportPaused(bool paused) noexcept {
+        m_transportPaused.store(paused, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool isTransportPaused() const noexcept {
+        return m_transportPaused.load(std::memory_order_acquire);
+    }
+
+    /// Track active transport stopped state (true = Stopped, false = Playing or Paused).
+    /// While Stopped, True Peak hold stays reset (0.0); while Paused, True Peak hold is preserved.
+    void setTransportStopped(bool stopped) noexcept {
+        m_transportStopped.store(stopped, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool isTransportStopped() const noexcept {
+        return m_transportStopped.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] double compressorGainReductionDb() const noexcept {
@@ -236,6 +301,22 @@ public:
 
     [[nodiscard]] double masterPeakR() const noexcept {
         return currentTelemetry().masterPeakR;
+    }
+
+    [[nodiscard]] double masterTruePeakL() const noexcept {
+        return currentTelemetry().masterTruePeakL;
+    }
+
+    [[nodiscard]] double masterTruePeakR() const noexcept {
+        return currentTelemetry().masterTruePeakR;
+    }
+
+    [[nodiscard]] double masterTruePeakHoldL() const noexcept {
+        return currentTelemetry().masterTruePeakHoldL;
+    }
+
+    [[nodiscard]] double masterTruePeakHoldR() const noexcept {
+        return currentTelemetry().masterTruePeakHoldR;
     }
 
     [[nodiscard]] double preDspPeakL() const noexcept {
@@ -472,6 +553,7 @@ public:
     void reclaimRetiredMemory() {
         m_masterReclaimer.reclaimRetired();
         m_listeningReclaimer.reclaimRetired();
+        reclaimRetiredTruePeak();
         {
             auto guard = m_masterReclaimer.enterRead();
             if (guard) guard->reclaimRetiredNodes();
@@ -971,13 +1053,37 @@ private:
         t.preDspRmsL = preRmsL;
         t.preDspRmsR = preRmsR;
 
+        // Swap prepared TruePeakDetector at block boundary (zero allocation, zero lock)
+        if (auto* prepared = m_preparedTruePeak.exchange(nullptr, std::memory_order_acq_rel)) {
+            if (m_activeTruePeak) {
+                prepared->inheritStateFrom(*m_activeTruePeak);
+                retireTruePeakDetector(m_activeTruePeak);
+            }
+            m_activeTruePeak = prepared;
+        }
+
+        const uint64_t reqTpResetGen = m_truePeakHoldResetGen.load(std::memory_order_acquire);
+        const bool transportStopped = m_transportStopped.load(std::memory_order_acquire);
+        const bool transportPaused = m_transportPaused.load(std::memory_order_acquire);
+        if (reqTpResetGen != m_lastHandledTruePeakResetGen) {
+            m_truePeakHoldL = 0.0;
+            m_truePeakHoldR = 0.0;
+            if (m_activeTruePeak) {
+                m_activeTruePeak->reset();
+            }
+            m_lastHandledTruePeakResetGen = reqTpResetGen;
+        }
+
         double peakL = 0.0;
         double peakR = 0.0;
+        double truePeakL = 0.0;
+        double truePeakR = 0.0;
         double sumSqL = 0.0;
         double sumSqR = 0.0;
         double maxAbsDiff = 0.0;
         uint64_t outputHash = 14695981039346656037ULL;
         if (left && right && frames > 0) {
+            dsp::TruePeakDetector* tpDet = (!transportStopped && !transportPaused) ? m_activeTruePeak : nullptr;
             for (size_t i = 0; i < frames; ++i) {
                 const double lVal = left[i];
                 const double rVal = right[i];
@@ -987,6 +1093,10 @@ private:
                 if (ar > peakR) peakR = ar;
                 sumSqL += lVal * lVal;
                 sumSqR += rVal * rVal;
+
+                if (tpDet) {
+                    tpDet->processSample(lVal, rVal, truePeakL, truePeakR);
+                }
 
                 uint64_t bitsL = 0;
                 uint64_t bitsR = 0;
@@ -1002,8 +1112,30 @@ private:
                 }
             }
         }
+        truePeakL = std::max(truePeakL, peakL);
+        truePeakR = std::max(truePeakR, peakR);
+        if (transportStopped) {
+            m_truePeakHoldL = 0.0;
+            m_truePeakHoldR = 0.0;
+            if (m_activeTruePeak) {
+                m_activeTruePeak->reset();
+            }
+        } else if (transportPaused) {
+            // Preserve held True Peak strictly without pause-cut Gibbs transient
+            if (m_activeTruePeak) {
+                m_activeTruePeak->reset();
+            }
+        } else {
+            if (truePeakL > m_truePeakHoldL) m_truePeakHoldL = truePeakL;
+            if (truePeakR > m_truePeakHoldR) m_truePeakHoldR = truePeakR;
+        }
         t.masterPeakL = peakL;
         t.masterPeakR = peakR;
+        t.masterTruePeakL = truePeakL;
+        t.masterTruePeakR = truePeakR;
+        t.masterTruePeakHoldL = m_truePeakHoldL;
+        t.masterTruePeakHoldR = m_truePeakHoldR;
+        t.truePeakResetGen = reqTpResetGen;
         t.masterRmsL = frames > 0 ? std::sqrt(sumSqL / static_cast<double>(frames)) : 0.0;
         t.masterRmsR = frames > 0 ? std::sqrt(sumSqR / static_cast<double>(frames)) : 0.0;
         t.masterClipped = (peakL >= 1.0 || peakR >= 1.0);
@@ -1063,9 +1195,36 @@ private:
         m_writerTelemetryIndex = static_cast<int>(oldShared & 3);
     }
 
+    void retireTruePeakDetector(dsp::TruePeakDetector* old) noexcept {
+        old->nextRetired = m_retiredTruePeakHead.load(std::memory_order_relaxed);
+        while (!m_retiredTruePeakHead.compare_exchange_weak(old->nextRetired, old,
+                                                            std::memory_order_release,
+                                                            std::memory_order_relaxed)) {
+        }
+    }
+
+    void reclaimRetiredTruePeak() noexcept {
+        dsp::TruePeakDetector* cur = m_retiredTruePeakHead.exchange(nullptr, std::memory_order_acquire);
+        while (cur) {
+            dsp::TruePeakDetector* next = cur->nextRetired;
+            delete cur;
+            cur = next;
+        }
+    }
+
     static constexpr uint32_t TELEMETRY_NEW_DATA = 0x4;
 
     std::atomic<double> m_graphSampleRate;
+    std::atomic<size_t> m_truePeakMaxBlockSize{MAX_LEVEL1_FRAMES};
+    dsp::TruePeakDetector* m_activeTruePeak{nullptr};
+    alignas(64) std::atomic<dsp::TruePeakDetector*> m_preparedTruePeak{nullptr};
+    alignas(64) std::atomic<dsp::TruePeakDetector*> m_retiredTruePeakHead{nullptr};
+    alignas(64) std::atomic<uint64_t> m_truePeakHoldResetGen{0};
+    alignas(64) std::atomic<bool> m_transportStopped{false};
+    alignas(64) std::atomic<bool> m_transportPaused{false};
+    uint64_t m_lastHandledTruePeakResetGen{0};
+    double m_truePeakHoldL{0.0};
+    double m_truePeakHoldR{0.0};
     std::atomic<OutputPathMode> m_outputMode{OutputPathMode::ListeningPath};
     std::atomic<double> m_listeningVolume{1.0};
     std::atomic<double> m_renderMonitorVolume{1.0};
