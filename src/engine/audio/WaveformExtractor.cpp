@@ -20,10 +20,11 @@ namespace desk32::engine::audio {
 namespace {
 
 constexpr uint32_t CACHE_FLAG_HAS_LUFS = 1u << 0;
+constexpr uint32_t CACHE_FORMAT_VERSION = 3; // v3: invalidate pre-fix truncated (>8192-sample frame) caches
 
 struct CacheFileHeader {
     char magic[4] = {'D', 'W', 'F', 'M'};
-    uint32_t version = 2;
+    uint32_t version = CACHE_FORMAT_VERSION;
     uint32_t buckets = WaveformData::DEFAULT_BUCKETS;
     uint32_t flags = 0;
     int64_t totalFrames = 0;
@@ -279,7 +280,7 @@ bool WaveformExtractor::loadFromDiskCache(const std::string& cacheFile,
     if (f.read(reinterpret_cast<char*>(&hdr), sizeof(hdr)) != static_cast<qint64>(sizeof(hdr))) {
         return false;
     }
-    if (std::memcmp(hdr.magic, "DWFM", 4) != 0 || hdr.version != 2 ||
+    if (std::memcmp(hdr.magic, "DWFM", 4) != 0 || hdr.version != CACHE_FORMAT_VERSION ||
         hdr.buckets == 0 || hdr.buckets > 8192) {
         return false;
     }
@@ -329,7 +330,7 @@ bool WaveformExtractor::saveToDiskCache(const std::string& cacheFile, const Wave
         return false;
     }
     CacheFileHeader hdr{};
-    hdr.version = 2;
+    hdr.version = CACHE_FORMAT_VERSION;
     hdr.buckets = data.bucketCount;
     hdr.flags = data.hasLufs ? CACHE_FLAG_HAS_LUFS : 0u;
     hdr.totalFrames = data.totalFrames;

@@ -1546,6 +1546,49 @@ void TestPhase3ExternalInsert::testWaveformExtractorCacheAndSpectrumRing() {
     QVERIFY(wdCached.hasLufs);
     QVERIFY(std::abs(wdCached.integratedLufs - wd.integratedLufs) < 1e-6);
     QCOMPARE(wdCached.rmsL.size(), size_t(1024));
+
+    // Stale v2 .wfm cache (e.g. truncated pre-fix >8192-sample WavPack cache) must be
+    // rejected and regenerated automatically to v3 with full buckets intact
+    {
+      QDir cdir(QString::fromStdString(
+          desk32::engine::audio::WaveformExtractor::cacheDirectoryPath()));
+      const auto wfmFiles =
+          cdir.entryInfoList(QStringList{QStringLiteral("*.wfm")}, QDir::Files);
+      QCOMPARE(wfmFiles.size(), 1);
+      QFile wf(wfmFiles.front().absoluteFilePath());
+      QVERIFY(wf.open(QIODevice::ReadWrite));
+      QByteArray raw = wf.readAll();
+      QVERIFY(raw.size() >= 40 + 1024 * 6 * 4);
+      // Downgrade version field (bytes 4..7) from 3 to 2 and zero second half of payload
+      const uint32_t oldVer = 2;
+      std::memcpy(raw.data() + 4, &oldVer, sizeof(oldVer));
+      std::memset(raw.data() + raw.size() / 2, 0,
+                  static_cast<size_t>(raw.size() - raw.size() / 2));
+      QVERIFY(wf.seek(0));
+      QCOMPARE(wf.write(raw), qint64(raw.size()));
+      wf.close();
+
+      desk32::engine::audio::WaveformExtractor ext3;
+      std::atomic<bool> ready3{false};
+      ext3.setReadyCallback([&ready3](const std::string &, bool ok) {
+        if (ok)
+          ready3.store(true, std::memory_order_release);
+      });
+      ext3.requestWaveform(wavPath.toStdString());
+      QTRY_VERIFY_WITH_TIMEOUT(ready3.load(std::memory_order_acquire), 3000);
+      desk32::engine::audio::WaveformData wdRegen;
+      QVERIFY(ext3.getWaveform(wavPath.toStdString(), wdRegen));
+      QVERIFY(wdRegen.rmsL[1023] > 0.25f);
+      QVERIFY(wdRegen.rmsR[1023] > 0.25f);
+
+      QFile wfCheck(wfmFiles.front().absoluteFilePath());
+      QVERIFY(wfCheck.open(QIODevice::ReadOnly));
+      const QByteArray hdrBytes = wfCheck.read(8);
+      uint32_t newVer = 0;
+      std::memcpy(&newVer, hdrBytes.constData() + 4, sizeof(newVer));
+      QCOMPARE(newVer, uint32_t(3));
+    }
+
     QVERIFY(ext2.clearDiskCache());
     QCOMPARE(ext2.diskCacheFileCount(), size_t(0));
   }
