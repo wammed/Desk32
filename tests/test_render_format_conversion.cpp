@@ -346,6 +346,7 @@ private slots:
     void testControllerGlobalPresetAndSessionRestoreAllFormats();
     void testSyncOffSemanticsAndSetterTemplateSync();
     void testQmlRenderPanelEndToEndAllFormatsWithPeq();
+    void testSection3ExactReproAndDitherAndDigestLogs();
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -1579,6 +1580,302 @@ void TestRenderFormatConversion::testQmlRenderPanelEndToEndAllFormatsWithPeq() {
     for (size_t k = 1; k < qmlOutputs.size(); ++k) {
         QCOMPARE(qmlOutputs[k], qmlOutputs[0]);
     }
+
+    QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
+    wsMgr.closeWorkspaceForShutdown();
+}
+
+void TestRenderFormatConversion::testSection3ExactReproAndDitherAndDigestLogs() {
+    // 1. Reproduce §3 exact real-machine session sequence (sess-1796025033696-0f914a55):
+    //    startup -> session restore (Listening Correction 'Vocal Air' + External Insert slot 2)
+    //    -> open workspace -> delete old render outputs -> load Deck A (old output, then original)
+    //    -> modal Per-DSP PEQ apply ('BASS CUT & TREBLE BOOST', exact v2 16-band shape with 5 active L/R bands)
+    //    -> PEQ bypass disengaged -> Deck A Play / Stop -> Render WAV / FLAC / ALAC / WavPack with apply_dither=true
+    // 2. Also verify §5 item 5 mathematically: dry + apply_dither=true MUST alter ~24% of 24-bit samples (never bit-identical)
+    // 3. Also verify §5 item 2 / §6: 3-point PEQ digest + RenderTrack execution stats are logged and match preset values.
+    const QString wsDir = m_tempDir->filePath("sec3_ws");
+    const QString srcDir = m_tempDir->filePath("sec3_src");
+    QVERIFY(QDir().mkpath(wsDir));
+    QVERIFY(QDir().mkpath(srcDir));
+
+    const QString origTrack = srcDir + "/pink_noise_30s_96k_24bit.wav";
+    QVERIFY(writePinkNoise96k24BitWav(origTrack, 48000));
+
+    DecodedRawAudio origDec;
+    QString decErr;
+    QVERIFY2(decodeRawWithFFmpeg(origTrack, origDec, decErr), qPrintable(decErr));
+    QCOMPARE(origDec.sampleRate, 96000u);
+    QCOMPARE(origDec.s24Interleaved.size(), static_cast<size_t>(48000 * 2));
+
+    // Create simulated old render folder I and old folders E..H inside workspace
+    const QString oldDirI = wsDir + "/I20261130_154208_117";
+    const QString oldDirE = wsDir + "/E20261130_152244_001";
+    QVERIFY(QDir().mkpath(oldDirI));
+    QVERIFY(QDir().mkpath(oldDirE));
+    const QString oldTrackI = oldDirI + "/pink_noise_30s_96k_24bit.wav";
+    QVERIFY(QFile::copy(origTrack, oldTrackI));
+    QVERIFY(QFile::copy(origTrack, oldDirE + "/pink_noise_30s_96k_24bit.wav"));
+
+    // Write session_state.json matching §3 step 1 (Listening Correction = Vocal Air, External Insert slot 2, Master DSP bypassed)
+    const QString sessionPath = m_tempDir->filePath("sec3_session_state.json");
+    {
+        const char* kSessionJson = R"({
+            "version": 1,
+            "master_dsp": {
+                "peq": { "enabled": false, "preamp_db": 0.0, "left_bands": [], "right_bands": [] },
+                "geq": { "enabled": false, "gains": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] },
+                "filter": { "enabled": false, "hpf_enabled": false, "lpf_enabled": false },
+                "compressor": { "enabled": false },
+                "limiter": { "enabled": false },
+                "reverb": { "enabled": false }
+            },
+            "listening_correction": {
+                "preset_name": "Vocal Air",
+                "preamp_db": 0.0,
+                "left_bands": [
+                    {"frequency": 630.0, "gainDb": -1.0, "Q": 1.0, "type": 0, "enabled": true},
+                    {"frequency": 2500.0, "gainDb": 2.0, "Q": 1.0, "type": 0, "enabled": true},
+                    {"frequency": 6300.0, "gainDb": 3.0, "Q": 1.0, "type": 0, "enabled": true}
+                ],
+                "right_bands": [
+                    {"frequency": 630.0, "gainDb": -1.0, "Q": 1.0, "type": 0, "enabled": true},
+                    {"frequency": 2500.0, "gainDb": 2.0, "Q": 1.0, "type": 0, "enabled": true},
+                    {"frequency": 6300.0, "gainDb": 3.0, "Q": 1.0, "type": 0, "enabled": true}
+                ]
+            },
+            "external_insert": {
+                "insert_position": 2,
+                "disconnect_policy": 0
+            },
+            "render_nodes": {
+                "sync_master_dsp": true,
+                "PEQ": true, "GEQ": true, "Filter": true,
+                "Compressor": true, "Reverb": true, "Limiter": true
+            },
+            "global_dsp_bypass": false
+        })";
+        QFile sf(sessionPath);
+        QVERIFY(sf.open(QIODevice::WriteOnly));
+        sf.write(kSessionJson);
+    }
+
+    // Write exact v2 Per-DSP PEQ user preset file matching §2 BASS_CUT___TREBLE_BOOST.json
+    auto& ctrl = EngineController::instance();
+    const QString presetDir = m_tempDir->filePath("test_presets/dsp/peq");
+    QVERIFY(QDir().mkpath(presetDir));
+    const QString presetFilePath = presetDir + "/BASS_CUT___TREBLE_BOOST.json";
+    {
+        auto buildSide = [](double f0, double g0, double f1, double g1,
+                            double f2, double g2, double f3, double g3, double f4, double g4) {
+            QJsonArray arr;
+            struct BSpec { double f; double g; bool en; };
+            const std::vector<BSpec> active = {
+                {f0, g0, true}, {f1, g1, true}, {f2, g2, true}, {f3, g3, true}, {f4, g4, true}
+            };
+            for (int i = 0; i < 16; ++i) {
+                QJsonObject b;
+                if (i < 5) {
+                    b.insert("freq_hz", active[static_cast<size_t>(i)].f);
+                    b.insert("gain_db", active[static_cast<size_t>(i)].g);
+                    b.insert("q", 0.707);
+                    b.insert("type", "peak");
+                    b.insert("enabled", true);
+                } else {
+                    b.insert("freq_hz", 1000.0);
+                    b.insert("gain_db", 0.0);
+                    b.insert("q", 0.707);
+                    b.insert("type", "peak");
+                    b.insert("enabled", false);
+                }
+                arr.append(b);
+            }
+            QJsonObject side;
+            side.insert("bands", arr);
+            return side;
+        };
+        QJsonObject dsp;
+        dsp.insert("preamp_db", 0.0);
+        dsp.insert("left", buildSide(20.0, -18.0, 43.8, -12.64, 4634.0, 18.0, 12594.0, 18.0, 20000.0, 18.0));
+        dsp.insert("right", buildSide(20.0, -18.0, 44.5, -14.16, 5109.0, 18.0, 12793.0, 18.0, 20000.0, 18.0));
+        QJsonObject root;
+        root.insert("format", "desk32-dsp-preset");
+        root.insert("version", 2);
+        root.insert("kind", "per-dsp");
+        root.insert("scope", "mastering-chain");
+        root.insert("target", "peq");
+        root.insert("id", "user.bass-cut-treble-boost-sec3");
+        root.insert("name", "BASS CUT & TREBLE BOOST");
+        root.insert("is_factory", false);
+        root.insert("dsp", dsp);
+        QFile pf(presetFilePath);
+        QVERIFY(pf.open(QIODevice::WriteOnly));
+        pf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    }
+
+    auto& wsMgr = WorkspaceManager::instance();
+    wsMgr.simulateAppRestartForTesting();
+
+    // §3 Step 1: Startup + session restore (Vocal Air + External Insert slot 2)
+    QVERIFY(ctrl.initialize(/*offlineMode=*/true));
+    QVERIFY(ctrl.restoreSessionState(sessionPath));
+    QCOMPARE(ctrl.externalInsertPosition(), 2);
+    QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("Vocal Air"));
+
+    // §3 Step 2: Open workspace
+    QString wsErr;
+    QVERIFY2(wsMgr.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+
+    // §5 Item 5 proof BEFORE PEQ is enabled: dry (PEQ bypassed) + apply_dither=true MUST alter ~24% of 24-bit samples
+    QVERIFY(ctrl.loadTrack("A", origTrack));
+    {
+        std::vector<std::vector<int32_t>> dryDithered;
+        for (int fmt = 0; fmt <= 3; ++fmt) {
+            const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                      48000.0, true /*apply_dither=true*/, true /*enableDsp*/, fmt);
+            QVERIFY(!tid.isEmpty());
+            QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+            DecodedRawAudio dec;
+            QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+            size_t diffCnt = 0;
+            int32_t maxIntDiff = 0;
+            for (size_t i = 0; i < dec.s24Interleaved.size(); ++i) {
+                const int32_t d = std::abs(dec.s24Interleaved[i] - origDec.s24Interleaved[i]);
+                if (d > 0) {
+                    ++diffCnt;
+                    maxIntDiff = std::max(maxIntDiff, d);
+                }
+            }
+            // TPDF dither on 24-bit PCM changes ~24.4% of samples by +-1 LSB (never bit-identical to original)
+            QVERIFY2(diffCnt > dec.s24Interleaved.size() / 5,
+                     qPrintable(QString("Dry + apply_dither=true changed too few samples for fmt=%1: %2")
+                                    .arg(fmt).arg(diffCnt)));
+            QVERIFY2(maxIntDiff <= 2, qPrintable(QString("Unexpected dry dither max diff: %1").arg(maxIntDiff)));
+            dryDithered.push_back(std::move(dec.s24Interleaved));
+        }
+        for (size_t k = 1; k < dryDithered.size(); ++k) {
+            QCOMPARE(dryDithered[k], dryDithered[0]);
+        }
+    }
+
+    // §3 Step 3 & 4: Load old output I to Deck A, delete old outputs E & I, reload original to Deck A
+    QVERIFY(ctrl.loadTrack("A", oldTrackI));
+    QVERIFY(QDir(oldDirE).removeRecursively());
+    QVERIFY(QDir(oldDirI).removeRecursively());
+    wsMgr.refreshIndexAfterInternalWrite();
+    QVERIFY(ctrl.loadTrack("A", origTrack));
+
+    // §3 Step 5: Apply Per-DSP PEQ preset via exact modal path (applyPerDspPreset with id)
+    QVERIFY(ctrl.applyPerDspPreset(QStringLiteral("peq"), QStringLiteral("user.bass-cut-treble-boost-sec3")));
+
+    // §3 Step 6: PEQ Bypass Disengaged
+    ctrl.setDspNodeBypass(QStringLiteral("PEQ"), false);
+
+    // §3 Step 7: Deck A Play -> Stop
+    ctrl.play(QStringLiteral("A"));
+    QTest::qWait(80);
+    ctrl.stop(QStringLiteral("A"));
+
+    // §3 Step 8: Render O (WAV) -> P (FLAC) -> Q (ALAC) -> R (WavPack) with apply_dither=true
+    std::vector<std::vector<int32_t>> sec3Outputs;
+    QStringList taskIds;
+    for (int fmt = 0; fmt <= 3; ++fmt) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, true /*apply_dither=true*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        taskIds.append(tid);
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        QCOMPARE(ctrl.renderStatus(), static_cast<int>(RenderStatus::Completed));
+
+        const QString outPath = ctrl.renderOutputFiles().first();
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(outPath, dec, decErr), qPrintable(decErr));
+        QCOMPARE(dec.s24Interleaved.size(), origDec.s24Interleaved.size());
+        size_t diffCnt = 0;
+        double maxDiff = 0.0;
+        for (size_t i = 0; i < dec.s24Interleaved.size(); ++i) {
+            if (dec.s24Interleaved[i] != origDec.s24Interleaved[i]) {
+                ++diffCnt;
+                maxDiff = std::max(maxDiff, std::abs(static_cast<double>(dec.s24Interleaved[i] - origDec.s24Interleaved[i])) / 8388608.0);
+            }
+        }
+        QVERIFY2(diffCnt > dec.s24Interleaved.size() / 2,
+                 qPrintable(QString("§3 repro fmt=%1 did NOT apply PEQ! diffCnt=%2").arg(fmt).arg(diffCnt)));
+        QVERIFY2(maxDiff > 0.5, qPrintable(QString("§3 repro fmt=%1 maxDiff too small: %2").arg(fmt).arg(maxDiff)));
+        sec3Outputs.push_back(std::move(dec.s24Interleaved));
+    }
+
+    // All 4 outputs (WAV / FLAC / ALAC / WavPack) MUST be 100% mutually bit-identical
+    for (size_t k = 1; k < sec3Outputs.size(); ++k) {
+        QCOMPARE(sec3Outputs[k], sec3Outputs[0]);
+    }
+
+    // §5 Item 2 / §6: Verify 3-point PEQ digest + RenderTrack execution stats in LogService
+    desk32::core::log::LogService::instance().flush();
+    const auto allEvents = desk32::core::log::LogService::instance().queryLogs();
+
+    bool verifiedPresetApplyDigest = false;
+    bool verifiedQueuePostSyncDigest = false;
+    bool verifiedJobStartSnapshotDigest = false;
+    bool verifiedTrackExecStats = false;
+
+    auto verifyPeqDigestObj = [](const QJsonObject& dig, bool expectEnabled) {
+        QCOMPARE(dig.value("enabled").toBool(), expectEnabled);
+        QCOMPARE(dig.value("preamp_db").toDouble(), 0.0);
+        QCOMPARE(dig.value("enabled_bands_l").toInt(), 5);
+        QCOMPARE(dig.value("enabled_bands_r").toInt(), 5);
+        QCOMPARE(dig.value("nonzero_bands_l").toInt(), 5);
+        QCOMPARE(dig.value("nonzero_bands_r").toInt(), 5);
+        QVERIFY(std::abs(dig.value("gain_sum_l").toDouble() - 23.36) < 0.01);
+        QVERIFY(std::abs(dig.value("gain_sum_r").toDouble() - 21.84) < 0.01);
+        QVERIFY(std::abs(dig.value("abs_gain_sum_l").toDouble() - 84.64) < 0.01);
+        QVERIFY(std::abs(dig.value("abs_gain_sum_r").toDouble() - 86.16) < 0.01);
+        QCOMPARE(dig.value("bands_l").toArray().size(), 16);
+        QCOMPARE(dig.value("bands_r").toArray().size(), 16);
+    };
+
+    for (const auto& ev : allEvents) {
+        const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+        if (ev.operation == "ApplyDspPreset" && det.value("preset_id").toString() == "user.bass-cut-treble-boost-sec3") {
+            QCOMPARE(det.value("sync_master_dsp").toBool(), true);
+            QCOMPARE(det.value("include_peq").toBool(), true);
+            // At preset apply time (before Step 6 NodeBypass), PEQ node is still bypassed, but all 5 L/R bands are loaded
+            verifyPeqDigestObj(det.value("ui_peq").toObject(), false);
+            verifyPeqDigestObj(det.value("template_peq").toObject(), false);
+            verifiedPresetApplyDigest = true;
+        } else if (ev.operation == "QueueTrackRender" && det.value("task_id").toString() == taskIds.first()) {
+            QCOMPARE(det.value("sync_master_dsp").toBool(), true);
+            QCOMPARE(det.value("enable_master_dsp").toBool(), true);
+            QCOMPARE(det.value("include_peq").toBool(), true);
+            QCOMPARE(det.value("apply_dither").toBool(), true);
+            verifyPeqDigestObj(det.value("ui_peq").toObject(), true);
+            verifyPeqDigestObj(det.value("template_peq").toObject(), true);
+            verifiedQueuePostSyncDigest = true;
+        } else if (ev.operation == "TrackRender" && ev.status == "Info" &&
+                   ev.operationId == ("RENDER_" + taskIds.first().toStdString())) {
+            QCOMPARE(det.value("enable_master_dsp").toBool(), true);
+            QCOMPARE(det.value("include_peq").toBool(), true);
+            QCOMPARE(det.value("dsp_peq_enabled").toBool(), true);
+            verifyPeqDigestObj(det.value("snapshot_peq").toObject(), true);
+            verifiedJobStartSnapshotDigest = true;
+        } else if (ev.operation == "RenderTrack" && ev.status == "Success" &&
+                   ev.parentOperationId == ("RENDER_" + taskIds.first().toStdString())) {
+            QCOMPARE(det.value("chain_enabled").toBool(), true);
+            QCOMPARE(det.value("chain_peq_enabled").toBool(), true);
+            QCOMPARE(det.value("dither_applied").toBool(), true);
+            QCOMPARE(det.value("frames_processed").toInteger(), static_cast<qint64>(48000));
+            QVERIFY(det.value("dsp_samples_modified").toInteger() > 48000);
+            QVERIFY(det.value("dsp_max_abs_diff").toDouble() > 0.5);
+            QVERIFY(det.value("dsp_rms_diff_dbfs").toDouble() > -30.0);
+            QVERIFY(!det.value("final_output_path").toString().isEmpty());
+            verifyPeqDigestObj(det.value("chain_peq").toObject(), true);
+            verifiedTrackExecStats = true;
+        }
+    }
+
+    QVERIFY2(verifiedPresetApplyDigest, "Missing ApplyDspPreset PEQ digest in log");
+    QVERIFY2(verifiedQueuePostSyncDigest, "Missing QueueTrackRender post-sync PEQ digest in log");
+    QVERIFY2(verifiedJobStartSnapshotDigest, "Missing TrackRender job-start snapshot PEQ digest in log");
+    QVERIFY2(verifiedTrackExecStats, "Missing RenderTrack execution stats + chain_peq digest in log");
 
     QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
     wsMgr.closeWorkspaceForShutdown();
