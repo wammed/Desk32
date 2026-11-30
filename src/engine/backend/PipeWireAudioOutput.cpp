@@ -195,7 +195,7 @@ bool PipeWireAudioOutput::initialize(uint32_t sampleRate, uint32_t bufferFrames)
     }
 
     struct pw_properties* props = pw_properties_new(
-        PW_KEY_CONFIG_NAME, "client-rt.conf",
+        PW_KEY_CONFIG_NAME, "client.conf",
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Playback",
         PW_KEY_MEDIA_ROLE, "Music",
@@ -204,7 +204,7 @@ bool PipeWireAudioOutput::initialize(uint32_t sampleRate, uint32_t bufferFrames)
 
     m_context = pw_context_new(pw_thread_loop_get_loop(m_threadLoop), props, 0);
     if (!m_context) {
-        // Fallback for minimal/headless containers without client-rt.conf
+        // Fallback for minimal/headless containers without client.conf
         props = pw_properties_new(nullptr, nullptr);
         m_context = pw_context_new(pw_thread_loop_get_loop(m_threadLoop), props, 0);
         if (!m_context) {
@@ -447,7 +447,7 @@ std::vector<AudioOutputDeviceInfo> PipeWireAudioOutput::enumerateOutputDevices()
     }
 
     struct pw_properties* ctxProps = pw_properties_new(
-        PW_KEY_CONFIG_NAME, "client-rt.conf",
+        PW_KEY_CONFIG_NAME, "client.conf",
         nullptr
     );
     struct pw_context* ctx = pw_context_new(pw_main_loop_get_loop(loop), ctxProps, 0);

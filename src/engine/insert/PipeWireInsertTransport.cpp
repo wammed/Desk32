@@ -252,7 +252,7 @@ std::vector<ExternalPortInfo> PipeWireInsertTransport::discoverHosts(double defa
     }
 
     struct pw_properties* ctxProps = pw_properties_new(
-        PW_KEY_CONFIG_NAME, "client-rt.conf",
+        PW_KEY_CONFIG_NAME, "client.conf",
         nullptr
     );
     struct pw_context* ctx = pw_context_new(pw_main_loop_get_loop(loop), ctxProps, 0);
@@ -431,7 +431,7 @@ bool PipeWireInsertTransport::configureAndConnect(const ExternalPortInfo& target
     }
 
     struct pw_properties* ctxProps = pw_properties_new(
-        PW_KEY_CONFIG_NAME, "client-rt.conf",
+        PW_KEY_CONFIG_NAME, "client.conf",
         PW_KEY_MEDIA_TYPE, "Audio",
         nullptr
     );

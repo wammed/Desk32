@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 extern "C" {
@@ -14,6 +15,7 @@ extern "C" {
 #include <libavutil/dict.h>
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
+#include <libavutil/log.h>
 #include <libavutil/opt.h>
 #include <libavutil/samplefmt.h>
 }
@@ -290,6 +292,13 @@ bool RenderFormatConverter::convert(const QString& inputFloatWavPath,
                                     const std::function<void(double)>& onProgress,
                                     ConversionStats* outStats) {
     outError.clear();
+
+    // Suppress FFmpeg AV_LOG_INFO chatter (e.g. ipod muxer +faststart second-pass notice)
+    // while keeping WARNING and ERROR diagnostics visible.
+    static std::once_flag s_ffmpegLogOnce;
+    std::call_once(s_ffmpegLogOnce, []() {
+        av_log_set_level(AV_LOG_WARNING);
+    });
 
     if (cancelFlag.load(std::memory_order_acquire)) {
         outError = QStringLiteral("Format conversion cancelled before start.");

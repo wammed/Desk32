@@ -34,6 +34,28 @@ Rectangle {
         statusSeverity = severity || "info"
     }
 
+    function openRegisteredWorkspaceFromUi(targetPath) {
+        if (!WorkspaceManager.openRegisteredWorkspace(targetPath)) {
+            wsRoot.setNotice(WorkspaceManager.lastError(), "error")
+        }
+        wsRoot.refreshAll()
+    }
+
+    function adoptSaveByIdFromUi(saveId) {
+        var r = WorkspaceManager.adoptSaveFromUi(saveId)
+        if (r.success) {
+            wsRoot.setNotice(qsTr("Rolled back to %1 (auto-save: %2)").arg(saveId).arg(r.autoSaveId || "-"), "success")
+        } else {
+            wsRoot.setNotice(r.errorMessage || qsTr("Rollback failed"), "error")
+        }
+        wsRoot.refreshAll()
+    }
+
+    function deleteSaveByIdFromUi(saveId) {
+        WorkspaceManager.deleteSaveFromUi(saveId)
+        wsRoot.refreshAll()
+    }
+
     function noticeBorderColor() {
         if (statusSeverity === "error") return "#FF5252"
         if (statusSeverity === "warning") return "#FFB300"
@@ -574,12 +596,7 @@ Rectangle {
                                 text: modelData.lockState === 1 ? qsTr("Active") : qsTr("Open")
                                 font.pixelSize: 9
                                 enabled: WorkspaceManager.canOpenWorkspaceInSession && modelData.lockState === 0
-                                onClicked: {
-                                    if (!WorkspaceManager.openRegisteredWorkspace(modelData.path)) {
-                                        wsRoot.setNotice(WorkspaceManager.lastError(), "error")
-                                    }
-                                    wsRoot.refreshAll()
-                                }
+                                onClicked: wsRoot.openRegisteredWorkspaceFromUi(modelData.path)
                             }
                             Button {
                                 text: qsTr("Unregister")
@@ -843,23 +860,12 @@ Rectangle {
                             Button {
                                 text: qsTr("Rollback")
                                 font.pixelSize: 9; Layout.preferredHeight: 24
-                                onClicked: {
-                                    var r = WorkspaceManager.adoptSaveFromUi(modelData.saveId)
-                                    if (r.success) {
-                                        wsRoot.setNotice(qsTr("Rolled back to %1 (auto-save: %2)").arg(modelData.saveId).arg(r.autoSaveId || "-"), "success")
-                                    } else {
-                                        wsRoot.setNotice(r.errorMessage || qsTr("Rollback failed"), "error")
-                                    }
-                                    wsRoot.refreshAll()
-                                }
+                                onClicked: wsRoot.adoptSaveByIdFromUi(modelData.saveId)
                             }
                             Button {
                                 text: qsTr("Del")
                                 font.pixelSize: 9; Layout.preferredHeight: 24
-                                onClicked: {
-                                    WorkspaceManager.deleteSaveFromUi(modelData.saveId)
-                                    wsRoot.refreshAll()
-                                }
+                                onClicked: wsRoot.deleteSaveByIdFromUi(modelData.saveId)
                             }
                         }
                     }

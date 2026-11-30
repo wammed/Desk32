@@ -39,6 +39,33 @@ Item {
         statusSeverity = sev || "info"
     }
 
+    // Delegate-safe helpers: WorkspaceManager mutators synchronously emit state/content
+    // signals that replace ListView models and destroy the calling delegate before the
+    // click handler returns; executing on wsRoot keeps root scope and arguments valid.
+    function openRegisteredWorkspaceFromUi(targetPath) {
+        if (!WorkspaceManager.openRegisteredWorkspace(targetPath)) {
+            wsRoot.setNotice(WorkspaceManager.lastError(), "error")
+        } else {
+            wsRoot.setNotice(qsTr("Opened workspace %1 for this session").arg(targetPath), "success")
+        }
+        wsRoot.refresh()
+    }
+
+    function adoptSaveByIdFromUi(saveId) {
+        var r = WorkspaceManager.adoptSaveFromUi(saveId)
+        if (r.success) {
+            wsRoot.setNotice(qsTr("Rolled back workspace to %1 (auto-save backup: %2)").arg(saveId).arg(r.autoSaveId || "-"), "success")
+        } else {
+            wsRoot.setNotice(r.errorMessage || qsTr("Rollback failed"), "error")
+        }
+        wsRoot.refresh()
+    }
+
+    function deleteSaveByIdFromUi(saveId) {
+        WorkspaceManager.deleteSaveFromUi(saveId)
+        wsRoot.refresh()
+    }
+
     function refreshDeckStates() {
         var next = ({})
         var ids = ["A", "B", "C", "D"]
@@ -1406,23 +1433,12 @@ Item {
                                             ConsoleButton {
                                                 text: qsTr("ROLLBACK")
                                                 implicitWidth: 78; implicitHeight: 28; fontSize: 9; accentColor: "#F5B841"
-                                                onClicked: {
-                                                    var r = WorkspaceManager.adoptSaveFromUi(modelData.saveId)
-                                                    if (r.success) {
-                                                        wsRoot.setNotice(qsTr("Rolled back workspace to %1 (auto-save backup: %2)").arg(modelData.saveId).arg(r.autoSaveId || "-"), "success")
-                                                    } else {
-                                                        wsRoot.setNotice(r.errorMessage || qsTr("Rollback failed"), "error")
-                                                    }
-                                                    wsRoot.refresh()
-                                                }
+                                                onClicked: wsRoot.adoptSaveByIdFromUi(modelData.saveId)
                                             }
                                             ConsoleButton {
                                                 text: qsTr("DEL")
                                                 implicitWidth: 46; implicitHeight: 28; fontSize: 9; accentColor: "#FF5252"
-                                                onClicked: {
-                                                    WorkspaceManager.deleteSaveFromUi(modelData.saveId)
-                                                    wsRoot.refresh()
-                                                }
+                                                onClicked: wsRoot.deleteSaveByIdFromUi(modelData.saveId)
                                             }
                                         }
                                     }
@@ -1550,14 +1566,7 @@ Item {
                                                              : (!WorkspaceManager.canOpenWorkspaceInSession && modelData.lockState !== 1
                                                                 ? qsTr("Restart Desk32 to switch or open another workspace")
                                                                 : qsTr("Open this workspace for the remainder of the session"))
-                                                onClicked: {
-                                                    if (!WorkspaceManager.openRegisteredWorkspace(modelData.path)) {
-                                                        wsRoot.setNotice(WorkspaceManager.lastError(), "error")
-                                                    } else {
-                                                        wsRoot.setNotice(qsTr("Opened workspace %1 for this session").arg(modelData.path), "success")
-                                                    }
-                                                    wsRoot.refresh()
-                                                }
+                                                onClicked: wsRoot.openRegisteredWorkspaceFromUi(modelData.path)
                                             }
                                             ConsoleButton {
                                                 text: qsTr("UNREGISTER")
