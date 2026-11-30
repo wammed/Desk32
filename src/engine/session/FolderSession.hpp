@@ -155,7 +155,8 @@ public:
                suffixLower == QStringLiteral("aac") ||
                suffixLower == QStringLiteral("wma") ||
                suffixLower == QStringLiteral("aif") ||
-               suffixLower == QStringLiteral("aiff");
+               suffixLower == QStringLiteral("aiff") ||
+               suffixLower == QStringLiteral("wv");
     }
 
     static std::vector<std::string> scanSupportedAudioFiles(const std::string& folderPath) {

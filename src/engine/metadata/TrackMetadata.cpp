@@ -13,6 +13,8 @@
 #include <taglib/mp4properties.h>
 #include <taglib/aifffile.h>
 #include <taglib/aiffproperties.h>
+#include <taglib/wavpackfile.h>
+#include <taglib/wavpackproperties.h>
 
 #include <algorithm>
 #include <cctype>
@@ -114,6 +116,10 @@ uint32_t detectBitDepth(TagLib::File* file) {
         }
     } else if (auto* aiff = dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
         if (auto* props = aiff->audioProperties()) {
+            return static_cast<uint32_t>(std::max(0, props->bitsPerSample()));
+        }
+    } else if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file)) {
+        if (auto* props = wv->audioProperties()) {
             return static_cast<uint32_t>(std::max(0, props->bitsPerSample()));
         }
     }
