@@ -350,6 +350,7 @@ private slots:
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempDir;
+    std::unique_ptr<QQmlEngine> m_qmlEngine;
 };
 
 void TestRenderFormatConversion::initTestCase() {
@@ -359,9 +360,22 @@ void TestRenderFormatConversion::initTestCase() {
     WorkspaceManager::instance().setConfigFilePathForTesting(m_tempDir->filePath("test_workspaces.json"));
     WorkspaceManager::instance().resetForTesting();
     EngineController::instance().presetManager().setCustomRootPath(m_tempDir->filePath("test_presets"));
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "SettingsManager", &SettingsManager::instance());
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LanguageManager", &LanguageManager::instance());
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "EngineController", &EngineController::instance());
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LogService", &desk32::core::log::LogService::instance());
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "WorkspaceManager", &WorkspaceManager::instance());
+    // Share a single QQmlEngine across test slots (mirrors main.cpp & test_output_device_ui.cpp
+    // and avoids repeated QQmlThread/QQuickWindow creation under TSan).
+    m_qmlEngine = std::make_unique<QQmlEngine>();
 }
 
 void TestRenderFormatConversion::cleanupTestCase() {
+    m_qmlEngine.reset();
+    if (auto* out = EngineController::instance().audioOutput()) {
+        out->shutdown();
+    }
     EngineController::instance().presetManager().setCustomRootPath(QString());
     RenderEngine::instance().clearTestConvertHook();
     RenderEngine::instance().clearTestTaskHook();
@@ -892,27 +906,58 @@ void TestRenderFormatConversion::testAuditionAllRenderedFormats() {
 }
 
 void TestRenderFormatConversion::testQmlStartupLogoAndRenderPanelInterlock() {
-    QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QVERIFY(m_qmlEngine != nullptr);
 
     // Keep workspace closed (startup read-only fail-closed state)
     WorkspaceManager::instance().simulateAppRestartForTesting();
     WorkspaceManager::instance().enterReadOnlyMode();
     EngineController::instance().initialize(/*offlineMode=*/true);
 
-    QQmlApplicationEngine engine;
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "SettingsManager", &SettingsManager::instance());
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LanguageManager", &LanguageManager::instance());
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "EngineController", &EngineController::instance());
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LogService", &desk32::core::log::LogService::instance());
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "WorkspaceManager", &WorkspaceManager::instance());
-
-    engine.load(QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml")));
-    QVERIFY(!engine.rootObjects().isEmpty());
-    QObject* rootObj = engine.rootObjects().first();
-    QVERIFY(rootObj != nullptr);
-    auto* win = qobject_cast<QQuickWindow*>(rootObj);
-
     const QString captureDir = qEnvironmentVariable("DESK32_CAPTURE_DIR");
+
+    // Compile Main.qml cleanly via shared QQmlEngine
+    {
+        QQmlComponent mainComp(m_qmlEngine.get(),
+                               QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml")));
+        if (mainComp.isError()) qWarning() << mainComp.errors();
+        QVERIFY2(mainComp.status() == QQmlComponent::Ready, qPrintable(mainComp.errorString()));
+    }
+
+    std::unique_ptr<QQmlApplicationEngine> captureEngine;
+    std::unique_ptr<QObject> consoleObj;
+    std::unique_ptr<QObject> renderPanelObj;
+    QObject* logoRoot = nullptr;
+    QObject* panelRoot = nullptr;
+    QQuickWindow* win = nullptr;
+
+    if (!captureDir.isEmpty()) {
+        captureEngine = std::make_unique<QQmlApplicationEngine>();
+        captureEngine->load(QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml")));
+        QVERIFY(!captureEngine->rootObjects().isEmpty());
+        logoRoot = captureEngine->rootObjects().first();
+        panelRoot = logoRoot;
+        win = qobject_cast<QQuickWindow*>(logoRoot);
+    } else {
+        // Headless CI path: instantiate ConsoleView & RenderPanel via QQmlComponent on the shared
+        // QQmlEngine without showing a visible QQuickWindow (avoids Qt6 QThreadPool offscreen
+        // rasterizer threads inside uninstrumented libQt6Gui under TSan).
+        QQmlComponent consoleComp(m_qmlEngine.get(),
+                                  QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/views/ConsoleView.qml")));
+        if (consoleComp.isError()) qWarning() << consoleComp.errors();
+        QVERIFY2(consoleComp.status() == QQmlComponent::Ready, qPrintable(consoleComp.errorString()));
+        consoleObj.reset(consoleComp.create());
+        QVERIFY2(consoleObj != nullptr, qPrintable(consoleComp.errorString()));
+        logoRoot = consoleObj.get();
+
+        QQmlComponent panelComp(m_qmlEngine.get(),
+                                QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/RenderPanel.qml")));
+        if (panelComp.isError()) qWarning() << panelComp.errors();
+        QVERIFY2(panelComp.status() == QQmlComponent::Ready, qPrintable(panelComp.errorString()));
+        renderPanelObj.reset(panelComp.create());
+        QVERIFY2(renderPanelObj != nullptr, qPrintable(panelComp.errorString()));
+        panelRoot = renderPanelObj.get();
+    }
+
     auto grabShot = [&](const QString& fileName) {
         if (captureDir.isEmpty() || !win || !win->contentItem()) return;
         win->setVisibility(QWindow::Windowed);
@@ -931,17 +976,17 @@ void TestRenderFormatConversion::testQmlStartupLogoAndRenderPanelInterlock() {
     // 1. 件1 Startup Logo checks: active on startup, input-transparent, image loaded, startup states intact
     QVERIFY(WorkspaceManager::instance().isReadOnlyMode());
 
-    auto* logoLoader = rootObj->findChild<QObject*>(QStringLiteral("startupLogoLoader"));
+    auto* logoLoader = logoRoot->findChild<QObject*>(QStringLiteral("startupLogoLoader"));
     QVERIFY(logoLoader != nullptr);
     QCOMPARE(logoLoader->property("active").toBool(), true);
     QCOMPARE(logoLoader->property("enabled").toBool(), false);
 
-    auto* logoOverlay = rootObj->findChild<QQuickItem*>(QStringLiteral("startupLogoOverlay"));
+    auto* logoOverlay = logoRoot->findChild<QQuickItem*>(QStringLiteral("startupLogoOverlay"));
     QVERIFY(logoOverlay != nullptr);
     QCOMPARE(logoOverlay->isEnabled(), false);
     QVERIFY(logoOverlay->opacity() > 0.95);
 
-    auto* logoImage = rootObj->findChild<QQuickItem*>(QStringLiteral("startupLogoImage"));
+    auto* logoImage = logoRoot->findChild<QQuickItem*>(QStringLiteral("startupLogoImage"));
     QVERIFY(logoImage != nullptr);
     QCOMPARE(logoImage->property("status").toInt(), 1); // Image.Ready == 1
 
@@ -958,16 +1003,16 @@ void TestRenderFormatConversion::testQmlStartupLogoAndRenderPanelInterlock() {
     }
 
     // 2. 件2 RenderPanel UI format <-> bit depth <-> dither interlock
-    auto* formatCombo = rootObj->findChild<QObject*>(QStringLiteral("renderFormatCombo"));
-    auto* bitDepthCombo = rootObj->findChild<QObject*>(QStringLiteral("renderBitDepthCombo"));
-    auto* ditherCheck = rootObj->findChild<QObject*>(QStringLiteral("renderDitherCheck"));
+    auto* formatCombo = panelRoot->findChild<QObject*>(QStringLiteral("renderFormatCombo"));
+    auto* bitDepthCombo = panelRoot->findChild<QObject*>(QStringLiteral("renderBitDepthCombo"));
+    auto* ditherCheck = panelRoot->findChild<QObject*>(QStringLiteral("renderDitherCheck"));
     QVERIFY(formatCombo != nullptr);
     QVERIFY(bitDepthCombo != nullptr);
     QVERIFY(ditherCheck != nullptr);
 
     if (!captureDir.isEmpty()) {
         // Open Render modal popup to capture interactive format & bit-depth interlock
-        for (QObject* child : rootObj->findChildren<QObject*>()) {
+        for (QObject* child : logoRoot->findChildren<QObject*>()) {
             if (child->property("titleText").toString().contains(QStringLiteral("RENDER"))) {
                 QMetaObject::invokeMethod(child, "open");
                 break;
@@ -1517,18 +1562,13 @@ void TestRenderFormatConversion::testQmlRenderPanelEndToEndAllFormatsWithPeq() {
     QVERIFY(ctrl.applyDspPresetFromFile(presetPath));
     ctrl.setDspNodeBypass(QStringLiteral("PEQ"), false);
 
-    QQuickStyle::setStyle(QStringLiteral("Basic"));
-    QQmlApplicationEngine engine;
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "EngineController", &ctrl);
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "SettingsManager", &SettingsManager::instance());
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LanguageManager", &LanguageManager::instance());
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LogService", &desk32::core::log::LogService::instance());
-    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "WorkspaceManager", &wsMgr);
-
-    engine.load(QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml")));
-    QVERIFY(!engine.rootObjects().isEmpty());
-    QObject* rootObj = engine.rootObjects().first();
-    QVERIFY(rootObj != nullptr);
+    QVERIFY(m_qmlEngine != nullptr);
+    QQmlComponent panelComp(m_qmlEngine.get(),
+                            QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/RenderPanel.qml")));
+    if (panelComp.isError()) qWarning() << panelComp.errors();
+    QVERIFY2(panelComp.status() == QQmlComponent::Ready, qPrintable(panelComp.errorString()));
+    std::unique_ptr<QObject> rootObj(panelComp.create());
+    QVERIFY2(rootObj != nullptr, qPrintable(panelComp.errorString()));
 
     auto* formatCombo = rootObj->findChild<QObject*>(QStringLiteral("renderFormatCombo"));
     auto* ditherCheck = rootObj->findChild<QObject*>(QStringLiteral("renderDitherCheck"));
