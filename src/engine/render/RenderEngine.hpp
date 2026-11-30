@@ -4,6 +4,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
+#include <QJsonObject>
 #include <QVariantMap>
 #include <memory>
 #include <queue>
@@ -117,6 +118,16 @@ struct RenderTaskInfo {
 /// - Staging folder transactions with complete rollback on error/cancel
 /// - Strict isolation: 0.000000 Listening Correction leakage into rendered files
 /// - Master Volume and Listening Volume non-interference
+struct RenderTrackExecStats {
+    bool chainEnabled = false;
+    bool chainPeqEnabled = false;
+    QJsonObject chainPeqDigest;
+    uint64_t framesProcessed = 0;
+    uint64_t dspSamplesModified = 0;
+    double dspMaxAbsDiff = 0.0;
+    double dspDiffSumSq = 0.0;
+};
+
 class RenderEngine : public QObject {
     Q_OBJECT
 
@@ -157,6 +168,10 @@ public:
 
     /// Capture an immutable DSP snapshot from live template chain (P0-03)
     [[nodiscard]] RenderDspSnapshot captureTemplateSnapshot() const;
+
+    /// Structured PEQ band-value digest for diagnostic logging at preset apply, post-sync, and job start
+    [[nodiscard]] static QJsonObject buildPeqDigest(const RenderDspSnapshot& snap);
+    [[nodiscard]] static QJsonObject buildPeqDigest(const ParametricEQ& peq, bool effectiveEnabled);
 
     /// Queue a single track render task (output folder is automatically created inside source folder)
     QString enqueueTrackRender(const QString& trackPath, const RenderSettings& settings = RenderSettings());
@@ -228,7 +243,8 @@ private:
                           double& outProgressFraction,
                           QString& outError,
                           const std::function<void(double)>& onProgress = nullptr,
-                          bool clampFloat32 = true);
+                          bool clampFloat32 = true,
+                          RenderTrackExecStats* outExecStats = nullptr);
 
     mutable std::mutex m_templateMutex;
     RenderChain m_templateChain;

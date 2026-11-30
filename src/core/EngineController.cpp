@@ -8136,14 +8136,36 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
   settings.includeLimiter =
       m_renderIncludeLimiter.load(std::memory_order_relaxed);
 
+  const auto postSyncSnap = m_renderEngine.captureTemplateSnapshot();
   QString taskId = m_renderEngine.enqueueTrackRender(trackPath, settings);
 
   if (!taskId.isEmpty()) {
+    const bool peqEffOn = !m_peqBypassed.load(std::memory_order_relaxed) &&
+                          !m_peqGlobalBypass.load(std::memory_order_relaxed);
+    QJsonObject qDet;
+    qDet.insert(QStringLiteral("task_id"), taskId);
+    qDet.insert(QStringLiteral("deck"), deckId);
+    qDet.insert(QStringLiteral("output_format"),
+                engine::render::RenderFormatConverter::extensionForFormat(settings.outputFormat));
+    qDet.insert(QStringLiteral("bit_depth"), static_cast<int>(settings.bitDepth));
+    qDet.insert(QStringLiteral("rate_mode"), static_cast<int>(settings.rateMode));
+    qDet.insert(QStringLiteral("apply_dither"), settings.applyDither);
+    qDet.insert(QStringLiteral("enable_master_dsp"), settings.enableMasterDsp);
+    qDet.insert(QStringLiteral("sync_master_dsp"), syncDsp);
+    qDet.insert(QStringLiteral("include_peq"), settings.includePeq);
+    qDet.insert(QStringLiteral("peq_bypassed"), m_peqBypassed.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("peq_global_bypass"), m_peqGlobalBypass.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("global_dsp_bypass"), m_globalDspBypass.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("ui_peq"),
+                engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
+    qDet.insert(QStringLiteral("template_peq"),
+                engine::render::RenderEngine::buildPeqDigest(postSyncSnap));
     log::LogService::instance().log(
         "Render", "QueueTrackRender", "Success",
         QString("Enqueued Track Render for %1 into workspace [Task: %2]")
             .arg(trackPath, taskId),
-        "Track", trackPath);
+        "Track", trackPath,
+        QString::fromUtf8(QJsonDocument(qDet).toJson(QJsonDocument::Compact)));
     emit renderStateChanged();
   }
   return taskId;
@@ -8215,14 +8237,35 @@ QString EngineController::startAlbumRender(const QString &folderPath,
   settings.includeLimiter =
       m_renderIncludeLimiter.load(std::memory_order_relaxed);
 
+  const auto postSyncSnap = m_renderEngine.captureTemplateSnapshot();
   QString taskId = m_renderEngine.enqueueAlbumRender(folderPath, settings);
 
   if (!taskId.isEmpty()) {
+    const bool peqEffOn = !m_peqBypassed.load(std::memory_order_relaxed) &&
+                          !m_peqGlobalBypass.load(std::memory_order_relaxed);
+    QJsonObject qDet;
+    qDet.insert(QStringLiteral("task_id"), taskId);
+    qDet.insert(QStringLiteral("output_format"),
+                engine::render::RenderFormatConverter::extensionForFormat(settings.outputFormat));
+    qDet.insert(QStringLiteral("bit_depth"), static_cast<int>(settings.bitDepth));
+    qDet.insert(QStringLiteral("rate_mode"), static_cast<int>(settings.rateMode));
+    qDet.insert(QStringLiteral("apply_dither"), settings.applyDither);
+    qDet.insert(QStringLiteral("enable_master_dsp"), settings.enableMasterDsp);
+    qDet.insert(QStringLiteral("sync_master_dsp"), syncDsp);
+    qDet.insert(QStringLiteral("include_peq"), settings.includePeq);
+    qDet.insert(QStringLiteral("peq_bypassed"), m_peqBypassed.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("peq_global_bypass"), m_peqGlobalBypass.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("global_dsp_bypass"), m_globalDspBypass.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("ui_peq"),
+                engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
+    qDet.insert(QStringLiteral("template_peq"),
+                engine::render::RenderEngine::buildPeqDigest(postSyncSnap));
     log::LogService::instance().log(
         "Render", "QueueAlbumRender", "Success",
         QString("Enqueued Album Render for %1 [Task: %2]")
             .arg(folderPath, taskId),
-        "Folder", folderPath);
+        "Folder", folderPath,
+        QString::fromUtf8(QJsonDocument(qDet).toJson(QJsonDocument::Compact)));
     emit renderStateChanged();
   }
   return taskId;
@@ -9393,6 +9436,23 @@ bool EngineController::applyValidatedDspPresetDocument(
                                            ? QStringLiteral("all")
                                            : dspTargetToString(doc.target));
   det.insert(QStringLiteral("migrated_from_legacy"), report.migratedFromLegacy);
+  {
+    const bool syncOn = m_syncMasterDspToRender.load(std::memory_order_relaxed);
+    const bool globalByp = m_globalDspBypass.load(std::memory_order_relaxed);
+    const bool peqEffOn = !m_peqBypassed.load(std::memory_order_relaxed) &&
+                          !m_peqGlobalBypass.load(std::memory_order_relaxed);
+    det.insert(QStringLiteral("sync_master_dsp"), syncOn);
+    det.insert(QStringLiteral("include_peq"), m_renderIncludePeq.load(std::memory_order_relaxed));
+    det.insert(QStringLiteral("enable_master_dsp"), syncOn && !globalByp);
+    det.insert(QStringLiteral("peq_bypassed"), m_peqBypassed.load(std::memory_order_relaxed));
+    det.insert(QStringLiteral("peq_global_bypass"), m_peqGlobalBypass.load(std::memory_order_relaxed));
+    det.insert(QStringLiteral("global_dsp_bypass"), globalByp);
+    det.insert(QStringLiteral("ui_peq"),
+               engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
+    det.insert(QStringLiteral("template_peq"),
+               engine::render::RenderEngine::buildPeqDigest(
+                   m_renderEngine.captureTemplateSnapshot()));
+  }
   if (report.hasWarnings()) {
     det.insert(QStringLiteral("warnings"),
                QJsonArray::fromStringList(report.warnings));

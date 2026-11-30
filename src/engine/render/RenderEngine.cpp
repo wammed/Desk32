@@ -5,6 +5,7 @@
 #include "engine/workspace/WorkspaceManager.hpp"
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStorageInfo>
@@ -181,6 +182,93 @@ QString RenderEngine::workspacePath() const {
 RenderDspSnapshot RenderEngine::captureTemplateSnapshot() const {
     std::lock_guard<std::mutex> lock(m_templateMutex);
     return m_templateChain.createSnapshot();
+}
+
+namespace {
+
+QJsonObject buildPeqDigestFromBands(
+    bool effectiveEnabled,
+    double preampDb,
+    const std::array<ParametricEQ::BandConfig, ParametricEQ::BANDS_PER_CHANNEL>& leftBands,
+    const std::array<ParametricEQ::BandConfig, ParametricEQ::BANDS_PER_CHANNEL>& rightBands)
+{
+    auto round4 = [](double v) -> double {
+        return std::round(v * 10000.0) / 10000.0;
+    };
+
+    int enabledL = 0, enabledR = 0;
+    int nonzeroL = 0, nonzeroR = 0;
+    double gainSumL = 0.0, gainSumR = 0.0;
+    double absGainSumL = 0.0, absGainSumR = 0.0;
+    QJsonArray arrL, arrR;
+
+    for (size_t i = 0; i < ParametricEQ::BANDS_PER_CHANNEL; ++i) {
+        const auto& lb = leftBands[i];
+        if (lb.enabled) {
+            ++enabledL;
+            gainSumL += lb.gainDb;
+            absGainSumL += std::abs(lb.gainDb);
+            if (std::abs(lb.gainDb) > 1e-6) {
+                ++nonzeroL;
+            }
+        }
+        QJsonObject boL;
+        boL.insert(QStringLiteral("i"), static_cast<int>(i));
+        boL.insert(QStringLiteral("f"), round4(lb.frequency));
+        boL.insert(QStringLiteral("g"), round4(lb.gainDb));
+        boL.insert(QStringLiteral("q"), round4(lb.Q));
+        boL.insert(QStringLiteral("t"), static_cast<int>(lb.type));
+        boL.insert(QStringLiteral("en"), lb.enabled);
+        arrL.append(boL);
+
+        const auto& rb = rightBands[i];
+        if (rb.enabled) {
+            ++enabledR;
+            gainSumR += rb.gainDb;
+            absGainSumR += std::abs(rb.gainDb);
+            if (std::abs(rb.gainDb) > 1e-6) {
+                ++nonzeroR;
+            }
+        }
+        QJsonObject boR;
+        boR.insert(QStringLiteral("i"), static_cast<int>(i));
+        boR.insert(QStringLiteral("f"), round4(rb.frequency));
+        boR.insert(QStringLiteral("g"), round4(rb.gainDb));
+        boR.insert(QStringLiteral("q"), round4(rb.Q));
+        boR.insert(QStringLiteral("t"), static_cast<int>(rb.type));
+        boR.insert(QStringLiteral("en"), rb.enabled);
+        arrR.append(boR);
+    }
+
+    QJsonObject out;
+    out.insert(QStringLiteral("enabled"), effectiveEnabled);
+    out.insert(QStringLiteral("preamp_db"), round4(preampDb));
+    out.insert(QStringLiteral("enabled_bands_l"), enabledL);
+    out.insert(QStringLiteral("enabled_bands_r"), enabledR);
+    out.insert(QStringLiteral("nonzero_bands_l"), nonzeroL);
+    out.insert(QStringLiteral("nonzero_bands_r"), nonzeroR);
+    out.insert(QStringLiteral("gain_sum_l"), round4(gainSumL));
+    out.insert(QStringLiteral("gain_sum_r"), round4(gainSumR));
+    out.insert(QStringLiteral("abs_gain_sum_l"), round4(absGainSumL));
+    out.insert(QStringLiteral("abs_gain_sum_r"), round4(absGainSumR));
+    out.insert(QStringLiteral("bands_l"), arrL);
+    out.insert(QStringLiteral("bands_r"), arrR);
+    return out;
+}
+
+} // namespace
+
+QJsonObject RenderEngine::buildPeqDigest(const RenderDspSnapshot& snap) {
+    return buildPeqDigestFromBands(snap.peqEnabled, snap.peqPreampDb, snap.peqLeftBands, snap.peqRightBands);
+}
+
+QJsonObject RenderEngine::buildPeqDigest(const ParametricEQ& peq, bool effectiveEnabled) {
+    std::array<ParametricEQ::BandConfig, ParametricEQ::BANDS_PER_CHANNEL> lb{}, rb{};
+    for (size_t i = 0; i < ParametricEQ::BANDS_PER_CHANNEL; ++i) {
+        lb[i] = peq.leftBand(i);
+        rb[i] = peq.rightBand(i);
+    }
+    return buildPeqDigestFromBands(effectiveEnabled, peq.preampDb(), lb, rb);
 }
 
 bool RenderEngine::validatePreflight(const QString& sourceFolder, qint64 requiredBytes, QString& outError) {
@@ -853,6 +941,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         jobDet.insert(QStringLiteral("serial"), task.serial);
         jobDet.insert(QStringLiteral("total_tracks"), task.totalTracks);
         jobDet.insert(QStringLiteral("enable_master_dsp"), task.settings.enableMasterDsp);
+        jobDet.insert(QStringLiteral("include_peq"), task.settings.includePeq);
         jobDet.insert(QStringLiteral("dsp_snapshot_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled);
         jobDet.insert(QStringLiteral("dsp_peq_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includePeq && task.dspSnapshot.peqEnabled);
         jobDet.insert(QStringLiteral("dsp_geq_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeGeq && task.dspSnapshot.geqEnabled);
@@ -861,6 +950,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         jobDet.insert(QStringLiteral("dsp_comp_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeCompressor && task.dspSnapshot.compEnabled);
         jobDet.insert(QStringLiteral("dsp_rev_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeReverb && task.dspSnapshot.reverbEnabled);
         jobDet.insert(QStringLiteral("dsp_lim_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeLimiter && task.dspSnapshot.limiterEnabled);
+        jobDet.insert(QStringLiteral("snapshot_peq"), buildPeqDigest(task.dspSnapshot));
         jobDet.insert(QStringLiteral("apply_dither"), task.settings.applyDither);
         jobDet.insert(QStringLiteral("output_format"), RenderFormatConverter::extensionForFormat(task.settings.outputFormat));
         jobDet.insert(QStringLiteral("bit_depth"), static_cast<int>(task.settings.bitDepth));
@@ -998,10 +1088,12 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         };
 
         const auto trackStart = std::chrono::steady_clock::now();
+        RenderTrackExecStats execStats;
         bool ok = false;
         if (!needsConversion) {
             ok = renderSingleFile(inputFilePath, outputFilePath, task.settings,
-                                  task.dspSnapshot, m_cancelRequested, trackFraction, trackError, onBlockProgress);
+                                  task.dspSnapshot, m_cancelRequested, trackFraction, trackError,
+                                  onBlockProgress, true, &execStats);
         } else {
             // WAV-first conversion pipeline (2026-11-30 decision):
             // 1) Render intermediate 32-bit IEEE float WAV in staging (no quantization/dither)
@@ -1023,7 +1115,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             const bool clampIntermediateFloat32 = (task.settings.bitDepth == RenderBitDepth::Float32);
             ok = renderSingleFile(inputFilePath, intermediateWavPath, intermediateSettings,
                                   task.dspSnapshot, m_cancelRequested, trackFraction, trackError,
-                                  onRenderStageProgress, clampIntermediateFloat32);
+                                  onRenderStageProgress, clampIntermediateFloat32, &execStats);
 
             if (ok && (m_cancelRequested.load(std::memory_order_acquire) ||
                        m_cancelAllRequested.load(std::memory_order_acquire))) {
@@ -1133,7 +1225,22 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             QJsonObject trDet;
             trDet.insert(QStringLiteral("input_path"), inputFilePath);
             trDet.insert(QStringLiteral("output_path"), outputFilePath);
+            trDet.insert(QStringLiteral("final_output_path"), task.finalOutputDir + "/" + outFileName);
             trDet.insert(QStringLiteral("output_bytes"), QFileInfo(outputFilePath).size());
+            trDet.insert(QStringLiteral("frames_processed"), static_cast<qint64>(execStats.framesProcessed));
+            trDet.insert(QStringLiteral("chain_enabled"), execStats.chainEnabled);
+            trDet.insert(QStringLiteral("chain_peq_enabled"), execStats.chainPeqEnabled);
+            trDet.insert(QStringLiteral("chain_peq"), execStats.chainPeqDigest);
+            trDet.insert(QStringLiteral("dsp_samples_modified"), static_cast<qint64>(execStats.dspSamplesModified));
+            trDet.insert(QStringLiteral("dsp_max_abs_diff"), execStats.dspMaxAbsDiff);
+            const double totalSamples = static_cast<double>(execStats.framesProcessed) * 2.0;
+            const double rmsDiff = (totalSamples > 0.0 && execStats.dspDiffSumSq > 0.0)
+                                       ? std::sqrt(execStats.dspDiffSumSq / totalSamples)
+                                       : 0.0;
+            trDet.insert(QStringLiteral("dsp_rms_diff_dbfs"),
+                         rmsDiff > 0.0 ? (20.0 * std::log10(rmsDiff)) : -999.0);
+            trDet.insert(QStringLiteral("dither_applied"),
+                         task.settings.applyDither && (task.settings.bitDepth != RenderBitDepth::Float32));
             core::log::LogService::instance().log(
                 "Render", "RenderTrack", "Success",
                 QString("Rendered track %1/%2: %3").arg(i + 1).arg(task.totalTracks).arg(trackFile),
@@ -1278,7 +1385,8 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
                                     double& outProgressFraction,
                                     QString& outError,
                                     const std::function<void(double)>& onProgress,
-                                    bool clampFloat32)
+                                    bool clampFloat32,
+                                    RenderTrackExecStats* outExecStats)
 {
     decoder::FFmpegAudioDecoder decoder;
     if (!decoder.open(inputFilePath.toStdString())) {
@@ -1322,6 +1430,16 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
         chain.setEnabled(false);
     }
 
+    if (outExecStats) {
+        outExecStats->chainEnabled = chain.isEnabled();
+        outExecStats->chainPeqEnabled = chain.isEnabled() && chain.peq().isEnabled();
+        outExecStats->chainPeqDigest = buildPeqDigest(chain.peq(), outExecStats->chainPeqEnabled);
+        outExecStats->framesProcessed = 0;
+        outExecStats->dspSamplesModified = 0;
+        outExecStats->dspMaxAbsDiff = 0.0;
+        outExecStats->dspDiffSumSq = 0.0;
+    }
+
     // WavFileWriter setup
     WavFileWriter writer;
     WavBitDepth depth = WavBitDepth::Int24;
@@ -1336,6 +1454,32 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
     constexpr size_t BLOCK_FRAMES = 4096;
     alignas(64) std::array<double, BLOCK_FRAMES> inL{};
     alignas(64) std::array<double, BLOCK_FRAMES> inR{};
+    std::vector<double> preDspL;
+    std::vector<double> preDspR;
+    auto processChainTracked = [&](double* bufL, double* bufR, size_t nFrames) {
+        if (!outExecStats) {
+            chain.process(bufL, bufR, nFrames);
+            return;
+        }
+        preDspL.assign(bufL, bufL + nFrames);
+        preDspR.assign(bufR, bufR + nFrames);
+        chain.process(bufL, bufR, nFrames);
+        outExecStats->framesProcessed += nFrames;
+        for (size_t k = 0; k < nFrames; ++k) {
+            const double dL = std::abs(bufL[k] - preDspL[k]);
+            if (dL > 0.0) {
+                ++outExecStats->dspSamplesModified;
+                if (dL > outExecStats->dspMaxAbsDiff) outExecStats->dspMaxAbsDiff = dL;
+                outExecStats->dspDiffSumSq += dL * dL;
+            }
+            const double dR = std::abs(bufR[k] - preDspR[k]);
+            if (dR > 0.0) {
+                ++outExecStats->dspSamplesModified;
+                if (dR > outExecStats->dspMaxAbsDiff) outExecStats->dspMaxAbsDiff = dR;
+                outExecStats->dspDiffSumSq += dR * dR;
+            }
+        }
+    };
 
     std::vector<double> interIn;
     std::vector<double> interOut;
@@ -1392,7 +1536,7 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
                     }
 
                     // Process through Render Chain
-                    chain.process(resampL.data(), resampR.data(), outDone);
+                    processChainTracked(resampL.data(), resampR.data(), outDone);
 
                     // Write to WAV
                     if (!writer.writeBlock(resampL.data(), resampR.data(), outDone, settings.applyDither)) {
@@ -1408,7 +1552,7 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
             }
         } else {
             // Direct planar processing
-            chain.process(inL.data(), inR.data(), framesRead);
+            processChainTracked(inL.data(), inR.data(), framesRead);
 
             // Write to WAV
             if (!writer.writeBlock(inL.data(), inR.data(), framesRead, settings.applyDither)) {
@@ -1441,7 +1585,7 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
                 resampL[i] = interOut[i * 2];
                 resampR[i] = interOut[i * 2 + 1];
             }
-            chain.process(resampL.data(), resampR.data(), outDone);
+            processChainTracked(resampL.data(), resampR.data(), outDone);
             if (!writer.writeBlock(resampL.data(), resampR.data(), outDone, settings.applyDither)) {
                 outError = "Disk write failure during SoXR EOF flush";
                 writer.close();
