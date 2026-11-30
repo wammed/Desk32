@@ -2536,6 +2536,26 @@ PRESERVE</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Bit Depth:</source>
+        <translation>Bit Depth:</translation>
+    </message>
+    <message>
+        <source>WAV (.wav)</source>
+        <translation>WAV (.wav)</translation>
+    </message>
+    <message>
+        <source>FLAC (.flac)</source>
+        <translation>FLAC (.flac)</translation>
+    </message>
+    <message>
+        <source>ALAC (.m4a)</source>
+        <translation>ALAC (.m4a)</translation>
+    </message>
+    <message>
+        <source>WavPack (.wv)</source>
+        <translation>WavPack (.wv)</translation>
+    </message>
+    <message>
         <location filename="../qml/RenderPanel.qml" line="198"/>
         <source>Sample Rate:</source>
         <translation type="unfinished"></translation>

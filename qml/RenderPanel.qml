@@ -46,8 +46,35 @@ Rectangle {
         function onRenderStateChanged() { renderRoot.renderDspSummaryTick++ }
     }
 
-    readonly property var bitDepthLabels: [qsTr("16-bit PCM"), qsTr("24-bit PCM"), qsTr("32-bit IEEE Float")]
+    readonly property var outputFormatLabels: [
+        qsTr("WAV (.wav)"),
+        qsTr("FLAC (.flac)"),
+        qsTr("ALAC (.m4a)"),
+        qsTr("WavPack (.wv)")
+    ]
+    readonly property var integerBitDepthLabels: [qsTr("16-bit PCM"), qsTr("24-bit PCM")]
+    readonly property var allBitDepthLabels: [qsTr("16-bit PCM"), qsTr("24-bit PCM"), qsTr("32-bit IEEE Float")]
+    property int selectedBitDepthIndex: 1
+    readonly property bool floatBitDepthSupported: formatCombo.currentIndex === 0 || formatCombo.currentIndex === 3
     readonly property var rateValues: [44100, 48000, 88200, 96000, 176400, 192000]
+
+    function syncBitDepthForFormat() {
+        var allowFloat = (formatCombo.currentIndex === 0 || formatCombo.currentIndex === 3)
+        var target = selectedBitDepthIndex
+        if (!allowFloat && target === 2) {
+            target = 1
+        }
+        selectedBitDepthIndex = target
+        bitDepthCombo.model = allowFloat ? allBitDepthLabels : integerBitDepthLabels
+        bitDepthCombo.currentIndex = target
+    }
+
+    Connections {
+        target: LanguageManager
+        function onCurrentLanguageChanged() {
+            renderRoot.syncBitDepthForFormat()
+        }
+    }
     readonly property bool engineIdle: EngineController.isRenderIdle
     readonly property bool terminal: EngineController.renderStatus === 2
                                      || EngineController.renderStatus === 3
@@ -204,12 +231,31 @@ Rectangle {
                                 spacing: 12
                                 Label { text: qsTr("Format:"); font.pixelSize: 12; color: "#B8C4D0"; Layout.preferredWidth: 118 }
                                 ConsoleComboBox {
-                                    id: bitDepthCombo
+                                    id: formatCombo
+                                    objectName: "renderFormatCombo"
                                     Layout.fillWidth: true
                                     implicitHeight: 36
-                                    model: renderRoot.bitDepthLabels
+                                    model: renderRoot.outputFormatLabels
+                                    currentIndex: 0
+                                    font.pixelSize: 11
+                                    onCurrentIndexChanged: renderRoot.syncBitDepthForFormat()
+                                }
+                            }
+                            RowLayout {
+                                spacing: 12
+                                Label { text: qsTr("Bit Depth:"); font.pixelSize: 12; color: "#B8C4D0"; Layout.preferredWidth: 118 }
+                                ConsoleComboBox {
+                                    id: bitDepthCombo
+                                    objectName: "renderBitDepthCombo"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 36
+                                    model: renderRoot.allBitDepthLabels
                                     currentIndex: 1
                                     font.pixelSize: 11
+                                    onActivated: function(idx) {
+                                        renderRoot.selectedBitDepthIndex = idx
+                                        currentIndex = idx
+                                    }
                                 }
                             }
                             RowLayout {
@@ -236,9 +282,10 @@ Rectangle {
                                 spacing: 20
                                 DarkCheckBox {
                                     id: ditherCheck
+                                    objectName: "renderDitherCheck"
                                     text: qsTr("Apply TPDF Dither (integer PCM only)")
                                     checked: true
-                                    enabled: bitDepthCombo.currentIndex !== 2
+                                    enabled: renderRoot.selectedBitDepthIndex !== 2
                                 }
                                 DarkCheckBox {
                                     id: masterDspCheck
@@ -331,11 +378,12 @@ Rectangle {
                                     onClicked: {
                                         EngineController.startTrackRender(
                                             sourceDeckCombo.currentText,
-                                            bitDepthCombo.currentIndex,
+                                            renderRoot.selectedBitDepthIndex,
                                             rateModeCombo.currentIndex,
                                             renderRoot.rateValues[customRateCombo.currentIndex],
-                                            ditherCheck.checked && bitDepthCombo.currentIndex !== 2,
-                                            masterDspCheck.checked)
+                                            ditherCheck.checked && renderRoot.selectedBitDepthIndex !== 2,
+                                            masterDspCheck.checked,
+                                            formatCombo.currentIndex)
                                     }
                                 }
                             }
@@ -371,11 +419,12 @@ Rectangle {
                                 onClicked: {
                                     EngineController.startAlbumRender(
                                         renderRoot.albumFolder,
-                                        bitDepthCombo.currentIndex,
+                                        renderRoot.selectedBitDepthIndex,
                                         rateModeCombo.currentIndex,
                                         renderRoot.rateValues[customRateCombo.currentIndex],
-                                        ditherCheck.checked && bitDepthCombo.currentIndex !== 2,
-                                        masterDspCheck.checked)
+                                        ditherCheck.checked && renderRoot.selectedBitDepthIndex !== 2,
+                                        masterDspCheck.checked,
+                                        formatCombo.currentIndex)
                                 }
                             }
                             Label {
