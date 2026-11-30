@@ -282,34 +282,6 @@ QString RenderFormatConverter::encoderNameForFormat(RenderOutputFormat format) {
     return QString();
 }
 
-double RenderFormatConverter::nextTpdf(uint32_t& prngState) noexcept {
-    prngState ^= prngState << 13;
-    prngState ^= prngState >> 17;
-    prngState ^= prngState << 5;
-    const double r1 = static_cast<double>(prngState) * (1.0 / 4294967296.0) - 0.5;
-    prngState ^= prngState << 13;
-    prngState ^= prngState >> 17;
-    prngState ^= prngState << 5;
-    const double r2 = static_cast<double>(prngState) * (1.0 / 4294967296.0) - 0.5;
-    return r1 + r2;
-}
-
-int16_t RenderFormatConverter::quantizeFloat32ToInt16(float sample,
-                                                      bool applyDither,
-                                                      uint32_t& prngState) noexcept {
-    const double dither = applyDither ? nextTpdf(prngState) : 0.0;
-    const double scaled = static_cast<double>(sample) * 32767.0 + dither;
-    return static_cast<int16_t>(std::lrint(std::clamp(scaled, -32768.0, 32767.0)));
-}
-
-int32_t RenderFormatConverter::quantizeFloat32ToInt24(float sample,
-                                                      bool applyDither,
-                                                      uint32_t& prngState) noexcept {
-    const double dither = applyDither ? nextTpdf(prngState) : 0.0;
-    const double scaled = static_cast<double>(sample) * 8388607.0 + dither;
-    return static_cast<int32_t>(std::lrint(std::clamp(scaled, -8388608.0, 8388607.0)));
-}
-
 bool RenderFormatConverter::convert(const QString& inputFloatWavPath,
                                     const QString& outputFilePath,
                                     const Options& options,

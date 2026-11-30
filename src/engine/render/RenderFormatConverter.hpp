@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QString>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 
@@ -65,18 +67,38 @@ public:
     [[nodiscard]] static QString encoderNameForFormat(RenderOutputFormat format);
 
     /// Single-step Xorshift32 TPDF dither value in [-1.0, 1.0], matching FormatConverter.
-    [[nodiscard]] static double nextTpdf(uint32_t& prngState) noexcept;
+    [[nodiscard]] static inline double nextTpdf(uint32_t& prngState) noexcept {
+        prngState ^= prngState << 13;
+        prngState ^= prngState >> 17;
+        prngState ^= prngState << 5;
+        const double r1 = static_cast<double>(prngState) * (1.0 / 4294967296.0) - 0.5;
+        prngState ^= prngState << 13;
+        prngState ^= prngState >> 17;
+        prngState ^= prngState << 5;
+        const double r2 = static_cast<double>(prngState) * (1.0 / 4294967296.0) - 0.5;
+        return r1 + r2;
+    }
 
     /// Quantize a single float32 sample to signed 16-bit integer PCM with optional TPDF dither.
-    [[nodiscard]] static int16_t quantizeFloat32ToInt16(float sample,
-                                                        bool applyDither,
-                                                        uint32_t& prngState) noexcept;
+    [[nodiscard]] static inline int16_t quantizeFloat32ToInt16(float sample,
+                                                               bool applyDither,
+                                                               uint32_t& prngState) noexcept {
+        const double dither = applyDither ? nextTpdf(prngState) : 0.0;
+        const double s = std::isfinite(sample) ? static_cast<double>(sample) : 0.0;
+        const double scaled = s * 32767.0 + dither;
+        return static_cast<int16_t>(std::lrint(std::clamp(scaled, -32768.0, 32767.0)));
+    }
 
     /// Quantize a single float32 sample to signed 24-bit integer PCM in [-8388608, 8388607]
     /// with optional TPDF dither.
-    [[nodiscard]] static int32_t quantizeFloat32ToInt24(float sample,
-                                                        bool applyDither,
-                                                        uint32_t& prngState) noexcept;
+    [[nodiscard]] static inline int32_t quantizeFloat32ToInt24(float sample,
+                                                               bool applyDither,
+                                                               uint32_t& prngState) noexcept {
+        const double dither = applyDither ? nextTpdf(prngState) : 0.0;
+        const double s = std::isfinite(sample) ? static_cast<double>(sample) : 0.0;
+        const double scaled = s * 8388607.0 + dither;
+        return static_cast<int32_t>(std::lrint(std::clamp(scaled, -8388608.0, 8388607.0)));
+    }
 
     /// Convert a 32-bit IEEE Float stereo WAV file to FLAC, ALAC (.m4a), or WavPack (.wv).
     /// Returns true on success. On failure or cancellation, deletes any partial output file

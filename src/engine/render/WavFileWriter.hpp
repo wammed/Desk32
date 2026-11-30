@@ -6,7 +6,9 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include "engine/format/FormatConverter.hpp"
+#include "engine/render/RenderFormatConverter.hpp"
 
 namespace desk32::engine::render {
 
@@ -41,11 +43,14 @@ public:
     }
 
     /// Open and initialize WAV file with RIFF header
-    bool open(const QString& filePath, double sampleRate, WavBitDepth bitDepth) {
+    bool open(const QString& filePath, double sampleRate, WavBitDepth bitDepth,
+              bool clampFloat32 = true) {
         close();
         m_filePath = filePath;
         m_sampleRate = static_cast<uint32_t>(std::round(sampleRate));
         m_bitDepth = bitDepth;
+        m_clampFloat32 = clampFloat32;
+        m_ditherPrngState = RenderFormatConverter::kDefaultDitherSeed;
         m_totalFramesWritten = 0;
 
         m_file.setFileName(m_filePath);
@@ -108,9 +113,12 @@ public:
         switch (m_bitDepth) {
             case WavBitDepth::Int16: {
                 m_scratchInt16.resize(frames * 2);
-                format::FormatConverter::convertPlanarFloat64ToPcm(
-                    left, right, frames, m_scratchInt16.data(), format::SampleFormat::Int16, applyDither
-                );
+                for (size_t i = 0; i < frames; ++i) {
+                    m_scratchInt16[i * 2] = RenderFormatConverter::quantizeFloat32ToInt16(
+                        static_cast<float>(left[i]), applyDither, m_ditherPrngState);
+                    m_scratchInt16[i * 2 + 1] = RenderFormatConverter::quantizeFloat32ToInt16(
+                        static_cast<float>(right[i]), applyDither, m_ditherPrngState);
+                }
                 qint64 bytesToWrite = static_cast<qint64>(frames * 2 * sizeof(int16_t));
                 qint64 written = m_file.write(reinterpret_cast<const char*>(m_scratchInt16.data()), bytesToWrite);
                 if (written != bytesToWrite) return false;
@@ -118,9 +126,12 @@ public:
             }
             case WavBitDepth::Int24: {
                 m_scratchInt32.resize(frames * 2);
-                format::FormatConverter::convertPlanarFloat64ToPcm(
-                    left, right, frames, m_scratchInt32.data(), format::SampleFormat::Int24_32, applyDither
-                );
+                for (size_t i = 0; i < frames; ++i) {
+                    m_scratchInt32[i * 2] = RenderFormatConverter::quantizeFloat32ToInt24(
+                        static_cast<float>(left[i]), applyDither, m_ditherPrngState);
+                    m_scratchInt32[i * 2 + 1] = RenderFormatConverter::quantizeFloat32ToInt24(
+                        static_cast<float>(right[i]), applyDither, m_ditherPrngState);
+                }
                 // Pack into 3 bytes per sample (little-endian)
                 m_scratchPacked24.resize(frames * 2 * 3);
                 for (size_t i = 0; i < frames * 2; ++i) {
@@ -136,9 +147,16 @@ public:
             }
             case WavBitDepth::Float32: {
                 m_scratchFloat32.resize(frames * 2);
-                format::FormatConverter::convertPlanarFloat64ToPcm(
-                    left, right, frames, m_scratchFloat32.data(), format::SampleFormat::Float32, false
-                );
+                if (m_clampFloat32) {
+                    format::FormatConverter::convertPlanarFloat64ToPcm(
+                        left, right, frames, m_scratchFloat32.data(), format::SampleFormat::Float32, false
+                    );
+                } else {
+                    for (size_t i = 0; i < frames; ++i) {
+                        m_scratchFloat32[i * 2]     = static_cast<float>(left[i]);
+                        m_scratchFloat32[i * 2 + 1] = static_cast<float>(right[i]);
+                    }
+                }
                 qint64 bytesToWrite = static_cast<qint64>(frames * 2 * sizeof(float));
                 qint64 written = m_file.write(reinterpret_cast<const char*>(m_scratchFloat32.data()), bytesToWrite);
                 if (written != bytesToWrite) return false;
@@ -206,6 +224,8 @@ private:
     QString m_filePath;
     std::string m_lastError;
     bool m_forceCloseErrorForTest = false;
+    bool m_clampFloat32 = true;
+    uint32_t m_ditherPrngState = RenderFormatConverter::kDefaultDitherSeed;
     uint32_t m_sampleRate = 48000;
     WavBitDepth m_bitDepth = WavBitDepth::Int24;
     uint16_t m_formatTag = 1;

@@ -227,7 +227,8 @@ private:
                           std::atomic<bool>& cancelFlag,
                           double& outProgressFraction,
                           QString& outError,
-                          const std::function<void(double)>& onProgress = nullptr);
+                          const std::function<void(double)>& onProgress = nullptr,
+                          bool clampFloat32 = true);
 
     mutable std::mutex m_templateMutex;
     RenderChain m_templateChain;

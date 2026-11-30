@@ -853,6 +853,14 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         jobDet.insert(QStringLiteral("serial"), task.serial);
         jobDet.insert(QStringLiteral("total_tracks"), task.totalTracks);
         jobDet.insert(QStringLiteral("enable_master_dsp"), task.settings.enableMasterDsp);
+        jobDet.insert(QStringLiteral("dsp_snapshot_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled);
+        jobDet.insert(QStringLiteral("dsp_peq_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includePeq && task.dspSnapshot.peqEnabled);
+        jobDet.insert(QStringLiteral("dsp_geq_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeGeq && task.dspSnapshot.geqEnabled);
+        jobDet.insert(QStringLiteral("dsp_hpf_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeFilter && task.dspSnapshot.hpfEnabled);
+        jobDet.insert(QStringLiteral("dsp_lpf_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeFilter && task.dspSnapshot.lpfEnabled);
+        jobDet.insert(QStringLiteral("dsp_comp_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeCompressor && task.dspSnapshot.compEnabled);
+        jobDet.insert(QStringLiteral("dsp_rev_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeReverb && task.dspSnapshot.reverbEnabled);
+        jobDet.insert(QStringLiteral("dsp_lim_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled && task.settings.includeLimiter && task.dspSnapshot.limiterEnabled);
         jobDet.insert(QStringLiteral("apply_dither"), task.settings.applyDither);
         jobDet.insert(QStringLiteral("output_format"), RenderFormatConverter::extensionForFormat(task.settings.outputFormat));
         jobDet.insert(QStringLiteral("bit_depth"), static_cast<int>(task.settings.bitDepth));
@@ -1009,8 +1017,13 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             auto onRenderStageProgress = [&](double frac) {
                 onBlockProgress(std::clamp(frac, 0.0, 1.0) * kRenderStageProgressWeight);
             };
+            // Preserve unclamped float32 headroom in intermediate WAV for integer targets
+            // so negative full-scale clipping (-8388608 / -32768) matches direct WAV PCM bit-for-bit.
+            // For WavPack Float32, clamp identically to direct WAV Float32.
+            const bool clampIntermediateFloat32 = (task.settings.bitDepth == RenderBitDepth::Float32);
             ok = renderSingleFile(inputFilePath, intermediateWavPath, intermediateSettings,
-                                  task.dspSnapshot, m_cancelRequested, trackFraction, trackError, onRenderStageProgress);
+                                  task.dspSnapshot, m_cancelRequested, trackFraction, trackError,
+                                  onRenderStageProgress, clampIntermediateFloat32);
 
             if (ok && (m_cancelRequested.load(std::memory_order_acquire) ||
                        m_cancelAllRequested.load(std::memory_order_acquire))) {
@@ -1264,7 +1277,8 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
                                     std::atomic<bool>& cancelFlag,
                                     double& outProgressFraction,
                                     QString& outError,
-                                    const std::function<void(double)>& onProgress)
+                                    const std::function<void(double)>& onProgress,
+                                    bool clampFloat32)
 {
     decoder::FFmpegAudioDecoder decoder;
     if (!decoder.open(inputFilePath.toStdString())) {
@@ -1314,7 +1328,7 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
     if (settings.bitDepth == RenderBitDepth::Int16) depth = WavBitDepth::Int16;
     else if (settings.bitDepth == RenderBitDepth::Float32) depth = WavBitDepth::Float32;
 
-    if (!writer.open(outputFilePath, targetRate, depth)) {
+    if (!writer.open(outputFilePath, targetRate, depth, clampFloat32)) {
         outError = "Failed to open WAV file for writing: " + outputFilePath;
         return false;
     }
