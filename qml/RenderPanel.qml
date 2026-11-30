@@ -307,6 +307,7 @@ Rectangle {
                                 color: warnState ? "#2a2410" : (hasActive ? "#0b1e26" : "#0c1016")
                                 border.color: warnState ? "#FFB300" : (hasActive ? "#00E5FF60" : "#25303d")
                                 Label {
+                                    objectName: "renderDspStatusLabel"
                                     anchors.fill: parent
                                     anchors.leftMargin: 10
                                     anchors.rightMargin: 10
@@ -322,7 +323,7 @@ Rectangle {
                                         if (parent.summary && parent.summary.globalBypass)
                                             return qsTr("Render DSP: BYPASSED (GLOBAL BYPASS is ON)")
                                         if (parent.summary && !parent.summary.syncEnabled)
-                                            return qsTr("Render DSP: SYNC OFF (Enable 'Sync Master DSP → Render' in Settings)")
+                                            return qsTr("Render DSP: SYNC OFF — Dry output (Enable 'Sync Master DSP → Render' in Settings)")
                                         if (parent.summary && parent.summary.activeCount > 0)
                                             return qsTr("Active Render DSP: %1").arg(parent.summary.activeNodes.join("  •  "))
                                         return qsTr("Active Render DSP: NONE (All Master DSP nodes OFF — dry output)")
@@ -369,6 +370,7 @@ Rectangle {
                                     Component.onCompleted: currentIndex = Math.max(0, model.indexOf(EngineController.activeDeckId))
                                 }
                                 ConsoleButton {
+                                    objectName: "renderTrackButton"
                                     Layout.fillWidth: true
                                     implicitHeight: 38
                                     text: qsTr("Render Deck %1 Track").arg(sourceDeckCombo.currentText)

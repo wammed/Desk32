@@ -2660,8 +2660,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/RenderPanel.qml" line="270"/>
-        <source>Render DSP: SYNC OFF (Enable &apos;Sync Master DSP → Render&apos; in Settings)</source>
-        <translation>Render DSP: 同期オフ（設定で「マスター DSP → Render 同期」を有効にしてください）</translation>
+        <source>Render DSP: SYNC OFF — Dry output (Enable &apos;Sync Master DSP → Render&apos; in Settings)</source>
+        <translation>Render DSP: 同期オフ（ドライ出力／設定で「マスター DSP → Render 同期」を有効にしてください）</translation>
     </message>
     <message>
         <location filename="../qml/RenderPanel.qml" line="272"/>

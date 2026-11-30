@@ -3351,6 +3351,9 @@ void EngineController::setGlobalDspBypass(bool bypass) {
   if (!m_pipeline) {
     m_globalDspBypass.store(bypass, std::memory_order_relaxed);
     m_globalBypassDesynced.store(false, std::memory_order_relaxed);
+    if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+      syncMasterDspToRenderEngine();
+    }
     emit globalDspBypassChanged(bypass);
     return;
   }
@@ -4953,6 +4956,10 @@ void EngineController::setGeqBandGain(int bandIndex, double gainDb) {
   }
   // Update Control Thread local UI Snapshot
   m_uiGeq.setBandGain(static_cast<size_t>(bandIndex), gainDb);
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   notifyManualDspParamChanged();
   emit geqParametersChanged();
 }
@@ -4965,6 +4972,10 @@ void EngineController::setGeqBandEnabled(int bandIndex, bool enabled) {
                                                  enabled);
   }
   m_uiGeq.setBandEnabled(static_cast<size_t>(bandIndex), enabled);
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   notifyManualDspParamChanged();
   emit geqParametersChanged();
 }
@@ -4987,6 +4998,10 @@ void EngineController::resetAllGeqBands() {
     m_pipeline->paramMailbox().resetAllGeqBands();
   }
   m_uiGeq.resetAllBands();
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   notifyManualDspParamChanged();
   emit geqParametersChanged();
   log::LogService::instance().log("DSP", "ResetGEQ", "Success",
@@ -5078,6 +5093,10 @@ void EngineController::setPeqBand(bool isRightChannel, int bandIndex,
   } else {
     m_uiPeq.setLeftBand(static_cast<size_t>(bandIndex), cfg);
   }
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   notifyManualDspParamChanged();
   emit peqParametersChanged();
 }
@@ -5101,6 +5120,10 @@ void EngineController::setPeqBandEnabled(bool isRightChannel, int bandIndex,
     m_uiPeq.setRightBand(static_cast<size_t>(bandIndex), cfg);
   } else {
     m_uiPeq.setLeftBand(static_cast<size_t>(bandIndex), cfg);
+  }
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
   }
   notifyManualDspParamChanged();
   emit peqParametersChanged();
@@ -5257,6 +5280,11 @@ void EngineController::setFilterParams(double hpfFreq, bool hpfOn, int hpfSlope,
   m_uiFilter.setLpfSlope(parsedLpfSlope);
   m_uiFilter.setLpfQ(clampedLpfQ);
 
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
+
   if (paramEdited) {
     notifyManualDspParamChanged();
   } else if (nodeEnableChanged) {
@@ -5316,6 +5344,10 @@ void EngineController::setCompressorParams(double thresholdDb, double ratio,
   double sRate = m_pipeline ? m_pipeline->graphSampleRate() : 48000.0;
   m_uiComp.configure(sRate, thresholdDb, ratio, attackMs, releaseMs, makeupDb,
                      kneeDb, enabled);
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   notifyManualDspParamChanged();
   emit compressorParametersChanged();
 
@@ -5349,6 +5381,10 @@ void EngineController::setLimiterParams(double ceilingDb, double releaseMs,
   bool enabled = !m_limiterBypassed.load(std::memory_order_relaxed);
   double sRate = m_pipeline ? m_pipeline->graphSampleRate() : 48000.0;
   m_uiLimiter.configure(sRate, ceilingDb, releaseMs, lookaheadMs, enabled);
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   notifyManualDspParamChanged();
   emit limiterParametersChanged();
 
@@ -5382,6 +5418,10 @@ void EngineController::setReverbParams(double roomSize, double damping,
   double sRate = m_pipeline ? m_pipeline->graphSampleRate() : 48000.0;
   m_uiReverb.configure(sRate, roomSize, damping, wetLevel, predelayMs,
                        tailPreserving, enabled, decaySeconds);
+  if (!m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   notifyManualDspParamChanged();
   emit reverbParametersChanged();
 
@@ -5887,6 +5927,11 @@ void EngineController::setDspNodeBypass(const QString &nodeName, bool bypass) {
 
   if (isChainNode) {
     notifyDspNodeBypassChanged();
+  }
+  if ((isChainNode || nodeName == "ExternalInsert" || nodeName == "Insert") &&
+      !m_applyingDspPreset &&
+      m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
   }
   emitDspNodeSignal(nodeName);
   emit diagnosticsChanged();
@@ -7275,6 +7320,9 @@ bool EngineController::applyMasterDspJson(const QJsonObject &obj) {
       setDspNodeBypass("Filter", flt["bypassed"].toBool(true));
     }
   }
+  if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   return true;
 }
 
@@ -7629,51 +7677,48 @@ QVariantMap EngineController::getRenderDspSummary() const {
   const bool globalByp = m_globalDspBypass.load(std::memory_order_relaxed);
   QStringList activeNodes;
 
-  const bool peqOn = !globalByp &&
-                     m_renderIncludePeq.load(std::memory_order_relaxed) &&
-                     !m_peqBypassed.load(std::memory_order_relaxed) &&
-                     !m_peqGlobalBypass.load(std::memory_order_relaxed);
-  const bool geqOn = !globalByp &&
-                     m_renderIncludeGeq.load(std::memory_order_relaxed) &&
-                     !m_geqBypassed.load(std::memory_order_relaxed) &&
-                     !m_geqGlobalBypass.load(std::memory_order_relaxed);
-  const bool fltOn = !globalByp &&
-                     m_renderIncludeFilter.load(std::memory_order_relaxed) &&
-                     !m_filterBypassed.load(std::memory_order_relaxed);
-  const bool hpfOn = fltOn && m_uiFilter.isHpfEnabled();
-  const bool lpfOn = fltOn && m_uiFilter.isLpfEnabled();
-  const bool compOn =
-      !globalByp && m_renderIncludeCompressor.load(std::memory_order_relaxed) &&
-      !m_compBypassed.load(std::memory_order_relaxed);
-  const bool revOn = !globalByp &&
-                     m_renderIncludeReverb.load(std::memory_order_relaxed) &&
-                     !m_reverbBypassed.load(std::memory_order_relaxed);
-  const bool limOn = !globalByp &&
-                     m_renderIncludeLimiter.load(std::memory_order_relaxed) &&
-                     !m_limiterBypassed.load(std::memory_order_relaxed);
+  if (syncOn && !globalByp) {
+    const bool peqOn = m_renderIncludePeq.load(std::memory_order_relaxed) &&
+                       !m_peqBypassed.load(std::memory_order_relaxed) &&
+                       !m_peqGlobalBypass.load(std::memory_order_relaxed);
+    const bool geqOn = m_renderIncludeGeq.load(std::memory_order_relaxed) &&
+                       !m_geqBypassed.load(std::memory_order_relaxed) &&
+                       !m_geqGlobalBypass.load(std::memory_order_relaxed);
+    const bool fltOn = m_renderIncludeFilter.load(std::memory_order_relaxed) &&
+                       !m_filterBypassed.load(std::memory_order_relaxed);
+    const bool hpfOn = fltOn && m_uiFilter.isHpfEnabled();
+    const bool lpfOn = fltOn && m_uiFilter.isLpfEnabled();
+    const bool compOn =
+        m_renderIncludeCompressor.load(std::memory_order_relaxed) &&
+        !m_compBypassed.load(std::memory_order_relaxed);
+    const bool revOn = m_renderIncludeReverb.load(std::memory_order_relaxed) &&
+                       !m_reverbBypassed.load(std::memory_order_relaxed);
+    const bool limOn = m_renderIncludeLimiter.load(std::memory_order_relaxed) &&
+                       !m_limiterBypassed.load(std::memory_order_relaxed);
 
-  if (peqOn)
-    activeNodes.append(QStringLiteral("PEQ"));
-  if (geqOn)
-    activeNodes.append(QStringLiteral("GEQ"));
-  if (hpfOn) {
-    activeNodes.append(
-        QString("HPF %1Hz/%2dB")
-            .arg(qRound(m_uiFilter.hpfFrequency()))
-            .arg(HighLowPassFilter::slopeToDbPerOct(m_uiFilter.hpfSlope())));
+    if (peqOn)
+      activeNodes.append(QStringLiteral("PEQ"));
+    if (geqOn)
+      activeNodes.append(QStringLiteral("GEQ"));
+    if (hpfOn) {
+      activeNodes.append(
+          QString("HPF %1Hz/%2dB")
+              .arg(qRound(m_uiFilter.hpfFrequency()))
+              .arg(HighLowPassFilter::slopeToDbPerOct(m_uiFilter.hpfSlope())));
+    }
+    if (lpfOn) {
+      activeNodes.append(
+          QString("LPF %1Hz/%2dB")
+              .arg(qRound(m_uiFilter.lpfFrequency()))
+              .arg(HighLowPassFilter::slopeToDbPerOct(m_uiFilter.lpfSlope())));
+    }
+    if (compOn)
+      activeNodes.append(QStringLiteral("COMP"));
+    if (revOn)
+      activeNodes.append(QStringLiteral("REV"));
+    if (limOn)
+      activeNodes.append(QStringLiteral("LIM"));
   }
-  if (lpfOn) {
-    activeNodes.append(
-        QString("LPF %1Hz/%2dB")
-            .arg(qRound(m_uiFilter.lpfFrequency()))
-            .arg(HighLowPassFilter::slopeToDbPerOct(m_uiFilter.lpfSlope())));
-  }
-  if (compOn)
-    activeNodes.append(QStringLiteral("COMP"));
-  if (revOn)
-    activeNodes.append(QStringLiteral("REV"));
-  if (limOn)
-    activeNodes.append(QStringLiteral("LIM"));
 
   QVariantMap out;
   out["syncEnabled"] = syncOn;
@@ -7684,7 +7729,9 @@ QVariantMap EngineController::getRenderDspSummary() const {
 }
 
 QVariantMap EngineController::verifyRenderTapConsistency() {
-  syncMasterDspToRenderEngine();
+  if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
   const double sr = graphSampleRate() > 0.0 ? graphSampleRate() : 48000.0;
   constexpr size_t N = 512;
   std::vector<double> srcL(N), srcR(N);
@@ -8053,7 +8100,8 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
   }
 
   m_renderEngine.setWorkspacePath(wsMgr.openWorkspacePath());
-  if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+  const bool syncDsp = m_syncMasterDspToRender.load(std::memory_order_relaxed);
+  if (syncDsp) {
     syncMasterDspToRenderEngine();
   }
 
@@ -8074,7 +8122,9 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
                           : engine::render::RenderSampleRateMode::Original;
   settings.targetSampleRate = customRate > 0 ? customRate : 48000.0;
   settings.applyDither = applyDither && (settings.bitDepth != engine::render::RenderBitDepth::Float32);
-  settings.enableMasterDsp = enableDsp;
+  // When SYNC MASTER DSP -> RENDER is OFF, render strictly dry instead of using
+  // a hidden stale template snapshot so UI state and Render output never diverge.
+  settings.enableMasterDsp = enableDsp && syncDsp;
   settings.includePeq = m_renderIncludePeq.load(std::memory_order_relaxed);
   settings.includeGeq = m_renderIncludeGeq.load(std::memory_order_relaxed);
   settings.includeFilter =
@@ -8129,7 +8179,8 @@ QString EngineController::startAlbumRender(const QString &folderPath,
   }
 
   m_renderEngine.setWorkspacePath(wsMgr.openWorkspacePath());
-  if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+  const bool syncDsp = m_syncMasterDspToRender.load(std::memory_order_relaxed);
+  if (syncDsp) {
     syncMasterDspToRenderEngine();
   }
 
@@ -8150,7 +8201,9 @@ QString EngineController::startAlbumRender(const QString &folderPath,
                           : engine::render::RenderSampleRateMode::Original;
   settings.targetSampleRate = customRate > 0 ? customRate : 48000.0;
   settings.applyDither = applyDither && (settings.bitDepth != engine::render::RenderBitDepth::Float32);
-  settings.enableMasterDsp = enableDsp;
+  // When SYNC MASTER DSP -> RENDER is OFF, render strictly dry instead of using
+  // a hidden stale template snapshot so UI state and Render output never diverge.
+  settings.enableMasterDsp = enableDsp && syncDsp;
   settings.includePeq = m_renderIncludePeq.load(std::memory_order_relaxed);
   settings.includeGeq = m_renderIncludeGeq.load(std::memory_order_relaxed);
   settings.includeFilter =
@@ -8444,6 +8497,17 @@ bool EngineController::restoreSessionState(const QString &filePath) {
   if (root.contains("audio_device")) {
     applyAudioDeviceJson(root["audio_device"].toObject());
   }
+  if (root.contains("render_nodes")) {
+    const QJsonObject rn = root["render_nodes"].toObject();
+    m_syncMasterDspToRender.store(rn["sync_master_dsp"].toBool(true),
+                                  std::memory_order_relaxed);
+    setRenderNodeEnabled("PEQ", rn["PEQ"].toBool(true));
+    setRenderNodeEnabled("GEQ", rn["GEQ"].toBool(true));
+    setRenderNodeEnabled("Filter", rn["Filter"].toBool(true));
+    setRenderNodeEnabled("Compressor", rn["Compressor"].toBool(true));
+    setRenderNodeEnabled("Reverb", rn["Reverb"].toBool(true));
+    setRenderNodeEnabled("Limiter", rn["Limiter"].toBool(true));
+  }
   if (root.contains("master_dsp")) {
     applyMasterDspJson(root["master_dsp"].toObject());
   }
@@ -8454,19 +8518,13 @@ bool EngineController::restoreSessionState(const QString &filePath) {
   if (root.contains("external_insert")) {
     applyExternalInsertJson(root["external_insert"].toObject());
   }
-  if (root.contains("render_nodes")) {
-    const QJsonObject rn = root["render_nodes"].toObject();
-    setSyncMasterDspToRender(rn["sync_master_dsp"].toBool(true));
-    setRenderNodeEnabled("PEQ", rn["PEQ"].toBool(true));
-    setRenderNodeEnabled("GEQ", rn["GEQ"].toBool(true));
-    setRenderNodeEnabled("Filter", rn["Filter"].toBool(true));
-    setRenderNodeEnabled("Compressor", rn["Compressor"].toBool(true));
-    setRenderNodeEnabled("Reverb", rn["Reverb"].toBool(true));
-    setRenderNodeEnabled("Limiter", rn["Limiter"].toBool(true));
-  }
   if (root.contains("global_dsp_bypass")) {
     setGlobalDspBypass(root["global_dsp_bypass"].toBool(false));
   }
+  if (m_syncMasterDspToRender.load(std::memory_order_relaxed)) {
+    syncMasterDspToRenderEngine();
+  }
+  emit renderStateChanged();
   if (root.contains("switching_mode")) {
     setSwitchingMode(root["switching_mode"].toInt(0));
   }

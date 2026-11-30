@@ -2592,8 +2592,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/RenderPanel.qml" line="270"/>
-        <source>Render DSP: SYNC OFF (Enable &apos;Sync Master DSP → Render&apos; in Settings)</source>
-        <translation>Render DSP: SYNC OFF (Enable &apos;Sync Master DSP → Render&apos; in Settings)</translation>
+        <source>Render DSP: SYNC OFF — Dry output (Enable &apos;Sync Master DSP → Render&apos; in Settings)</source>
+        <translation>Render DSP: SYNC OFF — Dry output (Enable &apos;Sync Master DSP → Render&apos; in Settings)</translation>
     </message>
     <message>
         <location filename="../qml/RenderPanel.qml" line="272"/>
