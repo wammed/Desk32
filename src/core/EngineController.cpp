@@ -8016,7 +8016,8 @@ void EngineController::syncMasterDspToRenderEngine() {
 
 QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
                                            int rateMode, double customRate,
-                                           bool applyDither, bool enableDsp) {
+                                           bool applyDither, bool enableDsp,
+                                           int outputFormat) {
   if (!m_deckManager || deckId.isEmpty())
     return QString();
   auto &wsMgr = engine::workspace::WorkspaceManager::instance();
@@ -8057,6 +8058,12 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
   }
 
   engine::render::RenderSettings settings;
+  switch (outputFormat) {
+    case 1: settings.outputFormat = engine::render::RenderOutputFormat::Flac; break;
+    case 2: settings.outputFormat = engine::render::RenderOutputFormat::Alac; break;
+    case 3: settings.outputFormat = engine::render::RenderOutputFormat::WavPack; break;
+    default: settings.outputFormat = engine::render::RenderOutputFormat::Wav; break;
+  }
   settings.bitDepth =
       (bitDepth == 0)
           ? engine::render::RenderBitDepth::Int16
@@ -8066,7 +8073,7 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
                           ? engine::render::RenderSampleRateMode::Custom
                           : engine::render::RenderSampleRateMode::Original;
   settings.targetSampleRate = customRate > 0 ? customRate : 48000.0;
-  settings.applyDither = applyDither;
+  settings.applyDither = applyDither && (settings.bitDepth != engine::render::RenderBitDepth::Float32);
   settings.enableMasterDsp = enableDsp;
   settings.includePeq = m_renderIncludePeq.load(std::memory_order_relaxed);
   settings.includeGeq = m_renderIncludeGeq.load(std::memory_order_relaxed);
@@ -8095,7 +8102,7 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
 QString EngineController::startAlbumRender(const QString &folderPath,
                                            int bitDepth, int rateMode,
                                            double customRate, bool applyDither,
-                                           bool enableDsp) {
+                                           bool enableDsp, int outputFormat) {
   if (folderPath.isEmpty())
     return QString();
   auto &wsMgr = engine::workspace::WorkspaceManager::instance();
@@ -8127,6 +8134,12 @@ QString EngineController::startAlbumRender(const QString &folderPath,
   }
 
   engine::render::RenderSettings settings;
+  switch (outputFormat) {
+    case 1: settings.outputFormat = engine::render::RenderOutputFormat::Flac; break;
+    case 2: settings.outputFormat = engine::render::RenderOutputFormat::Alac; break;
+    case 3: settings.outputFormat = engine::render::RenderOutputFormat::WavPack; break;
+    default: settings.outputFormat = engine::render::RenderOutputFormat::Wav; break;
+  }
   settings.bitDepth =
       (bitDepth == 0)
           ? engine::render::RenderBitDepth::Int16
@@ -8136,7 +8149,7 @@ QString EngineController::startAlbumRender(const QString &folderPath,
                           ? engine::render::RenderSampleRateMode::Custom
                           : engine::render::RenderSampleRateMode::Original;
   settings.targetSampleRate = customRate > 0 ? customRate : 48000.0;
-  settings.applyDither = applyDither;
+  settings.applyDither = applyDither && (settings.bitDepth != engine::render::RenderBitDepth::Float32);
   settings.enableMasterDsp = enableDsp;
   settings.includePeq = m_renderIncludePeq.load(std::memory_order_relaxed);
   settings.includeGeq = m_renderIncludeGeq.load(std::memory_order_relaxed);

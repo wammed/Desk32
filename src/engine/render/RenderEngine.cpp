@@ -37,6 +37,7 @@ RenderEngine::~RenderEngine() {
 
 void RenderEngine::stop() {
     clearTestTaskHook();
+    clearTestConvertHook();
     cancelAllRenders();
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
@@ -136,6 +137,25 @@ void RenderEngine::clearTestTaskHook() {
 std::shared_ptr<RenderEngine::TestTaskHook> RenderEngine::getTestTaskHook() const {
     std::lock_guard<std::mutex> lock(m_testHookMutex);
     return m_testTaskHook;
+}
+
+void RenderEngine::setTestConvertHook(TestConvertHook hook) {
+    std::lock_guard<std::mutex> lock(m_testHookMutex);
+    if (hook) {
+        m_testConvertHook = std::make_shared<TestConvertHook>(std::move(hook));
+    } else {
+        m_testConvertHook.reset();
+    }
+}
+
+void RenderEngine::clearTestConvertHook() {
+    std::lock_guard<std::mutex> lock(m_testHookMutex);
+    m_testConvertHook.reset();
+}
+
+std::shared_ptr<RenderEngine::TestConvertHook> RenderEngine::getTestConvertHook() const {
+    std::lock_guard<std::mutex> lock(m_testHookMutex);
+    return m_testConvertHook;
 }
 
 void RenderEngine::setDatabasePath(const QString& dbPath) {
@@ -626,10 +646,26 @@ void RenderEngine::workerLoop() {
 bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqMgr) {
     const QString parentOpId = QString("RENDER_%1").arg(task.taskId);
 
+    // 0. Validate output format & bit-depth compatibility upfront
+    if (!RenderFormatConverter::isBitDepthSupported(task.settings.outputFormat, task.settings.bitDepth)) {
+        task.status = RenderStatus::Failed;
+        task.errorMessage = QStringLiteral("Selected bit depth is not supported for target output format (%1).")
+                                .arg(RenderFormatConverter::extensionForFormat(task.settings.outputFormat).toUpper());
+        core::log::LogService::instance().log(
+            "Render", "Preflight", "Failed", task.errorMessage, "RenderEngine", task.sourcePath, "{}",
+            parentOpId, ""
+        );
+        return false;
+    }
+
     // 1. Pre-flight Check: Accurate PCM disk space estimation (P0-12)
+    // For non-WAV formats (WAV-first pipeline), include 1 intermediate 32-bit float WAV track
+    // plus all final output files, and enforce the 4 GiB classic WAV limit on the intermediate WAV.
+    const bool needsConversion = (task.settings.outputFormat != RenderOutputFormat::Wav);
     qint64 estimatedBytes = 0;
-    qint64 bytesPerSample = (task.settings.bitDepth == RenderBitDepth::Int16) ? 2 :
-                            ((task.settings.bitDepth == RenderBitDepth::Float32) ? 4 : 3);
+    qint64 maxIntermediateBytes = 0;
+    const qint64 bytesPerSample = (task.settings.bitDepth == RenderBitDepth::Int16) ? 2 :
+                                  ((task.settings.bitDepth == RenderBitDepth::Float32) ? 4 : 3);
 
     for (const auto& f : task.trackFiles) {
         QString inputPath = task.sourceFolder + "/" + f;
@@ -654,20 +690,41 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                              ? task.settings.targetSampleRate : srcRate;
         qint64 pcmBytes = static_cast<qint64>(std::ceil(durationSec * outRate * 2.0 * static_cast<double>(bytesPerSample)));
 
-        // P0-12: Detect WAV 4 GiB size overflow upfront and reject before starting render
-        if (pcmBytes + 44 > MAX_CLASSIC_WAV_BYTES) {
-            task.status = RenderStatus::Failed;
-            task.errorMessage = QString("Estimated WAV file size (%1 MB) exceeds classic 4 GiB RIFF limit for track %2.")
-                                   .arg((pcmBytes + 44) / (1024 * 1024))
-                                   .arg(f);
-            core::log::LogService::instance().log(
-                "Render", "Preflight", "Failed", task.errorMessage, "AudioFile", inputPath, "{}",
-                parentOpId, ""
-            );
-            return false;
+        if (needsConversion) {
+            const qint64 intermediateWavBytes =
+                static_cast<qint64>(std::ceil(durationSec * outRate * 2.0 * 4.0)) + 44;
+            if (intermediateWavBytes > MAX_CLASSIC_WAV_BYTES) {
+                task.status = RenderStatus::Failed;
+                task.errorMessage = QString("Estimated intermediate 32-bit float WAV size (%1 MB) exceeds classic 4 GiB RIFF limit for track %2.")
+                                       .arg(intermediateWavBytes / (1024 * 1024))
+                                       .arg(f);
+                core::log::LogService::instance().log(
+                    "Render", "Preflight", "Failed", task.errorMessage, "AudioFile", inputPath, "{}",
+                    parentOpId, ""
+                );
+                return false;
+            }
+            maxIntermediateBytes = std::max(maxIntermediateBytes, intermediateWavBytes + 1024 * 1024);
+        } else {
+            // P0-12: Detect WAV 4 GiB size overflow upfront and reject before starting render
+            if (pcmBytes + 44 > MAX_CLASSIC_WAV_BYTES) {
+                task.status = RenderStatus::Failed;
+                task.errorMessage = QString("Estimated WAV file size (%1 MB) exceeds classic 4 GiB RIFF limit for track %2.")
+                                       .arg((pcmBytes + 44) / (1024 * 1024))
+                                       .arg(f);
+                core::log::LogService::instance().log(
+                    "Render", "Preflight", "Failed", task.errorMessage, "AudioFile", inputPath, "{}",
+                    parentOpId, ""
+                );
+                return false;
+            }
         }
 
         estimatedBytes += (pcmBytes + 44 + 1024 * 1024); // header + 1MB safety margin per file
+    }
+
+    if (needsConversion) {
+        estimatedBytes += maxIntermediateBytes;
     }
 
     const QString targetRoot = task.workspaceFolder.isEmpty() ? task.sourceFolder : task.workspaceFolder;
@@ -693,7 +750,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
     if (task.type == RenderType::Album && task.trackFiles.size() > 1) {
         QSet<QString> seenOutputNames;
         for (const auto& f : task.trackFiles) {
-            const QString outName = RenderSettings::resolveOutputWavFilename(f);
+            const QString outName = RenderSettings::resolveOutputFilename(f, task.settings.outputFormat);
             const QString key = outName.toLower();
             if (seenOutputNames.contains(key)) {
                 task.status = RenderStatus::Failed;
@@ -797,6 +854,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         jobDet.insert(QStringLiteral("total_tracks"), task.totalTracks);
         jobDet.insert(QStringLiteral("enable_master_dsp"), task.settings.enableMasterDsp);
         jobDet.insert(QStringLiteral("apply_dither"), task.settings.applyDither);
+        jobDet.insert(QStringLiteral("output_format"), RenderFormatConverter::extensionForFormat(task.settings.outputFormat));
         jobDet.insert(QStringLiteral("bit_depth"), static_cast<int>(task.settings.bitDepth));
         jobDet.insert(QStringLiteral("rate_mode"), static_cast<int>(task.settings.rateMode));
         jobDet.insert(QStringLiteral("available_bytes"), QStorageInfo(task.sourceFolder).bytesAvailable());
@@ -865,7 +923,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         }
 
         QString inputFilePath = task.sourceFolder + "/" + trackFile;
-        QString outFileName = RenderSettings::resolveOutputWavFilename(trackFile);
+        QString outFileName = RenderSettings::resolveOutputFilename(trackFile, task.settings.outputFormat);
         QString outputFilePath = task.stagingDir + "/" + outFileName;
 
         // P1-RND-01: Ensure destination file does not already exist in staging directory
@@ -932,8 +990,67 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         };
 
         const auto trackStart = std::chrono::steady_clock::now();
-        bool ok = renderSingleFile(inputFilePath, outputFilePath, task.settings,
-                                   task.dspSnapshot, m_cancelRequested, trackFraction, trackError, onBlockProgress);
+        bool ok = false;
+        if (!needsConversion) {
+            ok = renderSingleFile(inputFilePath, outputFilePath, task.settings,
+                                  task.dspSnapshot, m_cancelRequested, trackFraction, trackError, onBlockProgress);
+        } else {
+            // WAV-first conversion pipeline (2026-11-30 decision):
+            // 1) Render intermediate 32-bit IEEE float WAV in staging (no quantization/dither)
+            // 2) Quantize (+ single TPDF dither if enabled) and encode via FFmpeg into target format
+            // 3) Delete intermediate WAV immediately on success before moving to next track
+            const QString intermediateWavPath =
+                task.stagingDir + QStringLiteral("/.desk32_intermediate_%1.wav").arg(i + 1);
+            RenderSettings intermediateSettings = task.settings;
+            intermediateSettings.outputFormat = RenderOutputFormat::Wav;
+            intermediateSettings.bitDepth = RenderBitDepth::Float32;
+            intermediateSettings.applyDither = false;
+
+            auto onRenderStageProgress = [&](double frac) {
+                onBlockProgress(std::clamp(frac, 0.0, 1.0) * kRenderStageProgressWeight);
+            };
+            ok = renderSingleFile(inputFilePath, intermediateWavPath, intermediateSettings,
+                                  task.dspSnapshot, m_cancelRequested, trackFraction, trackError, onRenderStageProgress);
+
+            if (ok && (m_cancelRequested.load(std::memory_order_acquire) ||
+                       m_cancelAllRequested.load(std::memory_order_acquire))) {
+                ok = false;
+            }
+
+            if (ok) {
+                if (auto convHook = getTestConvertHook()) {
+                    ok = (*convHook)(i, intermediateWavPath, outputFilePath, m_cancelRequested, trackError);
+                }
+            }
+
+            if (ok) {
+                RenderFormatConverter::Options convOpts;
+                convOpts.outputFormat = task.settings.outputFormat;
+                convOpts.bitDepth = task.settings.bitDepth;
+                convOpts.applyDither = task.settings.applyDither;
+
+                auto onConvertStageProgress = [&](double frac) {
+                    onBlockProgress(kRenderStageProgressWeight +
+                                    std::clamp(frac, 0.0, 1.0) * kConvertStageProgressWeight);
+                };
+                ok = RenderFormatConverter::convert(intermediateWavPath,
+                                                    outputFilePath,
+                                                    convOpts,
+                                                    m_cancelRequested,
+                                                    trackError,
+                                                    onConvertStageProgress);
+            }
+
+            if (ok) {
+                if (!QFile::remove(intermediateWavPath)) {
+                    ok = false;
+                    trackError = QStringLiteral("Failed to remove intermediate staging WAV: %1")
+                                     .arg(intermediateWavPath);
+                }
+            } else {
+                QFile::remove(intermediateWavPath);
+            }
+        }
         const double trackDurMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - trackStart).count();
 
         if (!ok) {
@@ -1105,7 +1222,8 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
     task.progress = 1.0;
     task.renderedFiles.clear();
     for (int i = 0; i < task.trackFiles.size(); ++i) {
-        QString finalPath = task.finalOutputDir + "/" + RenderSettings::resolveOutputWavFilename(task.trackFiles[i]);
+        QString finalPath = task.finalOutputDir + "/" +
+                            RenderSettings::resolveOutputFilename(task.trackFiles[i], task.settings.outputFormat);
         task.renderedFiles.append(finalPath);
         if (i < task.trackResults.size()) {
             QVariantMap tr = task.trackResults[i].toMap();

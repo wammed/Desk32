@@ -494,8 +494,8 @@ public:
     [[nodiscard]] bool syncMasterDspToRenderEnabled() const noexcept;
     Q_INVOKABLE QVariantMap getRenderDspSummary() const;
     Q_INVOKABLE QVariantMap verifyRenderTapConsistency();
-    Q_INVOKABLE QString startTrackRender(const QString& deckId, int bitDepth = 1, int rateMode = 0, double customRate = 48000.0, bool applyDither = true, bool enableDsp = true);
-    Q_INVOKABLE QString startAlbumRender(const QString& folderPath, int bitDepth = 1, int rateMode = 0, double customRate = 48000.0, bool applyDither = true, bool enableDsp = true);
+    Q_INVOKABLE QString startTrackRender(const QString& deckId, int bitDepth = 1, int rateMode = 0, double customRate = 48000.0, bool applyDither = true, bool enableDsp = true, int outputFormat = 0);
+    Q_INVOKABLE QString startAlbumRender(const QString& folderPath, int bitDepth = 1, int rateMode = 0, double customRate = 48000.0, bool applyDither = true, bool enableDsp = true, int outputFormat = 0);
     Q_INVOKABLE void cancelRender();
     Q_INVOKABLE void cancelAllRenders();
     Q_INVOKABLE void resetRenderStatus();

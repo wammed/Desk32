@@ -13,6 +13,7 @@
 #include <atomic>
 
 #include "WavFileWriter.hpp"
+#include "RenderFormatConverter.hpp"
 #include <functional>
 #include "RenderSequenceManager.hpp"
 #include "RenderChain.hpp"
@@ -20,14 +21,9 @@
 #include "core/log/LogService.hpp"
 
 class TestPhase4ExportRender;
+class TestRenderFormatConversion;
 
 namespace desk32::engine::render {
-
-enum class RenderBitDepth {
-    Int16,
-    Int24,
-    Float32
-};
 
 enum class RenderSampleRateMode {
     Original,
@@ -35,6 +31,7 @@ enum class RenderSampleRateMode {
 };
 
 struct RenderSettings {
+    RenderOutputFormat outputFormat = RenderOutputFormat::Wav;
     RenderBitDepth bitDepth = RenderBitDepth::Int24;
     RenderSampleRateMode rateMode = RenderSampleRateMode::Original;
     double targetSampleRate = 48000.0;
@@ -47,12 +44,21 @@ struct RenderSettings {
     bool includeReverb = true;
     bool includeLimiter = true;
 
-    [[nodiscard]] static QString resolveOutputWavFilename(const QString& inputFile) {
+    [[nodiscard]] static QString resolveOutputFilename(const QString& inputFile,
+                                                       RenderOutputFormat format) {
         const QFileInfo fi(inputFile);
-        if (fi.suffix().compare(QStringLiteral("wav"), Qt::CaseInsensitive) == 0) {
-            return fi.fileName();
+        if (format == RenderOutputFormat::Wav) {
+            if (fi.suffix().compare(QStringLiteral("wav"), Qt::CaseInsensitive) == 0) {
+                return fi.fileName();
+            }
+            return fi.completeBaseName() + QStringLiteral(".wav");
         }
-        return fi.completeBaseName() + QStringLiteral(".wav");
+        return fi.completeBaseName() + QStringLiteral(".") +
+               RenderFormatConverter::extensionForFormat(format);
+    }
+
+    [[nodiscard]] static QString resolveOutputWavFilename(const QString& inputFile) {
+        return resolveOutputFilename(inputFile, RenderOutputFormat::Wav);
     }
 };
 
@@ -116,6 +122,8 @@ class RenderEngine : public QObject {
 
 public:
     static constexpr qint64 MAX_CLASSIC_WAV_BYTES = 4294967200LL;
+    static constexpr double kRenderStageProgressWeight = 0.75;
+    static constexpr double kConvertStageProgressWeight = 0.25;
 
     static RenderEngine& instance();
 
@@ -178,6 +186,7 @@ signals:
 
 private:
     friend class ::TestPhase4ExportRender;
+    friend class ::TestRenderFormatConversion;
 
     /// Test-only hook to verify pre-existing collision and containment handling without exposing in public API
     QString enqueueTrackRenderForTesting(const QString& trackPath,
@@ -188,10 +197,19 @@ private:
                                             RenderWorkerState state,
                                             const std::atomic<bool>& cancelFlag)>;
     using TestHookCleanupCallback = std::function<void()>;
+    using TestConvertHook = std::function<bool(int trackIndex,
+                                               const QString& intermediateWavPath,
+                                               const QString& finalOutputPath,
+                                               std::atomic<bool>& cancelFlag,
+                                               QString& outError)>;
 
     void setTestTaskHook(TestTaskHook hook, TestHookCleanupCallback cleanupCb = nullptr);
     void clearTestTaskHook();
     [[nodiscard]] std::shared_ptr<TestTaskHook> getTestTaskHook() const;
+
+    void setTestConvertHook(TestConvertHook hook);
+    void clearTestConvertHook();
+    [[nodiscard]] std::shared_ptr<TestConvertHook> getTestConvertHook() const;
 
     using StatDevResolver = std::function<bool(const QString& path, dev_t& outDev)>;
 
@@ -231,6 +249,7 @@ private:
     mutable std::mutex m_testHookMutex;
     std::shared_ptr<TestTaskHook> m_testTaskHook;
     TestHookCleanupCallback m_testHookCleanupCb;
+    std::shared_ptr<TestConvertHook> m_testConvertHook;
 };
 
 } // namespace desk32::engine::render

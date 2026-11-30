@@ -342,6 +342,7 @@ add_executable(test_phase2_dsp
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp
@@ -405,6 +406,7 @@ add_executable(test_phase3_external_insert
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp
@@ -468,6 +470,7 @@ add_executable(test_phase4_export_render
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp
@@ -575,6 +578,7 @@ add_executable(test_workspace_v381
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp
@@ -640,6 +644,7 @@ add_executable(test_output_device_ui
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp
@@ -728,6 +733,7 @@ add_executable(test_jack_output
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp
@@ -799,6 +805,7 @@ add_executable(test_dsp_presets
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp
@@ -870,6 +877,7 @@ add_executable(test_dsp_preset_state
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp
@@ -941,6 +949,7 @@ add_executable(test_true_peak
     ../src/engine/insert/PipeWireInsertTransport.cpp
     ../src/engine/insert/JackInsertTransport.cpp
     ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
     ../src/engine/render/RenderSequenceManager.cpp
     ../src/engine/session/FolderSession.cpp
     ../src/engine/deck/ReferenceDeck.cpp

@@ -140,6 +140,8 @@ qt_add_executable(desk32
     src/engine/preset/PresetManager.hpp
     src/engine/preset/PresetManager.cpp
     src/engine/render/WavFileWriter.hpp
+    src/engine/render/RenderFormatConverter.hpp
+    src/engine/render/RenderFormatConverter.cpp
     src/engine/render/RenderSequenceManager.hpp
     src/engine/render/RenderSequenceManager.cpp
     src/engine/render/RenderChain.hpp
