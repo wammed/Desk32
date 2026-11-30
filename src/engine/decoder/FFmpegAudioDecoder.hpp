@@ -66,6 +66,8 @@ private:
     int64_t m_currentFrame = 0;
     int64_t m_seekActualFrame = 0;
     bool m_seekPending = false;
+    bool m_hasPendingFrame = false;
+    int m_decodedFrameOffset = 0;
 
     AudioFormatInfo m_formatInfo;
     metadata::TrackMetadata m_metadata;

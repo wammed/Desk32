@@ -4,9 +4,17 @@
 #include <QFile>
 #include <QDir>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <vector>
 #include "engine/decoder/FFmpegAudioDecoder.hpp"
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/samplefmt.h>
+}
 
 using namespace desk32::engine::decoder;
 
@@ -21,10 +29,16 @@ private slots:
     void testInvalidFilesAndErrorResilience();
     void testNonStereoAudioRejectionAud10();
     void testSymlinkRejection();
+    void testLargeFrameWavPackDecodeAndSeek();
+    void testOversizedFrameExceedingFifoCapacity();
     void cleanupTestCase();
 
 private:
     QString createSyntheticWav(double sampleRate, int channels, size_t totalFrames);
+    QString createSyntheticWavPack(int sampleRate, AVSampleFormat sampleFmt,
+                                   int blockFrames, int numBlocks,
+                                   std::vector<double>& outExpectedL,
+                                   std::vector<double>& outExpectedR);
     QString m_testWavPath;
 };
 
@@ -260,6 +274,298 @@ void TestFFmpegDecoder::testSymlinkRejection()
 
     QFile::remove(symPath);
     QFile::remove(stereoPath);
+}
+
+QString TestFFmpegDecoder::createSyntheticWavPack(int sampleRate, AVSampleFormat sampleFmt,
+                                                  int blockFrames, int numBlocks,
+                                                  std::vector<double>& outExpectedL,
+                                                  std::vector<double>& outExpectedR)
+{
+    auto tempFile = std::make_unique<QTemporaryFile>(QDir::tempPath() + "/desk32_test_large_XXXXXX.wv");
+    tempFile->setAutoRemove(false);
+    if (!tempFile->open()) {
+        return QString();
+    }
+    const QString path = tempFile->fileName();
+    tempFile->close();
+
+    AVFormatContext* fmtCtx = nullptr;
+    if (avformat_alloc_output_context2(&fmtCtx, nullptr, "wv", path.toUtf8().constData()) < 0 || !fmtCtx) {
+        QFile::remove(path);
+        return QString();
+    }
+
+    const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_WAVPACK);
+    AVStream* stream = codec ? avformat_new_stream(fmtCtx, codec) : nullptr;
+    AVCodecContext* codecCtx = codec ? avcodec_alloc_context3(codec) : nullptr;
+    AVFrame* frame = av_frame_alloc();
+    AVPacket* pkt = av_packet_alloc();
+
+    auto cleanupEnc = [&]() {
+        if (pkt) av_packet_free(&pkt);
+        if (frame) av_frame_free(&frame);
+        if (codecCtx) avcodec_free_context(&codecCtx);
+        if (fmtCtx) {
+            if (!(fmtCtx->oformat->flags & AVFMT_NOFILE) && fmtCtx->pb) {
+                avio_closep(&fmtCtx->pb);
+            }
+            avformat_free_context(fmtCtx);
+        }
+    };
+
+    if (!codec || !stream || !codecCtx || !frame || !pkt) {
+        cleanupEnc();
+        QFile::remove(path);
+        return QString();
+    }
+
+    codecCtx->sample_rate = sampleRate;
+    codecCtx->sample_fmt = sampleFmt;
+    codecCtx->time_base = AVRational{1, sampleRate};
+    codecCtx->frame_size = blockFrames;
+    av_channel_layout_default(&codecCtx->ch_layout, 2);
+
+    if (avcodec_open2(codecCtx, codec, nullptr) < 0 ||
+        avcodec_parameters_from_context(stream->codecpar, codecCtx) < 0) {
+        cleanupEnc();
+        QFile::remove(path);
+        return QString();
+    }
+    stream->time_base = codecCtx->time_base;
+
+    if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
+        if (avio_open(&fmtCtx->pb, path.toUtf8().constData(), AVIO_FLAG_WRITE) < 0) {
+            cleanupEnc();
+            QFile::remove(path);
+            return QString();
+        }
+    }
+
+    if (avformat_write_header(fmtCtx, nullptr) < 0) {
+        cleanupEnc();
+        QFile::remove(path);
+        return QString();
+    }
+
+    const size_t totalFrames = static_cast<size_t>(blockFrames) * static_cast<size_t>(numBlocks);
+    outExpectedL.clear();
+    outExpectedR.clear();
+    outExpectedL.reserve(totalFrames);
+    outExpectedR.reserve(totalFrames);
+
+    auto drainPackets = [&]() -> bool {
+        while (true) {
+            int ret = avcodec_receive_packet(codecCtx, pkt);
+            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+                return true;
+            }
+            if (ret < 0) {
+                return false;
+            }
+            av_packet_rescale_ts(pkt, codecCtx->time_base, stream->time_base);
+            pkt->stream_index = stream->index;
+            if (av_interleaved_write_frame(fmtCtx, pkt) < 0) {
+                av_packet_unref(pkt);
+                return false;
+            }
+            av_packet_unref(pkt);
+        }
+    };
+
+    int64_t nextPts = 0;
+    for (int b = 0; b < numBlocks; ++b) {
+        av_frame_unref(frame);
+        frame->nb_samples = blockFrames;
+        frame->format = sampleFmt;
+        frame->sample_rate = sampleRate;
+        av_channel_layout_copy(&frame->ch_layout, &codecCtx->ch_layout);
+        if (av_frame_get_buffer(frame, 0) < 0) {
+            cleanupEnc();
+            QFile::remove(path);
+            return QString();
+        }
+        frame->pts = nextPts;
+
+        for (int i = 0; i < blockFrames; ++i) {
+            const int64_t idx = nextPts + i;
+            const double t = static_cast<double>(idx) / static_cast<double>(sampleRate);
+            const double sL = 0.5 * std::sin(2.0 * M_PI * 440.0 * t);
+            const double sR = 0.4 * std::sin(2.0 * M_PI * 660.0 * t);
+
+            if (sampleFmt == AV_SAMPLE_FMT_S16P) {
+                const auto vL = static_cast<int16_t>(std::lround(sL * 32767.0));
+                const auto vR = static_cast<int16_t>(std::lround(sR * 32767.0));
+                reinterpret_cast<int16_t*>(frame->data[0])[i] = vL;
+                reinterpret_cast<int16_t*>(frame->data[1])[i] = vR;
+                outExpectedL.push_back(static_cast<double>(vL) / 32768.0);
+                outExpectedR.push_back(static_cast<double>(vR) / 32768.0);
+            } else if (sampleFmt == AV_SAMPLE_FMT_FLTP) {
+                const float vL = static_cast<float>(sL);
+                const float vR = static_cast<float>(sR);
+                reinterpret_cast<float*>(frame->data[0])[i] = vL;
+                reinterpret_cast<float*>(frame->data[1])[i] = vR;
+                outExpectedL.push_back(static_cast<double>(vL));
+                outExpectedR.push_back(static_cast<double>(vR));
+            } else {
+                cleanupEnc();
+                QFile::remove(path);
+                return QString();
+            }
+        }
+
+        nextPts += blockFrames;
+        if (avcodec_send_frame(codecCtx, frame) < 0 || !drainPackets()) {
+            cleanupEnc();
+            QFile::remove(path);
+            return QString();
+        }
+    }
+
+    if (avcodec_send_frame(codecCtx, nullptr) < 0 || !drainPackets() ||
+        av_write_trailer(fmtCtx) < 0) {
+        cleanupEnc();
+        QFile::remove(path);
+        return QString();
+    }
+
+    cleanupEnc();
+    return path;
+}
+
+void TestFFmpegDecoder::testLargeFrameWavPackDecodeAndSeek()
+{
+    // Regression test for >8,192-sample frames (matching Desk32 44.1kHz WavPack: 22,050 samples/block)
+    constexpr int kSampleRate = 44100;
+    constexpr int kBlockFrames = 22050;
+    constexpr int kNumBlocks = 4;
+    constexpr size_t kTotalFrames = static_cast<size_t>(kBlockFrames) * static_cast<size_t>(kNumBlocks);
+
+    std::vector<double> expectedL;
+    std::vector<double> expectedR;
+    const QString wvPath = createSyntheticWavPack(
+        kSampleRate, AV_SAMPLE_FMT_S16P, kBlockFrames, kNumBlocks, expectedL, expectedR);
+    QVERIFY(!wvPath.isEmpty());
+
+    FFmpegAudioDecoder decoder;
+    QVERIFY2(decoder.open(wvPath.toStdString()), decoder.lastError().c_str());
+    QCOMPARE(decoder.formatInfo().sampleRate, static_cast<double>(kSampleRate));
+    QCOMPARE(decoder.formatInfo().channels, 2u);
+
+    std::vector<double> actualL(kTotalFrames + 4096, 0.0);
+    std::vector<double> actualR(kTotalFrames + 4096, 0.0);
+    size_t totalRead = 0;
+    while (totalRead < actualL.size()) {
+        const size_t n = decoder.readFrames(
+            actualL.data() + totalRead,
+            actualR.data() + totalRead,
+            1024);
+        if (n == 0) break;
+        totalRead += n;
+    }
+
+    QVERIFY(!decoder.hasDecodeError());
+    QCOMPARE(totalRead, kTotalFrames);
+    QCOMPARE(decoder.currentFrame(), static_cast<int64_t>(kTotalFrames));
+
+    double maxErrL = 0.0;
+    double maxErrR = 0.0;
+    for (size_t i = 0; i < kTotalFrames; ++i) {
+        maxErrL = std::max(maxErrL, std::abs(actualL[i] - expectedL[i]));
+        maxErrR = std::max(maxErrR, std::abs(actualR[i] - expectedR[i]));
+    }
+    QVERIFY2(maxErrL < 1e-12, qPrintable(QString("L channel mismatch: maxErr=%1").arg(maxErrL)));
+    QVERIFY2(maxErrR < 1e-12, qPrintable(QString("R channel mismatch: maxErr=%1").arg(maxErrR)));
+
+    // Verify seek to exact block boundary (2 * 22,050 = 44,100) preserves best_effort_timestamp landing & audio
+    constexpr int64_t kSeekTarget = 2 * kBlockFrames;
+    QVERIFY(decoder.seek(kSeekTarget));
+    std::vector<double> seekL(4096, 0.0);
+    std::vector<double> seekR(4096, 0.0);
+    const size_t firstRead = decoder.readFrames(seekL.data(), seekR.data(), 2048);
+    QCOMPARE(firstRead, size_t(2048));
+    QCOMPARE(decoder.lastSeekActualFrame(), kSeekTarget);
+    QCOMPARE(decoder.currentFrame(), kSeekTarget + 2048);
+    for (size_t i = 0; i < firstRead; ++i) {
+        const size_t idx = static_cast<size_t>(kSeekTarget) + i;
+        QVERIFY(std::abs(seekL[i] - expectedL[idx]) < 1e-12);
+        QVERIFY(std::abs(seekR[i] - expectedR[idx]) < 1e-12);
+    }
+
+    decoder.close();
+    QFile::remove(wvPath);
+}
+
+void TestFFmpegDecoder::testOversizedFrameExceedingFifoCapacity()
+{
+    // Frame size (80,000 samples) strictly exceeds FIFO_CAPACITY (65,536),
+    // exercising multi-call pending frame resumption without truncation or loss.
+    constexpr int kSampleRate = 192000;
+    constexpr int kBlockFrames = 80000;
+    constexpr int kNumBlocks = 2;
+    constexpr size_t kTotalFrames = static_cast<size_t>(kBlockFrames) * static_cast<size_t>(kNumBlocks);
+
+    std::vector<double> expectedL;
+    std::vector<double> expectedR;
+    const QString wvPath = createSyntheticWavPack(
+        kSampleRate, AV_SAMPLE_FMT_FLTP, kBlockFrames, kNumBlocks, expectedL, expectedR);
+    QVERIFY(!wvPath.isEmpty());
+
+    FFmpegAudioDecoder decoder;
+    QVERIFY2(decoder.open(wvPath.toStdString()), decoder.lastError().c_str());
+
+    std::vector<double> actualL(kTotalFrames + 4096, 0.0);
+    std::vector<double> actualR(kTotalFrames + 4096, 0.0);
+    size_t totalRead = 0;
+    while (totalRead < actualL.size()) {
+        const size_t n = decoder.readFrames(
+            actualL.data() + totalRead,
+            actualR.data() + totalRead,
+            4096);
+        if (n == 0) break;
+        totalRead += n;
+    }
+
+    QVERIFY(!decoder.hasDecodeError());
+    QCOMPARE(totalRead, kTotalFrames);
+    QCOMPARE(decoder.currentFrame(), static_cast<int64_t>(kTotalFrames));
+
+    double maxErrL = 0.0;
+    double maxErrR = 0.0;
+    for (size_t i = 0; i < kTotalFrames; ++i) {
+        maxErrL = std::max(maxErrL, std::abs(actualL[i] - expectedL[i]));
+        maxErrR = std::max(maxErrR, std::abs(actualR[i] - expectedR[i]));
+    }
+    QVERIFY2(maxErrL < 1e-6, qPrintable(QString("L channel mismatch: maxErr=%1").arg(maxErrL)));
+    QVERIFY2(maxErrR < 1e-6, qPrintable(QString("R channel mismatch: maxErr=%1").arg(maxErrR)));
+
+    // Seek while a partially consumed (>65,536) frame is still pending in the decoder
+    QVERIFY(decoder.seek(0));
+    std::vector<double> tmpL(4096, 0.0);
+    std::vector<double> tmpR(4096, 0.0);
+    QCOMPARE(decoder.readFrames(tmpL.data(), tmpR.data(), 4096), size_t(4096));
+
+    QVERIFY(decoder.seek(kBlockFrames));
+    size_t tailRead = 0;
+    std::vector<double> tailL(kBlockFrames + 1024, 0.0);
+    std::vector<double> tailR(kBlockFrames + 1024, 0.0);
+    while (tailRead < tailL.size()) {
+        const size_t n = decoder.readFrames(
+            tailL.data() + tailRead,
+            tailR.data() + tailRead,
+            4096);
+        if (n == 0) break;
+        tailRead += n;
+    }
+    QCOMPARE(decoder.lastSeekActualFrame(), static_cast<int64_t>(kBlockFrames));
+    QCOMPARE(tailRead, static_cast<size_t>(kBlockFrames));
+    for (size_t i = 0; i < tailRead; ++i) {
+        const size_t idx = static_cast<size_t>(kBlockFrames) + i;
+        QVERIFY(std::abs(tailL[i] - expectedL[idx]) < 1e-6);
+        QVERIFY(std::abs(tailR[i] - expectedR[idx]) < 1e-6);
+    }
+
+    decoder.close();
+    QFile::remove(wvPath);
 }
 
 void TestFFmpegDecoder::cleanupTestCase()

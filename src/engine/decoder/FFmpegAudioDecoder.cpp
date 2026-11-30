@@ -51,6 +51,10 @@ void FFmpegAudioDecoder::cleanup()
     m_fifoWritePos = 0;
     m_audioStreamIndex = -1;
     m_currentFrame = 0;
+    m_seekActualFrame = 0;
+    m_seekPending = false;
+    m_hasPendingFrame = false;
+    m_decodedFrameOffset = 0;
     m_isOpen = false;
     m_hasDecodeError = false;
 }
@@ -253,128 +257,189 @@ void FFmpegAudioDecoder::extractMetadata()
 
 bool FFmpegAudioDecoder::decodeNextPacket()
 {
+    static constexpr size_t MAX_SWR_CHUNK_FRAMES = 8192;
+
     while (true) {
-        int ret = avcodec_receive_frame(m_codecCtx, m_decodedFrame);
-        if (ret == 0) {
-            // Successfully retrieved a decoded frame. Convert to planar double without heap allocation.
-            const int inSamples = m_decodedFrame->nb_samples;
-            if (inSamples <= 0) continue;
-
-            if (m_seekPending) {
-                if (m_decodedFrame->best_effort_timestamp != AV_NOPTS_VALUE &&
-                    m_audioStreamIndex >= 0 && m_formatInfo.sampleRate > 0.0) {
-                    AVStream* st = m_formatCtx->streams[m_audioStreamIndex];
-                    const int64_t ptsFrame = av_rescale_q(
-                        m_decodedFrame->best_effort_timestamp,
-                        st->time_base,
-                        AVRational{1, static_cast<int>(m_formatInfo.sampleRate)}
-                    );
-                    m_seekActualFrame = std::max<int64_t>(0, ptsFrame);
-                    m_currentFrame = m_seekActualFrame;
-                }
-                m_seekPending = false;
+        // Compact FIFO if read pointer has advanced
+        if (m_fifoReadPos > 0) {
+            const size_t unread = (m_fifoWritePos > m_fifoReadPos) ? (m_fifoWritePos - m_fifoReadPos) : 0;
+            if (unread > 0) {
+                std::memmove(m_fifoL.data(), m_fifoL.data() + m_fifoReadPos, unread * sizeof(double));
+                std::memmove(m_fifoR.data(), m_fifoR.data() + m_fifoReadPos, unread * sizeof(double));
             }
+            m_fifoReadPos = 0;
+            m_fifoWritePos = unread;
+        }
 
-            // Compact FIFO if read pointer has advanced
-            if (m_fifoReadPos > 0) {
-                size_t unread = (m_fifoWritePos > m_fifoReadPos) ? (m_fifoWritePos - m_fifoReadPos) : 0;
-                if (unread > 0) {
-                    std::memmove(m_fifoL.data(), m_fifoL.data() + m_fifoReadPos, unread * sizeof(double));
-                    std::memmove(m_fifoR.data(), m_fifoR.data() + m_fifoReadPos, unread * sizeof(double));
+        if (m_fifoWritePos >= FIFO_CAPACITY) {
+            return true; // FIFO full; preserve any pending frame without pulling a new one
+        }
+
+        if (!m_hasPendingFrame) {
+            int ret = avcodec_receive_frame(m_codecCtx, m_decodedFrame);
+            if (ret == 0) {
+                if (m_decodedFrame->nb_samples <= 0) {
+                    av_frame_unref(m_decodedFrame);
+                    continue;
                 }
-                m_fifoReadPos = 0;
-                m_fifoWritePos = unread;
-            }
 
-            size_t availableCapacity = (FIFO_CAPACITY > m_fifoWritePos) ? (FIFO_CAPACITY - m_fifoWritePos) : 0;
+                if (m_seekPending) {
+                    if (m_decodedFrame->best_effort_timestamp != AV_NOPTS_VALUE &&
+                        m_audioStreamIndex >= 0 && m_formatInfo.sampleRate > 0.0) {
+                        AVStream* st = m_formatCtx->streams[m_audioStreamIndex];
+                        const int64_t ptsFrame = av_rescale_q(
+                            m_decodedFrame->best_effort_timestamp,
+                            st->time_base,
+                            AVRational{1, static_cast<int>(m_formatInfo.sampleRate)}
+                        );
+                        m_seekActualFrame = std::max<int64_t>(0, ptsFrame);
+                        m_currentFrame = m_seekActualFrame;
+                    }
+                    m_seekPending = false;
+                }
+
+                m_hasPendingFrame = true;
+                m_decodedFrameOffset = 0;
+            } else if (ret == AVERROR_EOF) {
+                return false; // Normal end of stream
+            } else if (ret == AVERROR(EAGAIN)) {
+                // Need to feed more packets to decoder
+                const auto tReadStart = std::chrono::steady_clock::now();
+                int readRet = av_read_frame(m_formatCtx, m_packet);
+                const auto tReadEnd = std::chrono::steady_clock::now();
+                const uint64_t readNs = static_cast<uint64_t>(std::max<int64_t>(
+                    0, std::chrono::duration_cast<std::chrono::nanoseconds>(tReadEnd - tReadStart).count()));
+                m_lastReadPacketNs = readNs;
+                if (readNs > m_maxReadPacketNs) {
+                    m_maxReadPacketNs = readNs;
+                }
+                m_totalReadPacketNs += readNs;
+
+                if (readRet == AVERROR_EOF) {
+                    // Flush decoder on normal EOF
+                    avcodec_send_packet(m_codecCtx, nullptr);
+                    continue;
+                }
+                if (readRet < 0) {
+                    char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
+                    av_strerror(readRet, errBuf, sizeof(errBuf));
+                    m_hasDecodeError = true;
+                    m_lastError = std::string("Unrecoverable mid-stream read error: ") + errBuf;
+                    return false;
+                }
+
+                if (m_packet->stream_index == m_audioStreamIndex) {
+                    int sendRet = avcodec_send_packet(m_codecCtx, m_packet);
+                    if (sendRet < 0 && sendRet != AVERROR(EAGAIN) && sendRet != AVERROR_EOF) {
+                        char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
+                        av_strerror(sendRet, errBuf, sizeof(errBuf));
+                        av_packet_unref(m_packet);
+                        m_hasDecodeError = true;
+                        m_lastError = std::string("Unrecoverable mid-stream packet decode error: ") + errBuf;
+                        return false;
+                    }
+                }
+                av_packet_unref(m_packet);
+                continue;
+            } else {
+                // Unrecoverable decode error
+                char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
+                av_strerror(ret, errBuf, sizeof(errBuf));
+                m_hasDecodeError = true;
+                m_lastError = std::string("Unrecoverable mid-stream decode error: ") + errBuf;
+                return false;
+            }
+        }
+
+        // Convert pending decoded frame to planar double without heap allocation.
+        const AVSampleFormat frameFmt = (m_decodedFrame->format != AV_SAMPLE_FMT_NONE)
+            ? static_cast<AVSampleFormat>(m_decodedFrame->format)
+            : m_codecCtx->sample_fmt;
+        const int bytesPerSample = av_get_bytes_per_sample(frameFmt);
+        const int channels = (m_decodedFrame->ch_layout.nb_channels > 0)
+            ? m_decodedFrame->ch_layout.nb_channels
+            : m_codecCtx->ch_layout.nb_channels;
+        const bool isPlanar = (av_sample_fmt_is_planar(frameFmt) != 0);
+
+        if (bytesPerSample <= 0 || channels != 2 || !m_decodedFrame->data[0] ||
+            (isPlanar && !m_decodedFrame->data[1])) {
+            av_frame_unref(m_decodedFrame);
+            m_hasPendingFrame = false;
+            m_decodedFrameOffset = 0;
+            m_hasDecodeError = true;
+            m_lastError = "Invalid decoded audio frame format or channel layout";
+            return false;
+        }
+
+        size_t totalConverted = 0;
+        const int totalFrameSamples = m_decodedFrame->nb_samples;
+
+        while (m_decodedFrameOffset < totalFrameSamples) {
+            const size_t availableCapacity = (FIFO_CAPACITY > m_fifoWritePos)
+                ? (FIFO_CAPACITY - m_fifoWritePos)
+                : 0;
             if (availableCapacity == 0) {
-                av_frame_unref(m_decodedFrame);
-                return true; // FIFO full
+                break; // FIFO full; resume remaining samples on next decodeNextPacket() call
             }
 
-            int outCapacity = static_cast<int>(std::min(availableCapacity, size_t(8192)));
+            const size_t remainingSamples = static_cast<size_t>(totalFrameSamples - m_decodedFrameOffset);
+            const int chunkSamples = static_cast<int>(std::min(
+                remainingSamples,
+                std::min(availableCapacity, MAX_SWR_CHUNK_FRAMES)
+            ));
+
+            const uint8_t* inData[2] = {nullptr, nullptr};
+            if (isPlanar) {
+                const size_t planeByteOffset =
+                    static_cast<size_t>(m_decodedFrameOffset) * static_cast<size_t>(bytesPerSample);
+                inData[0] = m_decodedFrame->data[0] + planeByteOffset;
+                inData[1] = m_decodedFrame->data[1] + planeByteOffset;
+            } else {
+                const size_t packedByteOffset =
+                    static_cast<size_t>(m_decodedFrameOffset) *
+                    static_cast<size_t>(channels) *
+                    static_cast<size_t>(bytesPerSample);
+                inData[0] = m_decodedFrame->data[0] + packedByteOffset;
+            }
+
             uint8_t* outData[2] = {
                 reinterpret_cast<uint8_t*>(m_fifoL.data() + m_fifoWritePos),
                 reinterpret_cast<uint8_t*>(m_fifoR.data() + m_fifoWritePos)
             };
 
-            int convertedFrames = swr_convert(
+            const int convertedFrames = swr_convert(
                 m_swrCtx,
                 outData,
-                outCapacity,
-                const_cast<const uint8_t**>(m_decodedFrame->data),
-                inSamples
+                chunkSamples,
+                inData,
+                chunkSamples
             );
 
             if (convertedFrames < 0) {
                 av_frame_unref(m_decodedFrame);
+                m_hasPendingFrame = false;
+                m_decodedFrameOffset = 0;
                 m_hasDecodeError = true;
                 m_lastError = "Sample conversion error during mid-stream decode";
                 return false;
             }
 
-            av_frame_unref(m_decodedFrame);
-
+            m_decodedFrameOffset += chunkSamples;
             if (convertedFrames > 0) {
                 m_fifoWritePos += static_cast<size_t>(convertedFrames);
-                return true;
+                totalConverted += static_cast<size_t>(convertedFrames);
             }
-            continue;
         }
 
-        if (ret == AVERROR_EOF) {
-            return false; // Normal end of stream
+        if (m_decodedFrameOffset >= totalFrameSamples) {
+            av_frame_unref(m_decodedFrame);
+            m_hasPendingFrame = false;
+            m_decodedFrameOffset = 0;
         }
 
-        if (ret == AVERROR(EAGAIN)) {
-            // Need to feed more packets to decoder
-            const auto tReadStart = std::chrono::steady_clock::now();
-            int readRet = av_read_frame(m_formatCtx, m_packet);
-            const auto tReadEnd = std::chrono::steady_clock::now();
-            const uint64_t readNs = static_cast<uint64_t>(std::max<int64_t>(
-                0, std::chrono::duration_cast<std::chrono::nanoseconds>(tReadEnd - tReadStart).count()));
-            m_lastReadPacketNs = readNs;
-            if (readNs > m_maxReadPacketNs) {
-                m_maxReadPacketNs = readNs;
-            }
-            m_totalReadPacketNs += readNs;
-
-            if (readRet == AVERROR_EOF) {
-                // Flush decoder on normal EOF
-                avcodec_send_packet(m_codecCtx, nullptr);
-                continue;
-            }
-            if (readRet < 0) {
-                char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
-                av_strerror(readRet, errBuf, sizeof(errBuf));
-                m_hasDecodeError = true;
-                m_lastError = std::string("Unrecoverable mid-stream read error: ") + errBuf;
-                return false;
-            }
-
-            if (m_packet->stream_index == m_audioStreamIndex) {
-                int sendRet = avcodec_send_packet(m_codecCtx, m_packet);
-                if (sendRet < 0 && sendRet != AVERROR(EAGAIN) && sendRet != AVERROR_EOF) {
-                    char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
-                    av_strerror(sendRet, errBuf, sizeof(errBuf));
-                    av_packet_unref(m_packet);
-                    m_hasDecodeError = true;
-                    m_lastError = std::string("Unrecoverable mid-stream packet decode error: ") + errBuf;
-                    return false;
-                }
-            }
-            av_packet_unref(m_packet);
-            continue;
+        if (totalConverted > 0 || m_hasPendingFrame) {
+            return true;
         }
-
-        // Unrecoverable decode error
-        {
-            char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
-            av_strerror(ret, errBuf, sizeof(errBuf));
-            m_hasDecodeError = true;
-            m_lastError = std::string("Unrecoverable mid-stream decode error: ") + errBuf;
-        }
-        return false;
     }
 }
 
@@ -424,6 +489,11 @@ bool FFmpegAudioDecoder::seek(int64_t targetFrame)
     }
 
     avcodec_flush_buffers(m_codecCtx);
+    if (m_hasPendingFrame && m_decodedFrame) {
+        av_frame_unref(m_decodedFrame);
+    }
+    m_hasPendingFrame = false;
+    m_decodedFrameOffset = 0;
     m_hasDecodeError = false;
     m_fifoReadPos = 0;
     m_fifoWritePos = 0;
