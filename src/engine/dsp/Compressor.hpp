@@ -137,6 +137,7 @@ public:
             m_envelope = (1.0 - p->attackAlpha) * peak + p->attackAlpha * m_envelope;
         } else {
             m_envelope = (1.0 - p->releaseAlpha) * peak + p->releaseAlpha * m_envelope;
+            if (m_envelope < 1e-100) m_envelope = 0.0;
         }
 
         const double envDb = (m_envelope > 1e-9) ? 20.0 * std::log10(m_envelope) : -180.0;

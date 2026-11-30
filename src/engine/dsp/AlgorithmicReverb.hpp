@@ -97,7 +97,9 @@ public:
         inline double process(double input) noexcept {
             const double output = buffer[index];
             filterStore = (output * (1.0 - damp)) + (filterStore * damp);
-            const double newVal = input + (filterStore * feedback);
+            if (std::abs(filterStore) < 1e-100) filterStore = 0.0;
+            double newVal = input + (filterStore * feedback);
+            if (std::abs(newVal) < 1e-100) newVal = 0.0;
             const double diff = (newVal * newVal) - (output * output);
             energy += diff;
             if (energy < 1e-15 || !std::isfinite(energy)) {
@@ -111,7 +113,9 @@ public:
         inline double process(double input, double fb, double d) noexcept {
             const double output = buffer[index];
             filterStore = (output * (1.0 - d)) + (filterStore * d);
-            const double newVal = input + (filterStore * fb);
+            if (std::abs(filterStore) < 1e-100) filterStore = 0.0;
+            double newVal = input + (filterStore * fb);
+            if (std::abs(newVal) < 1e-100) newVal = 0.0;
             const double diff = (newVal * newVal) - (output * output);
             energy += diff;
             if (energy < 1e-15 || !std::isfinite(energy)) {
@@ -162,7 +166,8 @@ public:
 
         inline double process(double input) noexcept {
             const double bufOut = buffer[index];
-            const double newVal = input + (bufOut * feedback);
+            double newVal = input + (bufOut * feedback);
+            if (std::abs(newVal) < 1e-100) newVal = 0.0;
             // True unity-gain Schroeder allpass: |H(e^jw)| == 1 across all frequencies
             const double output = bufOut - (newVal * feedback);
             const double diff = (newVal * newVal) - (bufOut * bufOut);
@@ -583,6 +588,8 @@ public:
             left += outCombL * p->wet;
             right += outCombR * p->wet;
         }
+        if (std::abs(left) < 1e-100) left = 0.0;
+        if (std::abs(right) < 1e-100) right = 0.0;
     }
 
 private:

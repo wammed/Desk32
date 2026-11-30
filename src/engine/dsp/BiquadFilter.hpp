@@ -231,6 +231,10 @@ public:
         double output = m_b0 * input + m_z1;
         m_z1 = m_b1 * input - m_a1 * output + m_z2;
         m_z2 = m_b2 * input - m_a2 * output;
+        // Flush near-zero filter states (~-2000 dBFS) to prevent IEEE-754 float64 subnormal
+        // limit cycles on silent/decaying audio (which otherwise trigger ~100-cycle CPU microcode assists).
+        if (std::abs(m_z1) < 1e-100) m_z1 = 0.0;
+        if (std::abs(m_z2) < 1e-100) m_z2 = 0.0;
         return output;
     }
 

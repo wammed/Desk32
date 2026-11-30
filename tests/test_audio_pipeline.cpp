@@ -2239,10 +2239,11 @@ void TestAudioPipeline::testAudioThreadRealtimeLogQueueSafetyAndIntegrity()
 void TestAudioPipeline::testAudioThreadLatencyDistribution()
 {
     // P0-23 Phase D (D-4): Audio Thread Latency Profiling at 48 kHz and 192 kHz.
-    // Under Sanitizers (TSan/ASan/UBSan), full measurement, RT-safety assertions, statistical sanity checks,
-    // and diagnostic reporting remain active, while wall-clock deadline enforcement is reserved for uninstrumented builds.
+    // Under Sanitizers (TSan/ASan/UBSan) or unoptimized Debug (-O0) builds, full measurement,
+    // RT-safety assertions, statistical sanity checks, and diagnostic reporting remain active,
+    // while 100,000-block runs and wall-clock deadline enforcement are reserved for optimized Release builds.
     auto runProfile = [](double sampleRateHz, size_t frames, int64_t deadlineNanos) {
-#if DESK32_ANY_SANITIZER
+#if DESK32_ANY_SANITIZER || !defined(NDEBUG)
         const size_t numBlocks = 5000;
 #else
         const size_t numBlocks = 100000;
@@ -2322,6 +2323,8 @@ void TestAudioPipeline::testAudioThreadLatencyDistribution()
                                   .arg(static_cast<qulonglong>(frames));
 #if DESK32_ANY_SANITIZER
         qDebug().noquote() << "Mode           : Diagnostic Only (Sanitizer Instrumentation Active)";
+#elif !defined(NDEBUG)
+        qDebug().noquote() << "Mode           : Diagnostic Only (Unoptimized Debug Build)";
 #endif
         qDebug().noquote() << "========================================================";
         qDebug().noquote() << QString("Sample Count   : %1 blocks").arg(static_cast<qlonglong>(numBlocks));
@@ -2358,8 +2361,9 @@ void TestAudioPipeline::testAudioThreadLatencyDistribution()
         QVERIFY(p99Ns <= p999Ns);
         QVERIFY(p999Ns <= maxNs);
 
-        // Absolute wall-clock deadline verification (enforced in uninstrumented builds; not meaningful under TSan/ASan/UBSan overhead)
-#if !DESK32_ANY_SANITIZER
+        // Absolute wall-clock deadline verification (enforced in optimized uninstrumented Release builds;
+        // not meaningful under TSan/ASan/UBSan or unoptimized Debug -O0 overhead on shared CI runners)
+#if !DESK32_ANY_SANITIZER && defined(NDEBUG)
         QVERIFY(marginP999Ns > 0);
         QVERIFY(p999Ns < deadlineNanos);
 #endif
