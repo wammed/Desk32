@@ -178,6 +178,7 @@ qt_add_qml_module(desk32
         qml/views/LogView.qml
         qml/views/SettingsView.qml
     RESOURCES
+        images/Desk32-Banner.jpeg
         images/Desk32-Icon.svg
         images/Desk32-Blur.png
         resources/ui/brushed_metal_tile.png

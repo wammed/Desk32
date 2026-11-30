@@ -639,6 +639,7 @@ Item {
 
                     // Recessed Deep Glass CRT/OLED Monitor Frame
                     Rectangle {
+                        id: mainMonitorScreen
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         radius: 6
@@ -1479,6 +1480,88 @@ Item {
                                         font.pixelSize: 10
                                         font.bold: true
                                         color: "#73D8EC"
+                                    }
+                                }
+                            }
+                        }
+
+                        // Startup Logo Overlay (2026-11-30 decision):
+                        // Non-blocking, input-transparent 3.0s logo inside Main Monitor area
+                        // (hold 1.5s, fade out 1.5s -> 3.0s, then unload completely).
+                        Loader {
+                            id: startupLogoLoader
+                            objectName: "startupLogoLoader"
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            z: 50
+                            active: true
+                            enabled: false
+
+                            sourceComponent: Item {
+                                id: startupLogoOverlay
+                                objectName: "startupLogoOverlay"
+                                anchors.fill: parent
+                                enabled: false
+                                opacity: 1.0
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 4
+                                    gradient: Gradient {
+                                        GradientStop { position: 0.0; color: "#15171c" }
+                                        GradientStop { position: 0.5; color: "#17191e" }
+                                        GradientStop { position: 1.0; color: "#121317" }
+                                    }
+                                }
+
+                                Image {
+                                    id: startupLogoImage
+                                    objectName: "startupLogoImage"
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    source: "qrc:/Desk32/images/Desk32-Banner.jpeg"
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                    mipmap: true
+                                    asynchronous: false
+
+                                    // Subtle edge feathering so banner blends seamlessly into dark OLED frame
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: (parent.height - parent.paintedHeight) * 0.5
+                                        width: parent.paintedWidth
+                                        height: Math.min(28, parent.paintedHeight * 0.06)
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: "#ff16181d" }
+                                            GradientStop { position: 1.0; color: "#0016181d" }
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: (parent.height + parent.paintedHeight) * 0.5 - height
+                                        width: parent.paintedWidth
+                                        height: Math.min(28, parent.paintedHeight * 0.06)
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: "#00131419" }
+                                            GradientStop { position: 1.0; color: "#ff131419" }
+                                        }
+                                    }
+                                }
+
+                                SequentialAnimation {
+                                    id: startupLogoAnim
+                                    running: true
+                                    PauseAnimation { duration: 1500 }
+                                    NumberAnimation {
+                                        target: startupLogoOverlay
+                                        property: "opacity"
+                                        from: 1.0
+                                        to: 0.0
+                                        duration: 1500
+                                        easing.type: Easing.InOutQuad
+                                    }
+                                    onFinished: {
+                                        startupLogoLoader.active = false
                                     }
                                 }
                             }
