@@ -1682,7 +1682,7 @@ Item {
     FileDialog {
         id: importAudioFileDlg
         title: qsTr("Import Audio File to Open Workspace (SHA-256 Verified)")
-        nameFilters: ["Audio Files (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac)", "All Files (*)"]
+        nameFilters: ["Audio Files (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac *.wv)", "All Files (*)"]
         onAccepted: {
             var p = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
             if (p.length > 0) {

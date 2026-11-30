@@ -4631,9 +4631,9 @@ bool EngineController::startFolderSession(const QString &deckId,
   if (fileNames.isEmpty()) {
     QStringList nameFilters;
     nameFilters << "*.flac" << "*.wav" << "*.mp3" << "*.ogg" << "*.opus"
-                << "*.aac" << "*.m4a" << "*.aif" << "*.aiff"
+                << "*.aac" << "*.m4a" << "*.aif" << "*.aiff" << "*.wv"
                 << "*.FLAC" << "*.WAV" << "*.MP3" << "*.OGG" << "*.OPUS"
-                << "*.AAC" << "*.M4A" << "*.AIF" << "*.AIFF";
+                << "*.AAC" << "*.M4A" << "*.AIF" << "*.AIFF" << "*.WV";
     QFileInfoList entries = dir.entryInfoList(nameFilters, QDir::Files);
     for (const auto &fi : entries) {
       if (fi.fileName().startsWith(QStringLiteral(".desk32"))) {

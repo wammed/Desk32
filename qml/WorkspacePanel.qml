@@ -234,7 +234,7 @@ Rectangle {
     FileDialog {
         id: importFileDialog
         title: qsTr("Import Audio File into Workspace")
-        nameFilters: [qsTr("Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac)"), qsTr("All Files (*)")]
+        nameFilters: [qsTr("Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac *.wv)"), qsTr("All Files (*)")]
         onAccepted: {
             var p = wsRoot.stripFileScheme(selectedFile)
             var res = WorkspaceManager.importFileFromUi(p, "")

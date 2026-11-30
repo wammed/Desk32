@@ -427,32 +427,34 @@ TagWriteStatus MetadataReader::writeProvenanceTags(const std::string& path,
         return TagWriteStatus::UnsupportedFormat;
     }
 
-    TagLib::FileRef ref(path.c_str(), false);
-    if (ref.isNull() || !ref.file()) {
-        return TagWriteStatus::OpenFailed;
-    }
-
-    TagLib::PropertyMap props = ref.properties();
-    props.replace(TagLib::String(TrackMetadata::KEY_MARKER, TagLib::String::UTF8),
-                  TagLib::StringList(TagLib::String(marker, TagLib::String::UTF8)));
-    props.replace(TagLib::String(TrackMetadata::KEY_ORIG_PATH, TagLib::String::UTF8),
-                  TagLib::StringList(TagLib::String(originalPath, TagLib::String::UTF8)));
-    props.replace(TagLib::String(TrackMetadata::KEY_COPY_TIME, TagLib::String::UTF8),
-                  TagLib::StringList(TagLib::String(copyTimestampIso, TagLib::String::UTF8)));
-    props.replace(TagLib::String(TrackMetadata::KEY_ORIG_SHA256, TagLib::String::UTF8),
-                  TagLib::StringList(TagLib::String(originalSha256, TagLib::String::UTF8)));
-
-    const TagLib::PropertyMap unsup = ref.setProperties(props);
-    for (auto it = unsup.begin(); it != unsup.end(); ++it) {
-        const std::string k = toUpperAscii(it->first.to8Bit(true));
-        if (isProvenanceKeyUpper(k)) {
-            return TagWriteStatus::UnsupportedFormat;
+    {
+        TagLib::FileRef ref(path.c_str(), false);
+        if (ref.isNull() || !ref.file()) {
+            return TagWriteStatus::OpenFailed;
         }
-    }
 
-    if (!ref.save()) {
-        return TagWriteStatus::SaveFailed;
-    }
+        TagLib::PropertyMap props = ref.properties();
+        props.replace(TagLib::String(TrackMetadata::KEY_MARKER, TagLib::String::UTF8),
+                      TagLib::StringList(TagLib::String(marker, TagLib::String::UTF8)));
+        props.replace(TagLib::String(TrackMetadata::KEY_ORIG_PATH, TagLib::String::UTF8),
+                      TagLib::StringList(TagLib::String(originalPath, TagLib::String::UTF8)));
+        props.replace(TagLib::String(TrackMetadata::KEY_COPY_TIME, TagLib::String::UTF8),
+                      TagLib::StringList(TagLib::String(copyTimestampIso, TagLib::String::UTF8)));
+        props.replace(TagLib::String(TrackMetadata::KEY_ORIG_SHA256, TagLib::String::UTF8),
+                      TagLib::StringList(TagLib::String(originalSha256, TagLib::String::UTF8)));
+
+        const TagLib::PropertyMap unsup = ref.setProperties(props);
+        for (auto it = unsup.begin(); it != unsup.end(); ++it) {
+            const std::string k = toUpperAscii(it->first.to8Bit(true));
+            if (isProvenanceKeyUpper(k)) {
+                return TagWriteStatus::UnsupportedFormat;
+            }
+        }
+
+        if (!ref.save()) {
+            return TagWriteStatus::SaveFailed;
+        }
+    } // Close & flush TagLib FileRef before read-back verification (required for buffered writers e.g. WavPack APEv2)
 
     // Read-back verify strictly read-only
     const TrackMetadata verified = parseTags(path);

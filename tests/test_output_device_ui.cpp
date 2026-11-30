@@ -45,6 +45,7 @@ private slots:
     void testSettingsManagerPersistenceAndIntegration();
     void testDeckStateContractFolderSessionAndSeek();
     void testWorkspaceViewDeckSelectionLockAndFolderDiscard();
+    void testWavPackFolderSessionAndWorkspaceFolderImport();
     void testMainQmlCompilesWithOutputDevicePanel();
 
 private:
@@ -567,6 +568,66 @@ void TestOutputDeviceUi::testWorkspaceViewDeckSelectionLockAndFolderDiscard()
     QFile::remove(wsSymWav);
 
     ctrl.setDeckLocked(QStringLiteral("C"), false);
+    ws.resetForTesting();
+}
+
+void TestOutputDeviceUi::testWavPackFolderSessionAndWorkspaceFolderImport()
+{
+    const QString wvDir = m_tempDir->path() + QStringLiteral("/wv_filter_test");
+    QVERIFY(QDir().mkpath(wvDir));
+
+    const QStringList wvNames = {QStringLiteral("01_track.wv"), QStringLiteral("02_TRACK.WV")};
+    for (const QString& name : wvNames) {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"),
+                 {QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("lavfi"),
+                  QStringLiteral("-i"), QStringLiteral("sine=frequency=440:sample_rate=44100:duration=1"),
+                  QStringLiteral("-ac"), QStringLiteral("2"),
+                  QStringLiteral("-af"), QStringLiteral("asetnsamples=n=22050:p=0"),
+                  QStringLiteral("-c:a"), QStringLiteral("wavpack"),
+                  wvDir + QStringLiteral("/") + name});
+        QVERIFY2(ff.waitForFinished(10000) && ff.exitCode() == 0,
+                 qPrintable(QString::fromUtf8(ff.readAllStandardError())));
+    }
+
+    // 1. Folder Session enumeration via EngineController::startFolderSession (empty fileNames -> nameFilters)
+    auto& ctrl = EngineController::instance();
+    QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), wvDir));
+    const QVariantMap st1 = ctrl.getDeckState(QStringLiteral("A"));
+    QCOMPARE(st1.value(QStringLiteral("folderActive")).toBool(), true);
+    QCOMPARE(st1.value(QStringLiteral("folderTotalTracks")).toInt(), 2);
+    QCOMPARE(st1.value(QStringLiteral("fileName")).toString(), QStringLiteral("01_track.wv"));
+    QCOMPARE(st1.value(QStringLiteral("hasError")).toBool(), false);
+
+    QVERIFY(ctrl.advanceFolderNext(QStringLiteral("A")));
+    const QVariantMap st2 = ctrl.getDeckState(QStringLiteral("A"));
+    QCOMPARE(st2.value(QStringLiteral("fileName")).toString(), QStringLiteral("02_TRACK.WV"));
+    QCOMPARE(st2.value(QStringLiteral("folderCurrentIndex")).toInt(), 1);
+    QCOMPARE(st2.value(QStringLiteral("hasError")).toBool(), false);
+
+    // 2. Workspace batch folder import includes both .wv and .WV without skipping
+    const QString cfgPath = m_tempDir->path() + QStringLiteral("/ws_wv_cfg.json");
+    const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_wv_open");
+    QVERIFY(QDir().mkpath(wsDir));
+
+    auto& ws = WorkspaceManager::instance();
+    ws.resetForTesting();
+    ws.setConfigFilePathForTesting(cfgPath);
+    QVERIFY(ws.registerAndOpenWorkspaceFromUi(wsDir));
+
+    const QVariantList folderRes = ws.importFolderFromUi(wvDir, QString());
+    QCOMPARE(folderRes.size(), 2);
+    for (const QVariant& item : folderRes) {
+        const QVariantMap m = item.toMap();
+        QVERIFY2(m.value(QStringLiteral("status")).toInt() == 0,
+                 qPrintable(QString("status=%1 msg=%2")
+                                .arg(m.value(QStringLiteral("status")).toInt())
+                                .arg(m.value(QStringLiteral("message")).toString())));
+        QVERIFY(QFile::exists(m.value(QStringLiteral("destPath")).toString()));
+    }
+    QVERIFY(QFile::exists(wsDir + QStringLiteral("/wv_filter_test/01_track.wv")));
+    QVERIFY(QFile::exists(wsDir + QStringLiteral("/wv_filter_test/02_TRACK.WV")));
+
     ws.resetForTesting();
 }
 

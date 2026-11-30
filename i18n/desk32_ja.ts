@@ -3350,8 +3350,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="215"/>
-        <source>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac)</source>
-        <translation>オーディオ (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac)</translation>
+        <source>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac *.wv)</source>
+        <translation>オーディオ (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac *.wv)</translation>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="215"/>

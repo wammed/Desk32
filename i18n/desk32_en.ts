@@ -3282,7 +3282,7 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="215"/>
-        <source>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac)</source>
+        <source>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac *.wv)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

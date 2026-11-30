@@ -70,7 +70,8 @@ bool isSupportedAudioFileName(const QString &fileName) {
          low.endsWith(QStringLiteral(".m4a")) ||
          low.endsWith(QStringLiteral(".aac")) ||
          low.endsWith(QStringLiteral(".aiff")) ||
-         low.endsWith(QStringLiteral(".aif"));
+         low.endsWith(QStringLiteral(".aif")) ||
+         low.endsWith(QStringLiteral(".wv"));
 }
 
 QString trackOriginToText(TrackOrigin origin) {
