@@ -342,6 +342,10 @@ private slots:
     void testIntermediateWav4GiBLimitRejectedUpfront();
     void testAuditionAllRenderedFormats();
     void testQmlStartupLogoAndRenderPanelInterlock();
+    void testControllerPresetApplyAllFormatsBitIdentical();
+    void testControllerGlobalPresetAndSessionRestoreAllFormats();
+    void testSyncOffSemanticsAndSetterTemplateSync();
+    void testQmlRenderPanelEndToEndAllFormatsWithPeq();
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -353,9 +357,11 @@ void TestRenderFormatConversion::initTestCase() {
     desk32::core::log::LogService::instance().start(m_tempDir->filePath("test_log.sqlite"));
     WorkspaceManager::instance().setConfigFilePathForTesting(m_tempDir->filePath("test_workspaces.json"));
     WorkspaceManager::instance().resetForTesting();
+    EngineController::instance().presetManager().setCustomRootPath(m_tempDir->filePath("test_presets"));
 }
 
 void TestRenderFormatConversion::cleanupTestCase() {
+    EngineController::instance().presetManager().setCustomRootPath(QString());
     RenderEngine::instance().clearTestConvertHook();
     RenderEngine::instance().clearTestTaskHook();
     WorkspaceManager::instance().closeWorkspaceForShutdown();
@@ -1037,6 +1043,545 @@ void TestRenderFormatConversion::testQmlStartupLogoAndRenderPanelInterlock() {
     // 3. Verify startup logo fades out and completely unloads by ~3.5s
     QTRY_VERIFY_WITH_TIMEOUT(logoLoader->property("active").toBool() == false, 5000);
     QVERIFY(logoLoader->property("item").value<QObject*>() == nullptr);
+}
+
+namespace {
+
+QString writeBassCutTrebleBoostPresetJson(const QString& filePath) {
+    const char* kPresetJson = R"({
+        "format": "desk32-dsp-preset",
+        "version": 2,
+        "kind": "per-dsp",
+        "scope": "mastering-chain",
+        "target": "peq",
+        "id": "bass-cut-treble-boost-repro",
+        "name": "BASS CUT + TREBLE BOOST",
+        "dsp": {
+            "preamp_db": 0.0,
+            "left_bands": [
+                {"freq_hz": 20.0, "gain_db": -18.0, "q": 0.707, "type": "peak", "enabled": true},
+                {"freq_hz": 44.0, "gain_db": -13.0, "q": 0.707, "type": "peak", "enabled": true},
+                {"freq_hz": 4600.0, "gain_db": 18.0, "q": 0.707, "type": "peak", "enabled": true},
+                {"freq_hz": 12600.0, "gain_db": 18.0, "q": 0.707, "type": "peak", "enabled": true},
+                {"freq_hz": 20000.0, "gain_db": 18.0, "q": 0.707, "type": "peak", "enabled": true}
+            ],
+            "right_bands": [
+                {"freq_hz": 20.0, "gain_db": -18.0, "q": 0.707, "type": "peak", "enabled": true},
+                {"freq_hz": 44.0, "gain_db": -13.0, "q": 0.707, "type": "peak", "enabled": true},
+                {"freq_hz": 4600.0, "gain_db": 18.0, "q": 0.707, "type": "peak", "enabled": true},
+                {"freq_hz": 12600.0, "gain_db": 18.0, "q": 0.707, "type": "peak", "enabled": true},
+                {"freq_hz": 20000.0, "gain_db": 18.0, "q": 0.707, "type": "peak", "enabled": true}
+            ]
+        }
+    })";
+    QFile pf(filePath);
+    if (!pf.open(QIODevice::WriteOnly)) {
+        return QString();
+    }
+    pf.write(kPresetJson);
+    return filePath;
+}
+
+bool writePinkNoise96k24BitWav(const QString& path, size_t frames = 96000) {
+    constexpr uint32_t kRate = 96000;
+    std::vector<double> pinkL(frames), pinkR(frames);
+    uint32_t rng = 0x13579BDFu;
+    auto nextWhite = [&]() -> double {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return (static_cast<double>(rng) / 2147483648.0) - 1.0;
+    };
+    double b0L = 0, b1L = 0, b2L = 0, b0R = 0, b1R = 0, b2R = 0;
+    for (size_t i = 0; i < frames; ++i) {
+        const double wL = nextWhite() * 0.25;
+        const double wR = nextWhite() * 0.25;
+        b0L = 0.99765 * b0L + wL * 0.0990460;
+        b1L = 0.96300 * b1L + wL * 0.2965164;
+        b2L = 0.57000 * b2L + wL * 1.0526913;
+        // Keep dry peak within [-0.45, 0.45] so 24-bit decode/re-encode dry pass is bit-exact
+        pinkL[i] = std::clamp((b0L + b1L + b2L + wL * 0.1848) * 0.20, -0.45, 0.45);
+        b0R = 0.99765 * b0R + wR * 0.0990460;
+        b1R = 0.96300 * b1R + wR * 0.2965164;
+        b2R = 0.57000 * b2R + wR * 1.0526913;
+        pinkR[i] = std::clamp((b0R + b1R + b2R + wR * 0.1848) * 0.20, -0.45, 0.45);
+    }
+    WavFileWriter w;
+    if (!w.open(path, static_cast<double>(kRate), WavBitDepth::Int24)) return false;
+    if (!w.writeBlock(pinkL.data(), pinkR.data(), frames, false)) return false;
+    return w.close();
+}
+
+} // namespace
+
+void TestRenderFormatConversion::testControllerPresetApplyAllFormatsBitIdentical() {
+    const QString wsDir = m_tempDir->filePath("ctrl_peq_ws");
+    const QString srcDir = m_tempDir->filePath("ctrl_peq_src");
+    QVERIFY(QDir().mkpath(wsDir));
+    QVERIFY(QDir().mkpath(srcDir));
+
+    const QString srcTrack = srcDir + "/pink_96k_24bit.wav";
+    QVERIFY(writePinkNoise96k24BitWav(srcTrack, 48000));
+    const QString presetPath = writeBassCutTrebleBoostPresetJson(m_tempDir->filePath("BASS_CUT___TREBLE_BOOST.json"));
+    QVERIFY(!presetPath.isEmpty());
+
+    DecodedRawAudio origDec;
+    QString decErr;
+    QVERIFY2(decodeRawWithFFmpeg(srcTrack, origDec, decErr), qPrintable(decErr));
+    QCOMPARE(origDec.sampleRate, 96000u);
+    QCOMPARE(origDec.s24Interleaved.size(), static_cast<size_t>(48000 * 2));
+
+    auto& wsMgr = WorkspaceManager::instance();
+    wsMgr.simulateAppRestartForTesting();
+    QString wsErr;
+    QVERIFY2(wsMgr.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+
+    EngineController ctrl;
+    QVERIFY(ctrl.initialize(/*offlineMode=*/true));
+    QVERIFY(ctrl.loadTrack("A", srcTrack));
+
+    // 1. Dry baseline (PEQ OFF): WAV / FLAC / ALAC / WavPack must ALL be bit-identical to original 24-bit source
+    for (int fmt = 0; fmt <= 3; ++fmt) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        QCOMPARE(ctrl.renderStatus(), static_cast<int>(RenderStatus::Completed));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        QCOMPARE(dec.s24Interleaved, origDec.s24Interleaved);
+    }
+
+    // 2. Apply Per-DSP PEQ preset FIRST, then turn PEQ ON (no intervening parameter edits)
+    QVERIFY(ctrl.applyDspPresetFromFile(presetPath));
+    ctrl.setDspNodeBypass(QStringLiteral("PEQ"), false);
+
+    // Template snapshot MUST immediately reflect PEQ enabled + all 5 preset bands BEFORE startTrackRender
+    {
+        const RenderDspSnapshot snap = ctrl.renderEngine().captureTemplateSnapshot();
+        QCOMPARE(snap.enabled, true);
+        QCOMPARE(snap.peqEnabled, true);
+        QCOMPARE(snap.peqLeftBands[0].gainDb, -18.0);
+        QCOMPARE(snap.peqLeftBands[1].gainDb, -13.0);
+        QCOMPARE(snap.peqLeftBands[2].gainDb, 18.0);
+        QCOMPARE(snap.peqLeftBands[3].gainDb, 18.0);
+        QCOMPARE(snap.peqLeftBands[4].gainDb, 18.0);
+        QCOMPARE(snap.peqRightBands[2].gainDb, 18.0);
+        QCOMPARE(snap.peqLeftBands[5].enabled, false);
+    }
+
+    // 2a. 24-bit, dither OFF: WAV -> FLAC -> ALAC -> WavPack -> WAV must ALL apply PEQ and match bit-for-bit
+    std::vector<std::vector<int32_t>> wet24NoDither;
+    for (int fmt : {0, 1, 2, 3, 0}) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        QCOMPARE(ctrl.renderStatus(), static_cast<int>(RenderStatus::Completed));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        QCOMPARE(dec.s24Interleaved.size(), origDec.s24Interleaved.size());
+        size_t diffVsOrig = 0;
+        double maxDiff = 0.0;
+        for (size_t i = 0; i < dec.s24Interleaved.size(); ++i) {
+            if (dec.s24Interleaved[i] != origDec.s24Interleaved[i]) {
+                ++diffVsOrig;
+                maxDiff = std::max(maxDiff, std::abs(static_cast<double>(dec.s24Interleaved[i] - origDec.s24Interleaved[i])) / 8388608.0);
+            }
+        }
+        QVERIFY2(diffVsOrig > dec.s24Interleaved.size() / 2,
+                 qPrintable(QString("Format %1 failed to apply PEQ (diffVsOrig=%2)").arg(fmt).arg(diffVsOrig)));
+        QVERIFY2(maxDiff > 0.5, qPrintable(QString("Format %1 maxDiff too small: %2").arg(fmt).arg(maxDiff)));
+        wet24NoDither.push_back(std::move(dec.s24Interleaved));
+    }
+    for (size_t k = 1; k < wet24NoDither.size(); ++k) {
+        QCOMPARE(wet24NoDither[k], wet24NoDither[0]);
+    }
+
+    // 2b. 24-bit, dither ON: WAV / FLAC / ALAC / WavPack must ALSO match bit-for-bit
+    std::vector<std::vector<int32_t>> wet24Dither;
+    for (int fmt = 0; fmt <= 3; ++fmt) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, true /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        QCOMPARE(ctrl.renderStatus(), static_cast<int>(RenderStatus::Completed));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        wet24Dither.push_back(std::move(dec.s24Interleaved));
+    }
+    for (size_t k = 1; k < wet24Dither.size(); ++k) {
+        QCOMPARE(wet24Dither[k], wet24Dither[0]);
+    }
+
+    // 2c. 16-bit, dither OFF: WAV / FLAC / ALAC / WavPack must match bit-for-bit
+    std::vector<std::vector<int16_t>> wet16;
+    for (int fmt = 0; fmt <= 3; ++fmt) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 0 /*Int16*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        QCOMPARE(ctrl.renderStatus(), static_cast<int>(RenderStatus::Completed));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        wet16.push_back(std::move(dec.s16Interleaved));
+    }
+    for (size_t k = 1; k < wet16.size(); ++k) {
+        QCOMPARE(wet16[k], wet16[0]);
+    }
+
+    // 3. Reverse order + applyPerDspPreset (exact PresetModalPopup LOAD path):
+    // Save as user Per-DSP PEQ preset, reset to Unity, enable PEQ FIRST, apply via applyPerDspPreset, render WAV & FLAC
+    QVERIFY(ctrl.savePerDspPreset(QStringLiteral("peq"), QStringLiteral("BassCutTrebleBoostTest"), true));
+    QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
+    ctrl.setDspNodeBypass(QStringLiteral("PEQ"), false);
+    QVERIFY(ctrl.applyPerDspPreset(QStringLiteral("peq"), QStringLiteral("BassCutTrebleBoostTest")));
+    for (int fmt : {0, 1, 2, 3}) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        QCOMPARE(dec.s24Interleaved, wet24NoDither[0]);
+    }
+
+    wsMgr.closeWorkspaceForShutdown();
+}
+
+void TestRenderFormatConversion::testControllerGlobalPresetAndSessionRestoreAllFormats() {
+    const QString wsDir = m_tempDir->filePath("ctrl_global_ws");
+    const QString srcDir = m_tempDir->filePath("ctrl_global_src");
+    QVERIFY(QDir().mkpath(wsDir));
+    QVERIFY(QDir().mkpath(srcDir));
+
+    const QString track1 = srcDir + "/01_pink.wav";
+    const QString track2 = srcDir + "/02_pink.wav";
+    QVERIFY(writePinkNoise96k24BitWav(track1, 24000));
+    QVERIFY(writePinkNoise96k24BitWav(track2, 24000));
+    const QString presetPath = writeBassCutTrebleBoostPresetJson(m_tempDir->filePath("global_peq_src.json"));
+    QVERIFY(!presetPath.isEmpty());
+
+    DecodedRawAudio origDec;
+    QString decErr;
+    QVERIFY2(decodeRawWithFFmpeg(track1, origDec, decErr), qPrintable(decErr));
+
+    auto& wsMgr = WorkspaceManager::instance();
+    wsMgr.simulateAppRestartForTesting();
+    QString wsErr;
+    QVERIFY2(wsMgr.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+
+    EngineController ctrl;
+    QVERIFY(ctrl.initialize(/*offlineMode=*/true));
+    QVERIFY(ctrl.loadTrack("A", track1));
+
+    // Configure PEQ + Compressor, save as Global Preset
+    QVERIFY(ctrl.applyDspPresetFromFile(presetPath));
+    ctrl.setDspNodeBypass(QStringLiteral("PEQ"), false);
+    ctrl.setCompressorParams(-18.0, 3.0, 5.0, 80.0, 2.0, 4.0);
+    ctrl.setDspNodeBypass(QStringLiteral("Compressor"), false);
+    const QString globalName = QStringLiteral("TestGlobalPeqCompAllFormats");
+    QVERIFY(ctrl.saveGlobalDspPreset(globalName, true));
+
+    // Reset to Unity, then apply Global preset (no intervening edits)
+    QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().peqEnabled, false);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().compEnabled, false);
+
+    QVERIFY(ctrl.applyGlobalDspPreset(globalName));
+    {
+        const RenderDspSnapshot snap = ctrl.renderEngine().captureTemplateSnapshot();
+        QCOMPARE(snap.peqEnabled, true);
+        QCOMPARE(snap.compEnabled, true);
+        QCOMPARE(snap.peqLeftBands[2].gainDb, 18.0);
+        QCOMPARE(snap.compThresholdDb, -18.0);
+    }
+
+    // Render all 4 formats right after Global preset apply
+    std::vector<std::vector<int32_t>> globalRef;
+    for (int fmt = 0; fmt <= 3; ++fmt) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        QVERIFY(dec.s24Interleaved != origDec.s24Interleaved);
+        globalRef.push_back(std::move(dec.s24Interleaved));
+    }
+    for (size_t k = 1; k < globalRef.size(); ++k) {
+        QCOMPARE(globalRef[k], globalRef[0]);
+    }
+
+    // Save session state, reset to Unity, then restoreSessionState (simulated restart)
+    const QString sessionPath = m_tempDir->filePath("session_state_restore.json");
+    QVERIFY(ctrl.saveSessionState(sessionPath));
+    QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().peqEnabled, false);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().compEnabled, false);
+
+    QVERIFY(ctrl.restoreSessionState(sessionPath));
+    {
+        const RenderDspSnapshot snap = ctrl.renderEngine().captureTemplateSnapshot();
+        QCOMPARE(snap.peqEnabled, true);
+        QCOMPARE(snap.compEnabled, true);
+        QCOMPARE(snap.peqLeftBands[2].gainDb, 18.0);
+        QCOMPARE(snap.compThresholdDb, -18.0);
+    }
+
+    // Immediately render all 4 formats after session restore without touching any DSP control
+    for (int fmt = 0; fmt <= 3; ++fmt) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        QCOMPARE(dec.s24Interleaved, globalRef[0]);
+    }
+
+    // Album Render across all 4 formats: both tracks must match single-track reference bit-for-bit
+    for (int fmt = 0; fmt <= 3; ++fmt) {
+        const QString tid = ctrl.startAlbumRender(srcDir, 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        const QStringList outs = ctrl.renderOutputFiles();
+        QCOMPARE(outs.size(), 2);
+        for (const QString& outPath : outs) {
+            DecodedRawAudio dec;
+            QVERIFY2(decodeRawWithFFmpeg(outPath, dec, decErr), qPrintable(decErr));
+            QCOMPARE(dec.s24Interleaved, globalRef[0]);
+        }
+    }
+
+    // Cleanup user global preset created during test
+    (void)ctrl.deleteUserDspPreset(QStringLiteral("global"), QStringLiteral("peq"), globalName);
+    wsMgr.closeWorkspaceForShutdown();
+}
+
+void TestRenderFormatConversion::testSyncOffSemanticsAndSetterTemplateSync() {
+    const QString wsDir = m_tempDir->filePath("ctrl_sync_ws");
+    const QString srcDir = m_tempDir->filePath("ctrl_sync_src");
+    QVERIFY(QDir().mkpath(wsDir));
+    QVERIFY(QDir().mkpath(srcDir));
+
+    const QString srcTrack = srcDir + "/sync_test.wav";
+    QVERIFY(writePinkNoise96k24BitWav(srcTrack, 24000));
+    const QString presetPath = writeBassCutTrebleBoostPresetJson(m_tempDir->filePath("sync_peq.json"));
+    QVERIFY(!presetPath.isEmpty());
+
+    DecodedRawAudio origDec;
+    QString decErr;
+    QVERIFY2(decodeRawWithFFmpeg(srcTrack, origDec, decErr), qPrintable(decErr));
+
+    auto& wsMgr = WorkspaceManager::instance();
+    wsMgr.simulateAppRestartForTesting();
+    QString wsErr;
+    QVERIFY2(wsMgr.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+
+    EngineController ctrl;
+    QVERIFY(ctrl.initialize(/*offlineMode=*/true));
+    QVERIFY(ctrl.loadTrack("A", srcTrack));
+
+    // 1. Verify EVERY Master DSP setter immediately updates m_templateChain when SYNC is ON
+    ctrl.setPeqBand(false, 3, 1200.0, 6.5, 1.4, 0, true);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().peqLeftBands[3].gainDb, 6.5);
+    ctrl.setPeqBandEnabled(false, 3, false);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().peqLeftBands[3].enabled, false);
+
+    ctrl.setGeqBandGain(10, 4.5);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().geqGains[10], 4.5);
+    ctrl.setGeqBandEnabled(10, false);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().geqBandEnabled[10], false);
+    ctrl.resetAllGeqBands();
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().geqGains[10], 0.0);
+
+    ctrl.setDspNodeBypass(QStringLiteral("Filter"), false);
+    ctrl.setFilterParams(120.0, true, 1, 14000.0, true, 2, 0.707, 0.707);
+    {
+        const RenderDspSnapshot snap = ctrl.renderEngine().captureTemplateSnapshot();
+        QCOMPARE(snap.hpfEnabled, true);
+        QCOMPARE(snap.lpfEnabled, true);
+        QCOMPARE(snap.hpfFrequency, 120.0);
+        QCOMPARE(snap.lpfFrequency, 14000.0);
+    }
+
+    ctrl.setCompressorParams(-20.0, 4.0, 10.0, 120.0, 3.0, 6.0);
+    ctrl.setDspNodeBypass(QStringLiteral("Compressor"), false);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().compEnabled, true);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().compThresholdDb, -20.0);
+
+    ctrl.setLimiterParams(-1.5, 60.0, 2.0);
+    ctrl.setDspNodeBypass(QStringLiteral("Limiter"), false);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().limiterEnabled, true);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().limiterCeilingDb, -1.5);
+
+    ctrl.setReverbParams(0.65, 0.4, 0.25, 12.0, true, 1.8);
+    ctrl.setDspNodeBypass(QStringLiteral("Reverb"), false);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().reverbEnabled, true);
+    QCOMPARE(ctrl.renderEngine().captureTemplateSnapshot().reverbWetLevel, 0.25);
+
+    // 2. Verify SYNC OFF semantics: UI summary reports syncEnabled=false & activeCount=0,
+    // and Render produces strictly DRY output (NOT a stale historical PEQ snapshot!)
+    QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
+    QVERIFY(ctrl.applyDspPresetFromFile(presetPath));
+    ctrl.setDspNodeBypass(QStringLiteral("PEQ"), false);
+    {
+        const QVariantMap sumOn = ctrl.getRenderDspSummary();
+        QCOMPARE(sumOn["syncEnabled"].toBool(), true);
+        QCOMPARE(sumOn["activeCount"].toInt(), 1);
+        QVERIFY(sumOn["activeNodes"].toStringList().contains(QStringLiteral("PEQ")));
+    }
+
+    ctrl.setSyncMasterDspToRender(false);
+    {
+        const QVariantMap sumOff = ctrl.getRenderDspSummary();
+        QCOMPARE(sumOff["syncEnabled"].toBool(), false);
+        QCOMPARE(sumOff["activeCount"].toInt(), 0);
+        QVERIFY(sumOff["activeNodes"].toStringList().isEmpty());
+    }
+
+    // Both WAV and FLAC must render strictly DRY (bit-identical to original) when SYNC is OFF
+    for (int fmt : {0, 1}) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        QCOMPARE(dec.s24Interleaved, origDec.s24Interleaved);
+    }
+
+    // Session save + restore with sync_master_dsp=false must stay consistently dry
+    const QString syncOffSession = m_tempDir->filePath("session_sync_off.json");
+    QVERIFY(ctrl.saveSessionState(syncOffSession));
+    ctrl.setSyncMasterDspToRender(true);
+    QVERIFY(ctrl.restoreSessionState(syncOffSession));
+    QCOMPARE(ctrl.syncMasterDspToRenderEnabled(), false);
+    QCOMPARE(ctrl.getRenderDspSummary()["activeCount"].toInt(), 0);
+    {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, 0);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        QCOMPARE(dec.s24Interleaved, origDec.s24Interleaved);
+    }
+
+    // Re-enabling SYNC immediately re-syncs PEQ and both WAV & FLAC render wet and bit-identical
+    ctrl.setSyncMasterDspToRender(true);
+    QCOMPARE(ctrl.getRenderDspSummary()["activeCount"].toInt(), 1);
+    std::vector<int32_t> wavWet, flacWet;
+    for (int fmt : {0, 1}) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        QVERIFY(dec.s24Interleaved != origDec.s24Interleaved);
+        if (fmt == 0) wavWet = std::move(dec.s24Interleaved);
+        else flacWet = std::move(dec.s24Interleaved);
+    }
+    QCOMPARE(wavWet, flacWet);
+
+    wsMgr.closeWorkspaceForShutdown();
+}
+
+void TestRenderFormatConversion::testQmlRenderPanelEndToEndAllFormatsWithPeq() {
+    const QString wsDir = m_tempDir->filePath("qml_e2e_ws");
+    const QString srcDir = m_tempDir->filePath("qml_e2e_src");
+    QVERIFY(QDir().mkpath(wsDir));
+    QVERIFY(QDir().mkpath(srcDir));
+
+    const QString srcTrack = srcDir + "/qml_pink_96k.wav";
+    QVERIFY(writePinkNoise96k24BitWav(srcTrack, 24000));
+    const QString presetPath = writeBassCutTrebleBoostPresetJson(m_tempDir->filePath("qml_peq.json"));
+    QVERIFY(!presetPath.isEmpty());
+
+    DecodedRawAudio origDec;
+    QString decErr;
+    QVERIFY2(decodeRawWithFFmpeg(srcTrack, origDec, decErr), qPrintable(decErr));
+
+    auto& wsMgr = WorkspaceManager::instance();
+    wsMgr.simulateAppRestartForTesting();
+    QString wsErr;
+    QVERIFY2(wsMgr.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+
+    auto& ctrl = EngineController::instance();
+    QVERIFY(ctrl.initialize(/*offlineMode=*/true));
+    QVERIFY(ctrl.loadTrack("A", srcTrack));
+    QVERIFY(ctrl.applyDspPresetFromFile(presetPath));
+    ctrl.setDspNodeBypass(QStringLiteral("PEQ"), false);
+
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QQmlApplicationEngine engine;
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "EngineController", &ctrl);
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "SettingsManager", &SettingsManager::instance());
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LanguageManager", &LanguageManager::instance());
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LogService", &desk32::core::log::LogService::instance());
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "WorkspaceManager", &wsMgr);
+
+    engine.load(QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml")));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    QObject* rootObj = engine.rootObjects().first();
+    QVERIFY(rootObj != nullptr);
+
+    auto* formatCombo = rootObj->findChild<QObject*>(QStringLiteral("renderFormatCombo"));
+    auto* ditherCheck = rootObj->findChild<QObject*>(QStringLiteral("renderDitherCheck"));
+    auto* statusLabel = rootObj->findChild<QObject*>(QStringLiteral("renderDspStatusLabel"));
+    auto* renderBtn = rootObj->findChild<QObject*>(QStringLiteral("renderTrackButton"));
+    QVERIFY(formatCombo != nullptr);
+    QVERIFY(ditherCheck != nullptr);
+    QVERIFY(statusLabel != nullptr);
+    QVERIFY(renderBtn != nullptr);
+
+    // Status strip must display Active Render DSP: PEQ
+    QCoreApplication::processEvents();
+    QVERIFY2(statusLabel->property("text").toString().contains(QStringLiteral("PEQ")),
+             qPrintable(statusLabel->property("text").toString()));
+
+    // Verify SYNC OFF text explicitly states Dry output
+    ctrl.setSyncMasterDspToRender(false);
+    QCoreApplication::processEvents();
+    QVERIFY2(statusLabel->property("text").toString().contains(QStringLiteral("SYNC OFF")),
+             qPrintable(statusLabel->property("text").toString()));
+    QVERIFY2(statusLabel->property("text").toString().contains(QStringLiteral("Dry")),
+             qPrintable(statusLabel->property("text").toString()));
+
+    // Re-enable SYNC and uncheck dither to mirror real-machine verification
+    ctrl.setSyncMasterDspToRender(true);
+    ditherCheck->setProperty("checked", false);
+    QCoreApplication::processEvents();
+
+    // Click actual QML Render Track button for WAV(0), FLAC(1), ALAC(2), WavPack(3), WAV(0)
+    std::vector<std::vector<int32_t>> qmlOutputs;
+    for (int fmt : {0, 1, 2, 3, 0}) {
+        formatCombo->setProperty("currentIndex", fmt);
+        QCoreApplication::processEvents();
+        QSignalSpy doneSpy(&ctrl.renderEngine(), &RenderEngine::renderTaskFinished);
+        QMetaObject::invokeMethod(renderBtn, "clicked");
+        QVERIFY(doneSpy.wait(10000));
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        QCOMPARE(ctrl.renderStatus(), static_cast<int>(RenderStatus::Completed));
+
+        const QString outPath = ctrl.renderOutputFiles().first();
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(outPath, dec, decErr), qPrintable(decErr));
+        QVERIFY2(dec.s24Interleaved != origDec.s24Interleaved,
+                 qPrintable(QString("QML render for format %1 produced dry output!").arg(fmt)));
+        qmlOutputs.push_back(std::move(dec.s24Interleaved));
+    }
+
+    // All 5 QML renders (WAV, FLAC, ALAC, WavPack, WAV) must be 100% mutually bit-identical
+    for (size_t k = 1; k < qmlOutputs.size(); ++k) {
+        QCOMPARE(qmlOutputs[k], qmlOutputs[0]);
+    }
+
+    QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
+    wsMgr.closeWorkspaceForShutdown();
 }
 
 QTEST_MAIN(TestRenderFormatConversion)
