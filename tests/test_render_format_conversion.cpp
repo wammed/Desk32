@@ -1829,8 +1829,8 @@ void TestRenderFormatConversion::testSection3ExactReproAndDitherAndDigestLogs() 
         QVERIFY(std::abs(dig.value("gain_sum_r").toDouble() - 21.84) < 0.01);
         QVERIFY(std::abs(dig.value("abs_gain_sum_l").toDouble() - 84.64) < 0.01);
         QVERIFY(std::abs(dig.value("abs_gain_sum_r").toDouble() - 86.16) < 0.01);
-        QCOMPARE(dig.value("bands_l").toArray().size(), 16);
-        QCOMPARE(dig.value("bands_r").toArray().size(), 16);
+        QVERIFY(!dig.contains("bands_l"));
+        QVERIFY(!dig.contains("bands_r"));
     };
 
     for (const auto& ev : allEvents) {

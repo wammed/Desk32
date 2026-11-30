@@ -5,7 +5,6 @@
 #include "engine/workspace/WorkspaceManager.hpp"
 #include <QDir>
 #include <QFileInfo>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStorageInfo>
@@ -200,7 +199,6 @@ QJsonObject buildPeqDigestFromBands(
     int nonzeroL = 0, nonzeroR = 0;
     double gainSumL = 0.0, gainSumR = 0.0;
     double absGainSumL = 0.0, absGainSumR = 0.0;
-    QJsonArray arrL, arrR;
 
     for (size_t i = 0; i < ParametricEQ::BANDS_PER_CHANNEL; ++i) {
         const auto& lb = leftBands[i];
@@ -212,14 +210,6 @@ QJsonObject buildPeqDigestFromBands(
                 ++nonzeroL;
             }
         }
-        QJsonObject boL;
-        boL.insert(QStringLiteral("i"), static_cast<int>(i));
-        boL.insert(QStringLiteral("f"), round4(lb.frequency));
-        boL.insert(QStringLiteral("g"), round4(lb.gainDb));
-        boL.insert(QStringLiteral("q"), round4(lb.Q));
-        boL.insert(QStringLiteral("t"), static_cast<int>(lb.type));
-        boL.insert(QStringLiteral("en"), lb.enabled);
-        arrL.append(boL);
 
         const auto& rb = rightBands[i];
         if (rb.enabled) {
@@ -230,14 +220,6 @@ QJsonObject buildPeqDigestFromBands(
                 ++nonzeroR;
             }
         }
-        QJsonObject boR;
-        boR.insert(QStringLiteral("i"), static_cast<int>(i));
-        boR.insert(QStringLiteral("f"), round4(rb.frequency));
-        boR.insert(QStringLiteral("g"), round4(rb.gainDb));
-        boR.insert(QStringLiteral("q"), round4(rb.Q));
-        boR.insert(QStringLiteral("t"), static_cast<int>(rb.type));
-        boR.insert(QStringLiteral("en"), rb.enabled);
-        arrR.append(boR);
     }
 
     QJsonObject out;
@@ -251,8 +233,6 @@ QJsonObject buildPeqDigestFromBands(
     out.insert(QStringLiteral("gain_sum_r"), round4(gainSumR));
     out.insert(QStringLiteral("abs_gain_sum_l"), round4(absGainSumL));
     out.insert(QStringLiteral("abs_gain_sum_r"), round4(absGainSumR));
-    out.insert(QStringLiteral("bands_l"), arrL);
-    out.insert(QStringLiteral("bands_r"), arrR);
     return out;
 }
 
