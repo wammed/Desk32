@@ -339,7 +339,7 @@ private slots:
     void testWavRegressionBitIdentical();
     void testConversionFailureAndCancelRollback();
     void testAlbumSequentialCleanupAndMidTrackFailureRollback();
-    void testIntermediateWav4GiBLimitRejectedUpfront();
+    void testRf64AutoSwitchDirectAndIntermediateConversionAndRollback();
     void testAuditionAllRenderedFormats();
     void testQmlStartupLogoAndRenderPanelInterlock();
     void testControllerPresetApplyAllFormatsBitIdentical();
@@ -806,35 +806,311 @@ void TestRenderFormatConversion::testAlbumSequentialCleanupAndMidTrackFailureRol
     engine.stop();
 }
 
-void TestRenderFormatConversion::testIntermediateWav4GiBLimitRejectedUpfront() {
-    const QString longDir = m_tempDir->filePath("long_4gib");
-    QVERIFY(QDir().mkpath(longDir));
-    const QString longFlac = longDir + "/long_50min.flac";
+void TestRenderFormatConversion::testRf64AutoSwitchDirectAndIntermediateConversionAndRollback() {
+    using desk32::core::log::LogService;
 
-    // 50 minutes at 48 kHz silent FLAC compresses to a tiny file on disk (~few hundred KB),
-    // but at Custom 192 kHz its intermediate 32-bit float stereo WAV is ~4.608 GB (> 4 GiB),
-    // even though 16-bit target PCM would only be ~2.304 GB (< 4 GiB).
-    QVERIFY(createLongSilentFlac(longFlac, 48000, 50 * 60));
+    // 1. WavFileWriter: classic below/at limit, RF64 above limit (both preselected and dynamic promotion)
+    {
+        constexpr double kRate = 48000.0;
+        constexpr size_t kFrames = 4096;
+        std::vector<double> L(kFrames), R(kFrames);
+        for (size_t i = 0; i < kFrames; ++i) {
+            L[i] = 0.65 * std::sin(2.0 * M_PI * 440.0 * static_cast<double>(i) / kRate);
+            R[i] = -0.55 * std::cos(2.0 * M_PI * 880.0 * static_cast<double>(i) / kRate);
+        }
 
-    RenderEngine engine;
-    engine.setDatabasePath(m_tempDir->filePath("long_4gib.sqlite"));
+        const qint64 exactBytes = WavFileWriter::kClassicHeaderBytes + static_cast<qint64>(kFrames) * 8LL;
 
-    RenderSettings s;
-    s.outputFormat = RenderOutputFormat::Flac;
-    s.bitDepth = RenderBitDepth::Int16;
-    s.rateMode = RenderSampleRateMode::Custom;
-    s.targetSampleRate = 192000.0;
-    s.enableMasterDsp = false;
+        // 1a. At exact limit -> Classic 44-byte RIFF/WAV
+        const QString classicPath = m_tempDir->filePath("rf64_exact_classic.wav");
+        {
+            WavFileWriter w;
+            w.setClassicWavLimitBytesForTest(exactBytes);
+            QVERIFY(w.open(classicPath, kRate, WavBitDepth::Float32, true, false));
+            QVERIFY(w.writeBlock(L.data(), R.data(), kFrames, false));
+            QVERIFY(w.close());
+            QVERIFY(!w.isRf64());
+        }
+        {
+            QFile f(classicPath);
+            QCOMPARE(f.size(), exactBytes);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray hdr = f.read(44);
+            QCOMPARE(hdr.mid(0, 4), QByteArray("RIFF"));
+            QCOMPARE(hdr.mid(8, 4), QByteArray("WAVE"));
+            QCOMPARE(hdr.mid(12, 4), QByteArray("fmt "));
+            QCOMPARE(hdr.mid(36, 4), QByteArray("data"));
+        }
 
-    QVERIFY(!engine.enqueueTrackRender(longFlac, s).isEmpty());
-    QVERIFY(waitForRenderIdle(engine));
+        // 1b. Dynamic promotion (open as classic, cross threshold during writeBlock) -> RF64 80-byte header
+        const QString promotedPath = m_tempDir->filePath("rf64_promoted.wav");
+        {
+            WavFileWriter w;
+            w.setClassicWavLimitBytesForTest(exactBytes - 8); // 1 frame below total
+            QVERIFY(w.open(promotedPath, kRate, WavBitDepth::Float32, true, false));
+            QVERIFY(!w.isRf64());
+            QVERIFY(w.writeBlock(L.data(), R.data(), kFrames / 2, false));
+            QVERIFY(!w.isRf64());
+            QVERIFY(w.writeBlock(L.data() + kFrames / 2, R.data() + kFrames / 2, kFrames - kFrames / 2, false));
+            QVERIFY(w.isRf64());
+            QVERIFY(w.close());
+            QVERIFY(w.isRf64());
+        }
 
-    const RenderTaskInfo info = engine.currentTaskInfo();
-    QCOMPARE(info.status, RenderStatus::Failed);
-    QVERIFY(info.errorMessage.contains(QStringLiteral("4 GiB"), Qt::CaseInsensitive));
-    QVERIFY(info.finalOutputDir.isEmpty() || !QFileInfo::exists(info.finalOutputDir));
-    QVERIFY(info.stagingDir.isEmpty() || !QFileInfo::exists(info.stagingDir));
-    engine.stop();
+        // 1c. Preselected RF64 -> bit-identical to dynamically promoted RF64
+        const QString preselectedPath = m_tempDir->filePath("rf64_preselected.wav");
+        {
+            WavFileWriter w;
+            QVERIFY(w.open(preselectedPath, kRate, WavBitDepth::Float32, true, true));
+            QVERIFY(w.isRf64());
+            QVERIFY(w.writeBlock(L.data(), R.data(), kFrames, false));
+            QVERIFY(w.close());
+            QVERIFY(w.isRf64());
+        }
+
+        QFile fProm(promotedPath);
+        QFile fPre(preselectedPath);
+        QCOMPARE(fProm.size(), WavFileWriter::kRf64HeaderBytes + static_cast<qint64>(kFrames) * 8LL);
+        QCOMPARE(fPre.size(), fProm.size());
+        QVERIFY(fProm.open(QIODevice::ReadOnly));
+        QVERIFY(fPre.open(QIODevice::ReadOnly));
+        const QByteArray promBytes = fProm.readAll();
+        const QByteArray preBytes = fPre.readAll();
+        QCOMPARE(promBytes, preBytes);
+
+        // Verify RF64 binary header structure (EBU Tech 3306)
+        QVERIFY(promBytes.size() >= WavFileWriter::kRf64HeaderBytes);
+        const char* promPtr = promBytes.constData();
+        QCOMPARE(promBytes.mid(0, 4), QByteArray("RF64"));
+        uint32_t riffSentinel = 0;
+        std::memcpy(&riffSentinel, promPtr + 4, 4);
+        QCOMPARE(riffSentinel, 0xFFFFFFFFu);
+        QCOMPARE(promBytes.mid(8, 4), QByteArray("WAVE"));
+        QCOMPARE(promBytes.mid(12, 4), QByteArray("ds64"));
+        uint32_t ds64Size = 0;
+        uint64_t riffSize64 = 0, dataSize64 = 0, sampleCount64 = 0;
+        uint32_t tableLen = 99;
+        std::memcpy(&ds64Size, promPtr + 16, 4);
+        std::memcpy(&riffSize64, promPtr + 20, 8);
+        std::memcpy(&dataSize64, promPtr + 28, 8);
+        std::memcpy(&sampleCount64, promPtr + 36, 8);
+        std::memcpy(&tableLen, promPtr + 44, 4);
+        QCOMPARE(ds64Size, 28u);
+        QCOMPARE(dataSize64, static_cast<uint64_t>(kFrames) * 8ULL);
+        QCOMPARE(riffSize64, 72ULL + dataSize64);
+        QCOMPARE(sampleCount64, static_cast<uint64_t>(kFrames));
+        QCOMPARE(tableLen, 0u);
+        QCOMPARE(promBytes.mid(48, 4), QByteArray("fmt "));
+        QCOMPARE(promBytes.mid(72, 4), QByteArray("data"));
+        uint32_t dataSentinel = 0;
+        std::memcpy(&dataSentinel, promPtr + 76, 4);
+        QCOMPARE(dataSentinel, 0xFFFFFFFFu);
+
+        // Verify PCM decoded via FFmpegAudioDecoder matches classic WAV bit-for-bit
+        std::vector<double> classicL, classicR, rf64L, rf64R;
+        auto decodeAll = [](const QString& path, std::vector<double>& outL, std::vector<double>& outR) -> bool {
+            desk32::engine::decoder::FFmpegAudioDecoder dec;
+            if (!dec.open(path.toStdString())) return false;
+            std::vector<double> bL(4096), bR(4096);
+            while (true) {
+                const size_t n = dec.readFrames(bL.data(), bR.data(), 4096);
+                if (n == 0) break;
+                outL.insert(outL.end(), bL.begin(), bL.begin() + static_cast<ptrdiff_t>(n));
+                outR.insert(outR.end(), bR.begin(), bR.begin() + static_cast<ptrdiff_t>(n));
+            }
+            dec.close();
+            return true;
+        };
+        QVERIFY(decodeAll(classicPath, classicL, classicR));
+        QVERIFY(decodeAll(promotedPath, rf64L, rf64R));
+        QCOMPARE(rf64L.size(), kFrames);
+        QCOMPARE(rf64L, classicL);
+        QCOMPARE(rf64R, classicR);
+    }
+
+    // 2. RenderEngine preflight (P0-12): > 4 GiB intermediate/direct WAV is NOT rejected upfront
+    {
+        const QString longDir = m_tempDir->filePath("long_rf64_preflight");
+        QVERIFY(QDir().mkpath(longDir));
+        const QString longFlac = longDir + "/long_50min.flac";
+        QVERIFY(createLongSilentFlac(longFlac, 48000, 50 * 60));
+
+        RenderEngine engine;
+        engine.setDatabasePath(m_tempDir->filePath("long_rf64_preflight.sqlite"));
+
+        std::atomic<bool> enteredRendering{false};
+        engine.setTestTaskHook([&](const QString&, RenderWorkerState state, const std::atomic<bool>&) {
+            if (state == RenderWorkerState::Rendering) {
+                enteredRendering.store(true, std::memory_order_release);
+                engine.cancelCurrentRender();
+            }
+        });
+
+        RenderSettings s;
+        s.outputFormat = RenderOutputFormat::Flac;
+        s.bitDepth = RenderBitDepth::Int16;
+        s.rateMode = RenderSampleRateMode::Custom;
+        s.targetSampleRate = 192000.0;
+        s.enableMasterDsp = false;
+
+        QVERIFY(!engine.enqueueTrackRender(longFlac, s).isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+
+        const RenderTaskInfo info = engine.currentTaskInfo();
+        QVERIFY2(enteredRendering.load(std::memory_order_acquire),
+                 qPrintable("Preflight unexpectedly rejected >4 GiB RF64 track: " + info.errorMessage));
+        QCOMPARE(info.status, RenderStatus::Cancelled);
+        QVERIFY(info.rollbackPerformed);
+        QVERIFY(info.rollbackSucceeded);
+        QVERIFY(!QFileInfo::exists(info.stagingDir));
+        QVERIFY(!QFileInfo::exists(info.finalOutputDir));
+        engine.clearTestTaskHook();
+        engine.stop();
+    }
+
+    // 3. Full RenderEngine B3 pipeline: direct RF64 WAV, RF64 intermediate -> FLAC/ALAC/WavPack,
+    //    Reference Deck load, Log verification, and RF64 conversion failure rollback
+    {
+        const QString srcDir = m_tempDir->filePath("rf64_pipeline_src");
+        QVERIFY(QDir().mkpath(srcDir));
+        const QString srcPath = srcDir + "/rf64_source.wav";
+        std::vector<float> masterFloat;
+        generateTestStereoFloat32(16384, 48000, masterFloat); // 16384 * 8 = 131072 bytes float32
+        QVERIFY(writeFloat32Wav(srcPath, 48000, masterFloat));
+
+        RenderEngine engine;
+        engine.setDatabasePath(m_tempDir->filePath("rf64_pipeline.sqlite"));
+        // Force RF64 threshold to 64 KiB so both direct 24-bit WAV (98 KiB) and float32 intermediate (131 KiB) use RF64
+        engine.setClassicWavLimitBytesForTest(64 * 1024);
+
+        // 3a. Direct WAV -> RF64 + Reference Deck load + Log check
+        QString directRf64Wav;
+        {
+            RenderSettings s;
+            s.outputFormat = RenderOutputFormat::Wav;
+            s.bitDepth = RenderBitDepth::Int24;
+            s.applyDither = false;
+            s.enableMasterDsp = false;
+            QVERIFY(!engine.enqueueTrackRender(srcPath, s).isEmpty());
+            QVERIFY(waitForRenderIdle(engine));
+            const RenderTaskInfo info = engine.currentTaskInfo();
+            QCOMPARE(info.status, RenderStatus::Completed);
+            QCOMPARE(info.renderedFiles.size(), 1);
+            directRf64Wav = info.renderedFiles.first();
+
+            QFile f(directRf64Wav);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.read(4), QByteArray("RF64"));
+            f.close();
+
+            // Verify Reference Deck can load and play back the RF64 WAV
+            EngineController ctrl;
+            QVERIFY(ctrl.initialize(/*offlineMode=*/true));
+            QVERIFY2(ctrl.loadTrack("A", directRf64Wav), "Reference Deck failed to load RF64 WAV");
+            ctrl.play("A");
+            double peak = 0.0;
+            std::vector<float> block(1024 * 2, 0.0f);
+            for (int iter = 0; iter < 40 && peak < 0.01; ++iter) {
+                QTest::qWait(15);
+                ctrl.renderOfflineBlock(block.data(), 1024);
+                for (float v : block) {
+                    peak = std::max(peak, static_cast<double>(std::abs(v)));
+                }
+            }
+            ctrl.stop("A");
+            QVERIFY2(peak > 0.05, qPrintable(QString("No audible signal decoded from RF64 WAV (peak=%1)").arg(peak)));
+        }
+
+        // Verify RF64 direct output was logged
+        {
+            LogService::instance().flush();
+            desk32::core::log::LogFilter filter;
+            filter.category = "Render";
+            filter.limit = 200;
+            const auto logs = LogService::instance().queryLogs(filter);
+            bool foundRf64Log = false;
+            for (const auto& ev : logs) {
+                if (ev.operation == "Rf64Output" &&
+                    (ev.target == directRf64Wav.toStdString() ||
+                     ev.message.find(directRf64Wav.toStdString()) != std::string::npos)) {
+                    foundRf64Log = true;
+                    break;
+                }
+            }
+            QVERIFY2(foundRf64Log, "Expected Rf64Output log entry for direct RF64 WAV");
+        }
+
+        // Decode direct RF64 WAV reference PCM
+        DecodedRawAudio refDec;
+        QString decErr;
+        QVERIFY2(decodeRawWithFFmpeg(directRf64Wav, refDec, decErr), qPrintable(decErr));
+        QCOMPARE(refDec.sampleRate, 48000);
+        QCOMPARE(refDec.s24Interleaved.size(), static_cast<size_t>(16384 * 2));
+
+        // 3b. RF64 intermediate WAV -> FLAC, ALAC, WavPack (all PCM bit-identical to direct RF64 WAV)
+        for (RenderOutputFormat fmt : {RenderOutputFormat::Flac, RenderOutputFormat::Alac, RenderOutputFormat::WavPack}) {
+            RenderSettings s;
+            s.outputFormat = fmt;
+            s.bitDepth = RenderBitDepth::Int24;
+            s.applyDither = false;
+            s.enableMasterDsp = false;
+            QVERIFY(!engine.enqueueTrackRender(srcPath, s).isEmpty());
+            QVERIFY(waitForRenderIdle(engine));
+            const RenderTaskInfo info = engine.currentTaskInfo();
+            QCOMPARE(info.status, RenderStatus::Completed);
+            QCOMPARE(info.renderedFiles.size(), 1);
+
+            DecodedRawAudio convDec;
+            QVERIFY2(decodeRawWithFFmpeg(info.renderedFiles.first(), convDec, decErr), qPrintable(decErr));
+            QCOMPARE(convDec.sampleRate, 48000);
+            QCOMPARE(convDec.s24Interleaved, refDec.s24Interleaved);
+        }
+
+        // Verify RF64 intermediate logs exist
+        {
+            LogService::instance().flush();
+            desk32::core::log::LogFilter filter;
+            filter.category = "Render";
+            filter.limit = 200;
+            const auto logs = LogService::instance().queryLogs(filter);
+            int rf64InterCount = 0;
+            for (const auto& ev : logs) {
+                if (ev.operation == "Rf64Intermediate") {
+                    ++rf64InterCount;
+                }
+            }
+            QVERIFY2(rf64InterCount >= 3, "Expected Rf64Intermediate log entries for FLAC/ALAC/WavPack conversions");
+        }
+
+        // 3c. RF64 intermediate conversion failure -> full rollback (staging + intermediate removed)
+        {
+            engine.setTestConvertHook([](int, const QString& interPath, const QString&, std::atomic<bool>&, QString& err) {
+                QFile f(interPath);
+                if (!f.open(QIODevice::ReadOnly) || f.read(4) != QByteArray("RF64")) {
+                    err = QStringLiteral("Expected RF64 intermediate WAV in hook");
+                    return false;
+                }
+                err = QStringLiteral("Simulated RF64 conversion failure");
+                return false;
+            });
+            RenderSettings s;
+            s.outputFormat = RenderOutputFormat::Flac;
+            s.bitDepth = RenderBitDepth::Int24;
+            s.enableMasterDsp = false;
+            QVERIFY(!engine.enqueueTrackRender(srcPath, s).isEmpty());
+            QVERIFY(waitForRenderIdle(engine));
+            const RenderTaskInfo info = engine.currentTaskInfo();
+            QCOMPARE(info.status, RenderStatus::Failed);
+            QVERIFY(info.errorMessage.contains(QStringLiteral("Simulated RF64 conversion failure")));
+            QVERIFY(info.rollbackPerformed);
+            QVERIFY(info.rollbackSucceeded);
+            QVERIFY(!QFileInfo::exists(info.stagingDir));
+            QVERIFY(!QFileInfo::exists(info.finalOutputDir));
+            engine.clearTestConvertHook();
+        }
+
+        engine.stop();
+    }
 }
 
 void TestRenderFormatConversion::testAuditionAllRenderedFormats() {

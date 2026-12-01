@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <vector>
 
@@ -53,14 +54,18 @@ struct FloatWavHeader {
 bool parseFloat32WavHeader(QFile& file, FloatWavHeader& outHeader, QString& outError) {
     char riffHdr[12]{};
     if (file.read(riffHdr, 12) != 12) {
-        outError = QStringLiteral("Intermediate WAV file is too small to contain RIFF header.");
+        outError = QStringLiteral("Intermediate WAV file is too small to contain RIFF/RF64 header.");
         return false;
     }
-    if (std::memcmp(riffHdr, "RIFF", 4) != 0 || std::memcmp(riffHdr + 8, "WAVE", 4) != 0) {
-        outError = QStringLiteral("Intermediate file is not a valid RIFF/WAVE file.");
+    const bool isRiff = (std::memcmp(riffHdr, "RIFF", 4) == 0);
+    const bool isRf64 = (std::memcmp(riffHdr, "RF64", 4) == 0);
+    if ((!isRiff && !isRf64) || std::memcmp(riffHdr + 8, "WAVE", 4) != 0) {
+        outError = QStringLiteral("Intermediate file is not a valid RIFF/RF64 WAVE file.");
         return false;
     }
 
+    bool foundDs64 = false;
+    uint64_t ds64DataSize = 0;
     bool foundFmt = false;
     bool foundData = false;
     uint16_t formatTag = 0;
@@ -78,7 +83,19 @@ bool parseFloat32WavHeader(QFile& file, FloatWavHeader& outHeader, QString& outE
         std::memcpy(&chunkSize, chunkHdr + 4, 4);
         const qint64 chunkDataPos = file.pos();
 
-        if (std::memcmp(chunkHdr, "fmt ", 4) == 0) {
+        if (std::memcmp(chunkHdr, "ds64", 4) == 0) {
+            if (chunkSize < 28) {
+                outError = QStringLiteral("Invalid RF64 'ds64' chunk size.");
+                return false;
+            }
+            char ds64Buf[28]{};
+            if (file.read(ds64Buf, 28) != 28) {
+                outError = QStringLiteral("Truncated RF64 'ds64' chunk.");
+                return false;
+            }
+            std::memcpy(&ds64DataSize, ds64Buf + 8, 8);
+            foundDs64 = true;
+        } else if (std::memcmp(chunkHdr, "fmt ", 4) == 0) {
             if (chunkSize < 16) {
                 outError = QStringLiteral("Invalid WAV 'fmt ' chunk size.");
                 return false;
@@ -115,7 +132,21 @@ bool parseFloat32WavHeader(QFile& file, FloatWavHeader& outHeader, QString& outE
             foundFmt = true;
         } else if (std::memcmp(chunkHdr, "data", 4) == 0) {
             outHeader.dataOffset = chunkDataPos;
-            outHeader.dataSize = static_cast<qint64>(chunkSize);
+            if (isRf64 && chunkSize == 0xFFFFFFFFu) {
+                if (!foundDs64) {
+                    outError = QStringLiteral("RF64 intermediate WAV is missing required 'ds64' chunk.");
+                    return false;
+                }
+                if (ds64DataSize > static_cast<uint64_t>(std::numeric_limits<qint64>::max())) {
+                    outError = QStringLiteral("RF64 intermediate WAV 'ds64' dataSize exceeds supported range.");
+                    return false;
+                }
+                outHeader.dataSize = static_cast<qint64>(ds64DataSize);
+            } else if (isRf64 && foundDs64 && ds64DataSize > static_cast<uint64_t>(chunkSize)) {
+                outHeader.dataSize = static_cast<qint64>(ds64DataSize);
+            } else {
+                outHeader.dataSize = static_cast<qint64>(chunkSize);
+            }
             foundData = true;
             break;
         }
@@ -126,6 +157,10 @@ bool parseFloat32WavHeader(QFile& file, FloatWavHeader& outHeader, QString& outE
         }
     }
 
+    if (isRf64 && !foundDs64) {
+        outError = QStringLiteral("RF64 intermediate WAV is missing required 'ds64' chunk.");
+        return false;
+    }
     if (!foundFmt || !foundData) {
         outError = QStringLiteral("Intermediate WAV is missing required 'fmt ' or 'data' chunk.");
         return false;

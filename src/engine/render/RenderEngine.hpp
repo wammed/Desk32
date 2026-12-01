@@ -126,6 +126,7 @@ struct RenderTrackExecStats {
     uint64_t dspSamplesModified = 0;
     double dspMaxAbsDiff = 0.0;
     double dspDiffSumSq = 0.0;
+    bool usedRf64 = false;
 };
 
 class RenderEngine : public QObject {
@@ -226,6 +227,12 @@ private:
     void clearTestConvertHook();
     [[nodiscard]] std::shared_ptr<TestConvertHook> getTestConvertHook() const;
 
+    void setClassicWavLimitBytesForTest(qint64 limitBytes) noexcept {
+        m_classicWavLimitBytes.store(
+            (limitBytes >= WavFileWriter::kClassicHeaderBytes) ? limitBytes : MAX_CLASSIC_WAV_BYTES,
+            std::memory_order_release);
+    }
+
     using StatDevResolver = std::function<bool(const QString& path, dev_t& outDev)>;
 
     /// Validates that output and staging directories are strictly contained in source folder on same filesystem
@@ -261,6 +268,7 @@ private:
     std::atomic<bool> m_cancelAllRequested{false};
     std::atomic<bool> m_stopWorker{false};
     std::atomic<uint64_t> m_nextTaskSeq{1};
+    std::atomic<qint64> m_classicWavLimitBytes{MAX_CLASSIC_WAV_BYTES};
     std::thread m_workerThread;
 
     mutable std::mutex m_testHookMutex;

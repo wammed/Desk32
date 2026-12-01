@@ -728,8 +728,10 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
 
     // 1. Pre-flight Check: Accurate PCM disk space estimation (P0-12)
     // For non-WAV formats (WAV-first pipeline), include 1 intermediate 32-bit float WAV track
-    // plus all final output files, and enforce the 4 GiB classic WAV limit on the intermediate WAV.
+    // plus all final output files. Tracks exceeding MAX_CLASSIC_WAV_BYTES automatically switch
+    // to RF64 (B3) for both direct WAV outputs and intermediate 32-bit float WAVs.
     const bool needsConversion = (task.settings.outputFormat != RenderOutputFormat::Wav);
+    const qint64 classicWavLimit = m_classicWavLimitBytes.load(std::memory_order_acquire);
     qint64 estimatedBytes = 0;
     qint64 maxIntermediateBytes = 0;
     const qint64 bytesPerSample = (task.settings.bitDepth == RenderBitDepth::Int16) ? 2 :
@@ -759,36 +761,21 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         qint64 pcmBytes = static_cast<qint64>(std::ceil(durationSec * outRate * 2.0 * static_cast<double>(bytesPerSample)));
 
         if (needsConversion) {
-            const qint64 intermediateWavBytes =
-                static_cast<qint64>(std::ceil(durationSec * outRate * 2.0 * 4.0)) + 44;
-            if (intermediateWavBytes > MAX_CLASSIC_WAV_BYTES) {
-                task.status = RenderStatus::Failed;
-                task.errorMessage = QString("Estimated intermediate 32-bit float WAV size (%1 MB) exceeds classic 4 GiB RIFF limit for track %2.")
-                                       .arg(intermediateWavBytes / (1024 * 1024))
-                                       .arg(f);
-                core::log::LogService::instance().log(
-                    "Render", "Preflight", "Failed", task.errorMessage, "AudioFile", inputPath, "{}",
-                    parentOpId, ""
-                );
-                return false;
-            }
+            const qint64 intermediatePcmBytes =
+                static_cast<qint64>(std::ceil(durationSec * outRate * 2.0 * 4.0));
+            const qint64 intermediateHdrBytes =
+                (intermediatePcmBytes + WavFileWriter::kClassicHeaderBytes > classicWavLimit)
+                    ? WavFileWriter::kRf64HeaderBytes
+                    : WavFileWriter::kClassicHeaderBytes;
+            const qint64 intermediateWavBytes = intermediatePcmBytes + intermediateHdrBytes;
             maxIntermediateBytes = std::max(maxIntermediateBytes, intermediateWavBytes + 1024 * 1024);
-        } else {
-            // P0-12: Detect WAV 4 GiB size overflow upfront and reject before starting render
-            if (pcmBytes + 44 > MAX_CLASSIC_WAV_BYTES) {
-                task.status = RenderStatus::Failed;
-                task.errorMessage = QString("Estimated WAV file size (%1 MB) exceeds classic 4 GiB RIFF limit for track %2.")
-                                       .arg((pcmBytes + 44) / (1024 * 1024))
-                                       .arg(f);
-                core::log::LogService::instance().log(
-                    "Render", "Preflight", "Failed", task.errorMessage, "AudioFile", inputPath, "{}",
-                    parentOpId, ""
-                );
-                return false;
-            }
         }
 
-        estimatedBytes += (pcmBytes + 44 + 1024 * 1024); // header + 1MB safety margin per file
+        const qint64 outHdrBytes =
+            (!needsConversion && pcmBytes + WavFileWriter::kClassicHeaderBytes > classicWavLimit)
+                ? WavFileWriter::kRf64HeaderBytes
+                : WavFileWriter::kClassicHeaderBytes;
+        estimatedBytes += (pcmBytes + outHdrBytes + 1024 * 1024); // header + 1MB safety margin per file
     }
 
     if (needsConversion) {
@@ -1097,6 +1084,26 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                                   task.dspSnapshot, m_cancelRequested, trackFraction, trackError,
                                   onRenderStageProgress, clampIntermediateFloat32, &execStats);
 
+            if (ok && execStats.usedRf64) {
+                QJsonObject rf64Det;
+                rf64Det.insert(QStringLiteral("input_path"), inputFilePath);
+                rf64Det.insert(QStringLiteral("intermediate_wav_path"), intermediateWavPath);
+                rf64Det.insert(QStringLiteral("final_output_path"), task.finalOutputDir + "/" + outFileName);
+                rf64Det.insert(QStringLiteral("output_format"),
+                               RenderFormatConverter::extensionForFormat(task.settings.outputFormat));
+                rf64Det.insert(QStringLiteral("intermediate_bytes"), QFileInfo(intermediateWavPath).size());
+                rf64Det.insert(QStringLiteral("wav_format"), QStringLiteral("RF64"));
+                core::log::LogService::instance().log(
+                    "Render", "Rf64Intermediate", "Info",
+                    QString("Intermediate 32-bit float WAV exceeded classic RIFF limit; wrote RF64 for conversion to %1: %2")
+                        .arg(RenderFormatConverter::extensionForFormat(task.settings.outputFormat).toUpper(),
+                             task.finalOutputDir + "/" + outFileName),
+                    "AudioFile", task.finalOutputDir + "/" + outFileName,
+                    QString::fromUtf8(QJsonDocument(rf64Det).toJson(QJsonDocument::Compact)),
+                    trackOpId, parentOpId
+                );
+            }
+
             if (ok && (m_cancelRequested.load(std::memory_order_acquire) ||
                        m_cancelAllRequested.load(std::memory_order_acquire))) {
                 ok = false;
@@ -1202,11 +1209,29 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         }
 
         {
+            const QString finalTrackPath = task.finalOutputDir + "/" + outFileName;
+            const qint64 finalOutputBytes = QFileInfo(outputFilePath).size();
+            if (!needsConversion && execStats.usedRf64) {
+                QJsonObject rf64Det;
+                rf64Det.insert(QStringLiteral("input_path"), inputFilePath);
+                rf64Det.insert(QStringLiteral("staging_path"), outputFilePath);
+                rf64Det.insert(QStringLiteral("final_output_path"), finalTrackPath);
+                rf64Det.insert(QStringLiteral("output_bytes"), finalOutputBytes);
+                rf64Det.insert(QStringLiteral("wav_format"), QStringLiteral("RF64"));
+                core::log::LogService::instance().log(
+                    "Render", "Rf64Output", "Info",
+                    QString("WAV output exceeded classic RIFF limit; wrote RF64 format: %1").arg(finalTrackPath),
+                    "AudioFile", finalTrackPath,
+                    QString::fromUtf8(QJsonDocument(rf64Det).toJson(QJsonDocument::Compact)),
+                    trackOpId, parentOpId
+                );
+            }
+
             QJsonObject trDet;
             trDet.insert(QStringLiteral("input_path"), inputFilePath);
             trDet.insert(QStringLiteral("output_path"), outputFilePath);
-            trDet.insert(QStringLiteral("final_output_path"), task.finalOutputDir + "/" + outFileName);
-            trDet.insert(QStringLiteral("output_bytes"), QFileInfo(outputFilePath).size());
+            trDet.insert(QStringLiteral("final_output_path"), finalTrackPath);
+            trDet.insert(QStringLiteral("output_bytes"), finalOutputBytes);
             trDet.insert(QStringLiteral("frames_processed"), static_cast<qint64>(execStats.framesProcessed));
             trDet.insert(QStringLiteral("chain_enabled"), execStats.chainEnabled);
             trDet.insert(QStringLiteral("chain_peq_enabled"), execStats.chainPeqEnabled);
@@ -1221,9 +1246,21 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                          rmsDiff > 0.0 ? (20.0 * std::log10(rmsDiff)) : -999.0);
             trDet.insert(QStringLiteral("dither_applied"),
                          task.settings.applyDither && (task.settings.bitDepth != RenderBitDepth::Float32));
+            if (!needsConversion) {
+                trDet.insert(QStringLiteral("rf64"), execStats.usedRf64);
+                trDet.insert(QStringLiteral("wav_format"),
+                             execStats.usedRf64 ? QStringLiteral("RF64") : QStringLiteral("RIFF"));
+            } else {
+                trDet.insert(QStringLiteral("intermediate_rf64"), execStats.usedRf64);
+            }
+            QString trackMsg = QString("Rendered track %1/%2: %3").arg(i + 1).arg(task.totalTracks).arg(trackFile);
+            if (execStats.usedRf64) {
+                trackMsg += needsConversion ? QStringLiteral(" [intermediate RF64]")
+                                            : QStringLiteral(" [RF64]");
+            }
             core::log::LogService::instance().log(
                 "Render", "RenderTrack", "Success",
-                QString("Rendered track %1/%2: %3").arg(i + 1).arg(task.totalTracks).arg(trackFile),
+                trackMsg,
                 "AudioFile", inputFilePath,
                 QString::fromUtf8(QJsonDocument(trDet).toJson(QJsonDocument::Compact)),
                 trackOpId, parentOpId,
@@ -1418,15 +1455,29 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
         outExecStats->dspSamplesModified = 0;
         outExecStats->dspMaxAbsDiff = 0.0;
         outExecStats->dspDiffSumSq = 0.0;
+        outExecStats->usedRf64 = false;
     }
 
-    // WavFileWriter setup
+    // WavFileWriter setup (B3: auto-switch to RF64 when exceeding classic WAV limit)
     WavFileWriter writer;
+    const qint64 classicWavLimit = m_classicWavLimitBytes.load(std::memory_order_acquire);
+    writer.setClassicWavLimitBytesForTest(classicWavLimit);
     WavBitDepth depth = WavBitDepth::Int24;
     if (settings.bitDepth == RenderBitDepth::Int16) depth = WavBitDepth::Int16;
     else if (settings.bitDepth == RenderBitDepth::Float32) depth = WavBitDepth::Float32;
 
-    if (!writer.open(outputFilePath, targetRate, depth, clampFloat32)) {
+    bool preselectRf64 = false;
+    if (info.totalFrames > 0 && sourceRate > 0.0) {
+        const double expectedOutFrames = needsResample
+            ? (static_cast<double>(info.totalFrames) * (targetRate / sourceRate))
+            : static_cast<double>(info.totalFrames);
+        const qint64 bps = (depth == WavBitDepth::Int16) ? 2 :
+                           ((depth == WavBitDepth::Float32) ? 4 : 3);
+        const qint64 expectedDataBytes = static_cast<qint64>(std::ceil(expectedOutFrames)) * 2LL * bps;
+        preselectRf64 = (expectedDataBytes + WavFileWriter::kClassicHeaderBytes) > classicWavLimit;
+    }
+
+    if (!writer.open(outputFilePath, targetRate, depth, clampFloat32, preselectRf64)) {
         outError = "Failed to open WAV file for writing: " + outputFilePath;
         return false;
     }
@@ -1584,9 +1635,14 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
         return false;
     }
 
+    if (outExecStats) {
+        outExecStats->usedRf64 = writer.isRf64();
+    }
+
     // Verify written file exists and has valid audio data
     QFileInfo outFi(outputFilePath);
-    if (!outFi.exists() || outFi.size() <= 44) {
+    const qint64 minHeaderBytes = writer.isRf64() ? WavFileWriter::kRf64HeaderBytes : WavFileWriter::kClassicHeaderBytes;
+    if (!outFi.exists() || outFi.size() <= minHeaderBytes) {
         outError = "Generated WAV file is invalid or zero-length: " + outputFilePath;
         return false;
     }
