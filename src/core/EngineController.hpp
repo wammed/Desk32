@@ -577,6 +577,8 @@ signals:
     void folderSessionEnded(const QString& deckId, const QString& reason,
                             const QString& folderPath, int trackIndex,
                             int totalTracks);
+    void folderSessionNotice(const QString& deckId, const QString& folderPath,
+                             int code, const QString& message);
 
 private:
     void syncMasterDspToRenderEngine();

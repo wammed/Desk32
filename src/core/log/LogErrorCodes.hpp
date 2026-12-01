@@ -27,6 +27,8 @@ constexpr int32_t AutoAdvanceTransitionInProgress = 1033;
 constexpr int32_t AutoAdvanceSessionInactive = 1034;
 constexpr int32_t AutoAdvanceNotPlaying = 1035;
 constexpr int32_t AutoAdvanceTrackMismatch = 1036;
+constexpr int32_t FolderSessionEnumerationExcluded = 1043;
+constexpr int32_t FolderSessionNoSupportedAudioFiles = 1044;
 
 // 2000-2999: AudioBackend / PipeWire / ALSA / JACK
 constexpr int32_t PipeWireInitFailed = 2001;
@@ -76,6 +78,8 @@ constexpr int32_t WorkspaceRollbackFailed = 7012;
 constexpr int32_t WorkspacePartialRecovery = 7013;
 constexpr int32_t WorkspaceNonStereoRejected = 7014;
 constexpr int32_t WorkspaceSwitchRequiresRestart = 7015;
+constexpr int32_t WorkspaceImportExcludedUnsupported = 7016;
+constexpr int32_t WorkspaceImportNoSupportedFiles = 7017;
 
 // 9000-9999: Logging / Diagnostics Subsystem
 constexpr int32_t LogQueueOverflow = 9001;

@@ -162,6 +162,7 @@ ApplicationWindow {
             if (!EngineController.loadTrack(mainWindow.pendingDeckIdForFile, localPath)) {
                 var loadErr = EngineController.lastTrackLoadError()
                 var loadCode = EngineController.lastTrackLoadErrorCode()
+                importErrorPopup.isWarningNotice = false
                 importErrorPopup.msg = loadErr && loadErr.length > 0
                     ? loadErr
                     : qsTr("Failed to load track into Deck %1 (Error %2).")
@@ -183,6 +184,7 @@ ApplicationWindow {
             if (!EngineController.startFolderSession(mainWindow.pendingDeckIdForFolder, localPath, [])) {
                 var folderErr = EngineController.lastTrackLoadError()
                 var folderCode = EngineController.lastTrackLoadErrorCode()
+                importErrorPopup.isWarningNotice = false
                 importErrorPopup.msg = folderErr && folderErr.length > 0
                     ? folderErr
                     : qsTr("Failed to start folder session in Deck %1 (Error %2).")
@@ -313,10 +315,11 @@ ApplicationWindow {
     ScrollableModalPopup {
         id: importErrorPopup
         property string msg: ""
+        property bool isWarningNotice: false
         titleText: qsTr("DECK IMPORT / ENGINE NOTICE")
         preferredWidth: 560
         preferredHeight: 260
-        accentColor: "#FF5252"
+        accentColor: isWarningNotice ? "#FFB300" : "#FF5252"
 
         Label {
             Layout.fillWidth: true
@@ -331,12 +334,21 @@ ApplicationWindow {
         target: EngineController
         function onDeckWorkspaceImportFinished(deckId, ok, statusText, message) {
             if (!ok) {
+                importErrorPopup.isWarningNotice = false
                 importErrorPopup.msg = qsTr("Deck %1 workspace import failed:\n%2").arg(deckId).arg(message && message.length > 0 ? message : statusText)
                 importErrorPopup.open()
             }
         }
         function onDeckLoadFailed(deckId, path, errorCode, message) {
             if (errorCode === 1006 && message && message.length > 0 && !importErrorPopup.opened) {
+                importErrorPopup.isWarningNotice = false
+                importErrorPopup.msg = message
+                importErrorPopup.open()
+            }
+        }
+        function onFolderSessionNotice(deckId, folderPath, code, message) {
+            if (message && message.length > 0 && !importErrorPopup.opened) {
+                importErrorPopup.isWarningNotice = true
                 importErrorPopup.msg = message
                 importErrorPopup.open()
             }

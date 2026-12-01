@@ -180,6 +180,13 @@ public:
            suffixLower == QStringLiteral("wv");
   }
 
+  static bool isKnownUnsupportedAudioExtension(const QString &suffixLower) {
+    return suffixLower == QStringLiteral("aac") ||
+           suffixLower == QStringLiteral("wma") ||
+           suffixLower == QStringLiteral("dsf") ||
+           suffixLower == QStringLiteral("dff");
+  }
+
   static std::vector<std::string>
   scanSupportedAudioFiles(const std::string &folderPath) {
     std::vector<std::string> files;
