@@ -31,7 +31,8 @@ enum class ImportResultStatus {
     Imported = 0,
     SkippedIdentical = 1,
     Conflict = 2,
-    Failed = 3
+    Failed = 3,
+    ExcludedUnsupported = 4
 };
 
 enum class TrackOrigin {

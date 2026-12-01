@@ -1,5 +1,8 @@
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSignalSpy>
 #include <QTest>
@@ -49,6 +52,7 @@ private slots:
     void testWorkspaceViewDeckSelectionLockAndFolderDiscard();
     void testWavPackFolderSessionAndWorkspaceFolderImport();
     void testFormatSupportAlignmentAndAacRejectionAllPaths();
+    void testEnumerationExclusionAndEmptyFolderVisibility();
     void testMainQmlCompilesWithOutputDevicePanel();
 
 private:
@@ -709,7 +713,15 @@ void TestOutputDeviceUi::testFormatSupportAlignmentAndAacRejectionAllPaths()
     QVERIFY(ws.registerAndOpenWorkspaceFromUi(wsDir));
 
     const QVariantList folderRes = ws.importFolderFromUi(fmtDir, QString());
-    QCOMPARE(folderRes.size(), 3);
+    QCOMPARE(folderRes.size(), 7);
+    int fmtImported = 0, fmtExcluded = 0;
+    for (const QVariant& item : folderRes) {
+        const int itemStatus = item.toMap().value(QStringLiteral("status")).toInt();
+        if (itemStatus == 0) ++fmtImported;
+        else if (itemStatus == 4) ++fmtExcluded;
+    }
+    QCOMPARE(fmtImported, 3);
+    QCOMPARE(fmtExcluded, 4);
     QVERIFY(QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/01_track.aif")));
     QVERIFY(QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/02_track.aiff")));
     QVERIFY(QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/03_alac.m4a")));
@@ -782,6 +794,356 @@ void TestOutputDeviceUi::testFormatSupportAlignmentAndAacRejectionAllPaths()
         const auto alacInfo = renderEng.currentTaskInfo();
         QCOMPARE(alacInfo.status, desk32::engine::render::RenderStatus::Completed);
         renderEng.stop();
+    }
+
+    ws.resetForTesting();
+}
+
+void TestOutputDeviceUi::testEnumerationExclusionAndEmptyFolderVisibility()
+{
+    namespace ErrorCode = desk32::core::log::ErrorCode;
+    using desk32::engine::session::FolderSession;
+
+    // 1. Shared helper isKnownUnsupportedAudioExtension()
+    QVERIFY(FolderSession::isKnownUnsupportedAudioExtension(QStringLiteral("aac")));
+    QVERIFY(FolderSession::isKnownUnsupportedAudioExtension(QStringLiteral("wma")));
+    QVERIFY(FolderSession::isKnownUnsupportedAudioExtension(QStringLiteral("dsf")));
+    QVERIFY(FolderSession::isKnownUnsupportedAudioExtension(QStringLiteral("dff")));
+    QVERIFY(!FolderSession::isKnownUnsupportedAudioExtension(QStringLiteral("txt")));
+    QVERIFY(!FolderSession::isKnownUnsupportedAudioExtension(QStringLiteral("cue")));
+    QVERIFY(!FolderSession::isKnownUnsupportedAudioExtension(QStringLiteral("flac")));
+    QVERIFY(!FolderSession::isKnownUnsupportedAudioExtension(QStringLiteral("m4a")));
+
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(15000) && ff.exitCode() == 0;
+    };
+
+    // Build 12-file mixed folder: 8 playable formats + AAC-in-.m4a + .aac + .wma + .dsf + non-audio .txt
+    const QString mixedDir = m_tempDir->path() + QStringLiteral("/mixed_12_dir");
+    QVERIFY(QDir().mkpath(mixedDir));
+    const QString baseWav = mixedDir + QStringLiteral("/01_base.wav");
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-f"), QStringLiteral("lavfi"),
+                       QStringLiteral("-i"), QStringLiteral("sine=frequency=440:sample_rate=48000:duration=0.3"),
+                       QStringLiteral("-ac"), QStringLiteral("2"),
+                       QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"), baseWav}));
+
+    const std::vector<std::pair<QString, QStringList>> playableEncodes = {
+        {QStringLiteral("02_track.flac"), {QStringLiteral("-c:a"), QStringLiteral("flac")}},
+        {QStringLiteral("03_track.aiff"), {QStringLiteral("-c:a"), QStringLiteral("pcm_s16be")}},
+        {QStringLiteral("04_track.mp3"),  {QStringLiteral("-c:a"), QStringLiteral("libmp3lame")}},
+        {QStringLiteral("05_track.ogg"),  {QStringLiteral("-c:a"), QStringLiteral("libvorbis")}},
+        {QStringLiteral("06_track.opus"), {QStringLiteral("-c:a"), QStringLiteral("libopus")}},
+        {QStringLiteral("07_alac.m4a"),   {QStringLiteral("-c:a"), QStringLiteral("alac")}},
+        {QStringLiteral("08_track.wv"),   {QStringLiteral("-c:a"), QStringLiteral("wavpack")}},
+    };
+    for (const auto& [name, codecArgs] : playableEncodes) {
+        QStringList args = {QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                            QStringLiteral("-i"), baseWav};
+        args.append(codecArgs);
+        args.append(mixedDir + QStringLiteral("/") + name);
+        QVERIFY2(runFfmpeg(args), qPrintable("ffmpeg failed for " + name));
+    }
+    const QString aacM4a = mixedDir + QStringLiteral("/09_aac.m4a");
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), baseWav,
+                       QStringLiteral("-c:a"), QStringLiteral("aac"), aacM4a}));
+
+    for (const QString& dummy : {
+             mixedDir + QStringLiteral("/10_excl.aac"),
+             mixedDir + QStringLiteral("/11_excl.WMA"),
+             mixedDir + QStringLiteral("/12_excl.dsf"),
+             mixedDir + QStringLiteral("/notes.txt"),
+             mixedDir + QStringLiteral("/.desk32_internal.aac")}) {
+        QFile f(dummy);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("DUMMY");
+    }
+
+    // 2. Folder Session on 12-file mixed folder: starts with 9 tracks, emits folderSessionNotice + logs Warning (1043)
+    auto& ctrl = EngineController::instance();
+    QSignalSpy noticeSpy(&ctrl, &EngineController::folderSessionNotice);
+    QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), mixedDir));
+    QCOMPARE(ctrl.getDeckState(QStringLiteral("A")).value(QStringLiteral("folderTotalTracks")).toInt(), 9);
+    QCOMPARE(noticeSpy.count(), 1);
+    {
+        const QList<QVariant> args = noticeSpy.takeFirst();
+        QCOMPARE(args.at(0).toString(), QStringLiteral("A"));
+        QCOMPARE(args.at(2).toInt(), ErrorCode::FolderSessionEnumerationExcluded);
+        const QString msg = args.at(3).toString();
+        QVERIFY(msg.contains(QStringLiteral("9")));
+        QVERIFY(msg.contains(QStringLiteral("3")));
+        QVERIFY(msg.contains(QStringLiteral("10_excl.aac")));
+        QVERIFY(msg.contains(QStringLiteral("11_excl.WMA")));
+        QVERIFY(msg.contains(QStringLiteral("12_excl.dsf")));
+        QVERIFY(!msg.contains(QStringLiteral("notes.txt")));
+    }
+    ctrl.stop(QStringLiteral("A"));
+
+    LogService::instance().flush();
+    {
+        desk32::core::log::LogFilter f;
+        f.category = "FolderSession";
+        f.limit = 100;
+        const auto evs = LogService::instance().queryLogs(f);
+        bool foundExclLog = false;
+        bool foundStartWithCount = false;
+        for (const auto& ev : evs) {
+            if (ev.operation == "EnumerationExcluded" &&
+                ev.target == mixedDir.toStdString() &&
+                ev.status == "Warning" &&
+                ev.errorCode == ErrorCode::FolderSessionEnumerationExcluded) {
+                const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                QCOMPARE(det.value(QStringLiteral("excluded_count")).toInt(), 3);
+                QCOMPARE(det.value(QStringLiteral("reason")).toString(), QStringLiteral("unsupported_format"));
+                const QJsonArray arr = det.value(QStringLiteral("excluded_files")).toArray();
+                QCOMPARE(arr.size(), 3);
+                foundExclLog = true;
+            }
+            if (ev.operation == "StartSession" &&
+                ev.target == mixedDir.toStdString() &&
+                ev.status == "Success") {
+                const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                QCOMPARE(det.value(QStringLiteral("excluded_unsupported_count")).toInt(), 3);
+                foundStartWithCount = true;
+            }
+        }
+        QVERIFY(foundExclLog);
+        QVERIFY(foundStartWithCount);
+    }
+
+    // 3. Clean folder (supported only + .txt): NO folderSessionNotice and NO EnumerationExcluded log
+    const QString cleanDir = m_tempDir->path() + QStringLiteral("/clean_dir");
+    QVERIFY(QDir().mkpath(cleanDir));
+    QVERIFY(QFile::copy(baseWav, cleanDir + QStringLiteral("/01_ok.wav")));
+    {
+        QFile f(cleanDir + QStringLiteral("/readme.txt"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("text only");
+    }
+    noticeSpy.clear();
+    QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), cleanDir));
+    QCOMPARE(noticeSpy.count(), 0);
+    ctrl.stop(QStringLiteral("A"));
+    LogService::instance().flush();
+    {
+        desk32::core::log::LogFilter f;
+        f.category = "FolderSession";
+        f.limit = 100;
+        for (const auto& ev : LogService::instance().queryLogs(f)) {
+            if (ev.operation == "EnumerationExcluded") {
+                QVERIFY(ev.target != cleanDir.toStdString());
+            }
+        }
+    }
+
+    // 4. Folder Session with > 5 excluded files truncates preview list in UI notice while logging all 7
+    const QString manyExclDir = m_tempDir->path() + QStringLiteral("/many_excl_dir");
+    QVERIFY(QDir().mkpath(manyExclDir));
+    QVERIFY(QFile::copy(baseWav, manyExclDir + QStringLiteral("/01_ok.wav")));
+    for (int i = 1; i <= 7; ++i) {
+        QFile f(manyExclDir + QStringLiteral("/0%1_bad.dsf").arg(i));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("DSF");
+    }
+    QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), manyExclDir));
+    QCOMPARE(noticeSpy.count(), 1);
+    {
+        const QString msg = noticeSpy.takeFirst().at(3).toString();
+        QVERIFY(msg.contains(QStringLiteral("7")));
+        QVERIFY(msg.contains(QStringLiteral("01_bad.dsf")));
+        QVERIFY(msg.contains(QStringLiteral("05_bad.dsf")));
+        QVERIFY(!msg.contains(QStringLiteral("06_bad.dsf")));
+        QVERIFY(msg.contains(QStringLiteral("2")));
+    }
+    ctrl.stop(QStringLiteral("A"));
+
+    // 5. Empty / .txt-only & unsupported-only folders in Folder Session -> Error 1044
+    const QString emptyDir = m_tempDir->path() + QStringLiteral("/empty_txt_dir");
+    QVERIFY(QDir().mkpath(emptyDir));
+    {
+        QFile f(emptyDir + QStringLiteral("/notes.txt"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("hello");
+    }
+    QVERIFY(!ctrl.startFolderSession(QStringLiteral("A"), emptyDir));
+    QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::FolderSessionNoSupportedAudioFiles);
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("no playable audio files"), Qt::CaseInsensitive));
+
+    const QString unsupOnlyDir = m_tempDir->path() + QStringLiteral("/unsup_only_dir");
+    QVERIFY(QDir().mkpath(unsupOnlyDir));
+    for (const QString& name : {QStringLiteral("a.wma"), QStringLiteral("b.dff")}) {
+        QFile f(unsupOnlyDir + QStringLiteral("/") + name);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("UNSUP");
+    }
+    QVERIFY(!ctrl.startFolderSession(QStringLiteral("A"), unsupOnlyDir));
+    QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::FolderSessionNoSupportedAudioFiles);
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("2")));
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("unsupported format"), Qt::CaseInsensitive));
+
+    LogService::instance().flush();
+    {
+        desk32::core::log::LogFilter f;
+        f.category = "FolderSession";
+        f.limit = 100;
+        bool foundEmptyFail = false;
+        bool foundUnsupFail = false;
+        for (const auto& ev : LogService::instance().queryLogs(f)) {
+            if (ev.operation == "StartSession" && ev.status == "Failed" &&
+                ev.errorCode == ErrorCode::FolderSessionNoSupportedAudioFiles) {
+                const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                QCOMPARE(det.value(QStringLiteral("stage")).toString(), QStringLiteral("enumeration"));
+                QCOMPARE(det.value(QStringLiteral("reason")).toString(), QStringLiteral("no_supported_audio_files"));
+                if (ev.target == emptyDir.toStdString() &&
+                    det.value(QStringLiteral("excluded_unsupported_count")).toInt() == 0) {
+                    foundEmptyFail = true;
+                }
+                if (ev.target == unsupOnlyDir.toStdString() &&
+                    det.value(QStringLiteral("excluded_unsupported_count")).toInt() == 2) {
+                    foundUnsupFail = true;
+                }
+            }
+        }
+        QVERIFY(foundEmptyFail);
+        QVERIFY(foundUnsupFail);
+    }
+
+    // 6. WS Folder Import: 12-file mixed folder, mixed-without-failure, empty, and unsupported-only
+    const QString cfgPath = m_tempDir->path() + QStringLiteral("/ws_enum_cfg.json");
+    const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_enum_open");
+    QVERIFY(QDir().mkpath(wsDir));
+    auto& ws = WorkspaceManager::instance();
+    ws.resetForTesting();
+    ws.setConfigFilePathForTesting(cfgPath);
+    QVERIFY(ws.registerAndOpenWorkspaceFromUi(wsDir));
+
+    QVERIFY(m_qmlEngine != nullptr);
+    QQmlComponent wsPanelComp(m_qmlEngine.get(),
+                              QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/WorkspacePanel.qml")));
+    QVERIFY2(wsPanelComp.status() == QQmlComponent::Ready, qPrintable(wsPanelComp.errorString()));
+    std::unique_ptr<QObject> wsPanel(wsPanelComp.create());
+    QVERIFY(wsPanel != nullptr);
+
+    QQmlComponent wsViewComp(m_qmlEngine.get(),
+                             QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/views/WorkspaceView.qml")));
+    QVERIFY2(wsViewComp.status() == QQmlComponent::Ready, qPrintable(wsViewComp.errorString()));
+    std::unique_ptr<QObject> wsView(wsViewComp.create());
+    QVERIFY(wsView != nullptr);
+
+    // 6a. Mixed 12-file folder: 8 Imported, 1 Failed (AAC 1006), 3 ExcludedUnsupported (status 4), notes.txt ignored
+    const QVariantList mixedWsRes = ws.importFolderFromUi(mixedDir, QString());
+    QCOMPARE(mixedWsRes.size(), 12);
+    int impCnt = 0, failCnt = 0, exclCnt = 0;
+    for (const QVariant& item : mixedWsRes) {
+        const QVariantMap m = item.toMap();
+        const int st = m.value(QStringLiteral("status")).toInt();
+        if (st == 0) ++impCnt;
+        else if (st == 3) ++failCnt;
+        else if (st == 4) {
+            ++exclCnt;
+            QCOMPARE(m.value(QStringLiteral("statusText")).toString(), QStringLiteral("Excluded"));
+        }
+    }
+    QCOMPARE(impCnt, 8);
+    QCOMPARE(failCnt, 1);
+    QCOMPARE(exclCnt, 3);
+
+    QVERIFY(QMetaObject::invokeMethod(wsPanel.get(), "handleImportFolderResults",
+                                      Q_ARG(QVariant, mixedWsRes), Q_ARG(QVariant, false)));
+    QCOMPARE(wsPanel->property("statusSeverity").toString(), QStringLiteral("error"));
+    QVERIFY(wsPanel->property("statusNotice").toString().contains(QStringLiteral("1 failed, 3 excluded")));
+    QCOMPARE(wsPanel->property("importFeedbackItems").toList().size(), 4);
+
+    QVERIFY(QMetaObject::invokeMethod(wsView.get(), "handleImportFolderResults",
+                                      Q_ARG(QVariant, mixedWsRes)));
+    QCOMPARE(wsView->property("statusSeverity").toString(), QStringLiteral("error"));
+    QVERIFY(wsView->property("statusNotice").toString().contains(QStringLiteral("8/9 file(s) verified, 3 excluded")));
+
+    // 6b. Folder with playable + excluded (no failure) -> warning severity on both QML surfaces
+    const QString cleanWithExclDir = m_tempDir->path() + QStringLiteral("/ws_ok_plus_excl");
+    QVERIFY(QDir().mkpath(cleanWithExclDir));
+    QVERIFY(QFile::copy(baseWav, cleanWithExclDir + QStringLiteral("/ok.wav")));
+    {
+        QFile f(cleanWithExclDir + QStringLiteral("/excl.wma"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("WMA");
+    }
+    const QVariantList warnWsRes = ws.importFolderFromUi(cleanWithExclDir, QString());
+    QCOMPARE(warnWsRes.size(), 2);
+    QVERIFY(QMetaObject::invokeMethod(wsPanel.get(), "handleImportFolderResults",
+                                      Q_ARG(QVariant, warnWsRes), Q_ARG(QVariant, false)));
+    QCOMPARE(wsPanel->property("statusSeverity").toString(), QStringLiteral("warning"));
+    QVERIFY(wsPanel->property("statusNotice").toString().contains(QStringLiteral("1 imported, 0 skipped, 0 conflict(s), 0 failed, 1 excluded")));
+    QCOMPARE(wsPanel->property("importFeedbackItems").toList().size(), 1);
+
+    QVERIFY(QMetaObject::invokeMethod(wsView.get(), "handleImportFolderResults",
+                                      Q_ARG(QVariant, warnWsRes)));
+    QCOMPARE(wsView->property("statusSeverity").toString(), QStringLiteral("warning"));
+    QVERIFY(wsView->property("statusNotice").toString().contains(QStringLiteral("1/1 file(s) verified, 1 excluded")));
+
+    // 6c. Empty / .txt-only folder in WS import -> error on both surfaces + ImportFolder Warning log (7017)
+    const QVariantList emptyWsRes = ws.importFolderFromUi(emptyDir, QString());
+    QCOMPARE(emptyWsRes.size(), 0);
+    QVERIFY(QMetaObject::invokeMethod(wsPanel.get(), "handleImportFolderResults",
+                                      Q_ARG(QVariant, emptyWsRes), Q_ARG(QVariant, false)));
+    QCOMPARE(wsPanel->property("statusSeverity").toString(), QStringLiteral("error"));
+    QVERIFY(wsPanel->property("statusNotice").toString().contains(QStringLiteral("No playable audio files"), Qt::CaseInsensitive));
+
+    QVERIFY(QMetaObject::invokeMethod(wsView.get(), "handleImportFolderResults",
+                                      Q_ARG(QVariant, emptyWsRes)));
+    QCOMPARE(wsView->property("statusSeverity").toString(), QStringLiteral("error"));
+    QVERIFY(wsView->property("statusNotice").toString().contains(QStringLiteral("No playable audio files"), Qt::CaseInsensitive));
+    QVERIFY(!wsView->property("statusNotice").toString().contains(QStringLiteral("0/0")));
+
+    // 6d. Unsupported-only folder in WS import -> exclusion count visible on both surfaces + logs (7016 + 7017)
+    const QVariantList unsupWsRes = ws.importFolderFromUi(unsupOnlyDir, QString());
+    QCOMPARE(unsupWsRes.size(), 2);
+    QVERIFY(QMetaObject::invokeMethod(wsPanel.get(), "handleImportFolderResults",
+                                      Q_ARG(QVariant, unsupWsRes), Q_ARG(QVariant, false)));
+    QCOMPARE(wsPanel->property("statusSeverity").toString(), QStringLiteral("warning"));
+    QVERIFY(wsPanel->property("statusNotice").toString().contains(QStringLiteral("No playable audio files"), Qt::CaseInsensitive));
+    QVERIFY(wsPanel->property("statusNotice").toString().contains(QStringLiteral("2")));
+
+    QVERIFY(QMetaObject::invokeMethod(wsView.get(), "handleImportFolderResults",
+                                      Q_ARG(QVariant, unsupWsRes)));
+    QCOMPARE(wsView->property("statusSeverity").toString(), QStringLiteral("warning"));
+    QVERIFY(wsView->property("statusNotice").toString().contains(QStringLiteral("No playable audio files"), Qt::CaseInsensitive));
+    QVERIFY(wsView->property("statusNotice").toString().contains(QStringLiteral("2")));
+
+    LogService::instance().flush();
+    {
+        desk32::core::log::LogFilter f;
+        f.category = "Workspace";
+        f.limit = 200;
+        const auto evs = LogService::instance().queryLogs(f);
+        int exclFileLogs = 0;
+        bool foundEmptyFolderLog = false;
+        bool foundUnsupFolderLog = false;
+        for (const auto& ev : evs) {
+            if (ev.operation == "ImportFile" && ev.status == "Warning" &&
+                ev.errorCode == ErrorCode::WorkspaceImportExcludedUnsupported) {
+                ++exclFileLogs;
+            }
+            if (ev.operation == "ImportFolder" && ev.status == "Warning" &&
+                ev.errorCode == ErrorCode::WorkspaceImportNoSupportedFiles) {
+                const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                QCOMPARE(det.value(QStringLiteral("reason")).toString(), QStringLiteral("no_supported_audio_files"));
+                if (ev.target == emptyDir.toStdString() &&
+                    det.value(QStringLiteral("excluded_unsupported_count")).toInt() == 0) {
+                    foundEmptyFolderLog = true;
+                }
+                if (ev.target == unsupOnlyDir.toStdString() &&
+                    det.value(QStringLiteral("excluded_unsupported_count")).toInt() == 2) {
+                    foundUnsupFolderLog = true;
+                }
+            }
+        }
+        QVERIFY(exclFileLogs >= 6); // 3 (mixed) + 1 (ok+excl) + 2 (unsupOnly)
+        QVERIFY(foundEmptyFolderLog);
+        QVERIFY(foundUnsupFolderLog);
     }
 
     ws.resetForTesting();

@@ -3251,9 +3251,29 @@ PRESERVE</source>
         <translation>No supported audio files found in folder (symbolic links are excluded).</translation>
     </message>
     <message>
+        <source>No playable audio files found in folder.</source>
+        <translation>No playable audio files found in folder.</translation>
+    </message>
+    <message>
+        <source>No playable audio files found in folder (%1 file(s) excluded: unsupported format).</source>
+        <translation>No playable audio files found in folder (%1 file(s) excluded: unsupported format).</translation>
+    </message>
+    <message>
+        <source>No Playable Audio Files Found</source>
+        <translation>No Playable Audio Files Found</translation>
+    </message>
+    <message>
+        <source>Folder Import Completed with Exclusions</source>
+        <translation>Folder Import Completed with Exclusions</translation>
+    </message>
+    <message>
         <location filename="../qml/WorkspacePanel.qml" line="122"/>
         <source>Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed</source>
         <translation>Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed</translation>
+    </message>
+    <message>
+        <source>Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed, %5 excluded (unsupported format)</source>
+        <translation>Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed, %5 excluded (unsupported format)</translation>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="126"/>
@@ -4307,7 +4327,19 @@ PRESERVE</source>
     <message>
         <location filename="../qml/views/WorkspaceView.qml" line="1694"/>
         <source>Folder import finished: %1/%2 file(s) verified</source>
-        <translation type="unfinished"></translation>
+        <translation>Folder import finished: %1/%2 file(s) verified</translation>
+    </message>
+    <message>
+        <source>No playable audio files found in folder.</source>
+        <translation>No playable audio files found in folder.</translation>
+    </message>
+    <message>
+        <source>No playable audio files found in folder (%1 excluded: unsupported format).</source>
+        <translation>No playable audio files found in folder (%1 excluded: unsupported format).</translation>
+    </message>
+    <message>
+        <source>Folder import finished: %1/%2 file(s) verified, %3 excluded (unsupported format)</source>
+        <translation>Folder import finished: %1/%2 file(s) verified, %3 excluded (unsupported format)</translation>
     </message>
 </context>
 <context>
@@ -4381,6 +4413,22 @@ PRESERVE</source>
         <translation>Folder session stopped in Deck %1: &apos;%2&apos; uses AAC audio format, which is not supported due to licensing policy (Error %3).</translation>
     </message>
     <message>
+        <source> (+%1 more)</source>
+        <translation> (+%1 more)</translation>
+    </message>
+    <message>
+        <source>Started folder session in Deck %1 with %2 track(s). %3 file(s) were not included (unsupported format): %4.</source>
+        <translation>Started folder session in Deck %1 with %2 track(s). %3 file(s) were not included (unsupported format): %4.</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: no playable audio files found in &apos;%2&apos;. %3 file(s) were excluded (unsupported format) (Error %4).</source>
+        <translation>Cannot start folder session in Deck %1: no playable audio files found in &apos;%2&apos;. %3 file(s) were excluded (unsupported format) (Error %4).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: no playable audio files found in &apos;%2&apos; (Error %3).</source>
+        <translation>Cannot start folder session in Deck %1: no playable audio files found in &apos;%2&apos; (Error %3).</translation>
+    </message>
+    <message>
         <source>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</source>
         <translation>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</translation>
     </message>
@@ -4390,6 +4438,14 @@ PRESERVE</source>
     <message>
         <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
         <translation>AAC audio format is not supported due to licensing policy (Error %1).</translation>
+    </message>
+    <message>
+        <source>Source folder does not exist: %1</source>
+        <translation>Source folder does not exist: %1</translation>
+    </message>
+    <message>
+        <source>Excluded unsupported audio format (.%1): %2</source>
+        <translation>Excluded unsupported audio format (.%1): %2</translation>
     </message>
 </context>
 <context>

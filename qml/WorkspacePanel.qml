@@ -119,7 +119,7 @@ Rectangle {
                 importFeedbackItems = [{ statusText: "Failed", sourcePath: "", message: errMsg }]
                 if (shouldPopup) importFeedbackDialog.open()
             } else {
-                setNotice(qsTr("No supported audio files found in folder (symbolic links are excluded)."), "warning")
+                setNotice(qsTr("No playable audio files found in folder."), "error")
                 importFeedbackItems = []
             }
             return
@@ -128,7 +128,9 @@ Rectangle {
         var skipped = 0
         var conflicts = 0
         var failed = 0
+        var excluded = 0
         var issues = []
+        var firstErrMsg = ""
         for (var i = 0; i < arr.length; ++i) {
             var r = arr[i]
             if (r.status === 0) imported++
@@ -136,21 +138,40 @@ Rectangle {
             else if (r.status === 2) {
                 conflicts++
                 issues.push(r)
+                if (firstErrMsg.length === 0) firstErrMsg = r.message || ""
+            } else if (r.status === 4) {
+                excluded++
+                issues.push(r)
             } else {
                 failed++
                 issues.push(r)
+                if (firstErrMsg.length === 0) firstErrMsg = r.message || ""
             }
         }
-        var summary = qsTr("Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed")
-                      .arg(imported).arg(skipped).arg(conflicts).arg(failed)
+        var summary = excluded > 0
+            ? qsTr("Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed, %5 excluded (unsupported format)")
+                  .arg(imported).arg(skipped).arg(conflicts).arg(failed).arg(excluded)
+            : qsTr("Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed")
+                  .arg(imported).arg(skipped).arg(conflicts).arg(failed)
         if (failed > 0 || conflicts > 0) {
-            setNotice(summary + " — " + (issues[0].message || ""), "error")
+            setNotice(summary + " — " + firstErrMsg, "error")
             importFeedbackTitle = qsTr("Folder Import Completed with Failures / Conflicts")
             importFeedbackSummary = summary
             importFeedbackItems = issues
             if (shouldPopup) {
                 importFeedbackDialog.open()
             }
+        } else if (excluded > 0 && imported === 0 && skipped === 0) {
+            var noPlayableMsg = qsTr("No playable audio files found in folder (%1 file(s) excluded: unsupported format).").arg(excluded)
+            setNotice(noPlayableMsg, "warning")
+            importFeedbackTitle = qsTr("No Playable Audio Files Found")
+            importFeedbackSummary = noPlayableMsg
+            importFeedbackItems = issues
+        } else if (excluded > 0) {
+            setNotice(summary, "warning")
+            importFeedbackTitle = qsTr("Folder Import Completed with Exclusions")
+            importFeedbackSummary = summary
+            importFeedbackItems = issues
         } else if (skipped > 0 && imported === 0) {
             setNotice(summary, "warning")
             importFeedbackItems = []
@@ -291,7 +312,7 @@ Rectangle {
                             implicitHeight: itemCol.implicitHeight + 12
                             radius: 4
                             color: "#1a1214"
-                            border.color: modelData.statusText === "Conflict" ? "#FFB300" : "#FF5252"
+                            border.color: (modelData.statusText === "Conflict" || modelData.statusText === "Excluded") ? "#FFB300" : "#FF5252"
 
                             ColumnLayout {
                                 id: itemCol
@@ -306,8 +327,8 @@ Rectangle {
                                         implicitWidth: stBadgeLbl.implicitWidth + 8
                                         height: 16
                                         radius: 3
-                                        color: modelData.statusText === "Conflict" ? "#FFB30022" : "#FF525222"
-                                        border.color: modelData.statusText === "Conflict" ? "#FFB300" : "#FF5252"
+                                        color: (modelData.statusText === "Conflict" || modelData.statusText === "Excluded") ? "#FFB30022" : "#FF525222"
+                                        border.color: (modelData.statusText === "Conflict" || modelData.statusText === "Excluded") ? "#FFB300" : "#FF5252"
                                         Label {
                                             id: stBadgeLbl
                                             anchors.centerIn: parent
@@ -315,7 +336,7 @@ Rectangle {
                                             font.pixelSize: 8
                                             font.bold: true
                                             font.family: "Monospace"
-                                            color: modelData.statusText === "Conflict" ? "#FFB300" : "#FF5252"
+                                            color: (modelData.statusText === "Conflict" || modelData.statusText === "Excluded") ? "#FFB300" : "#FF5252"
                                         }
                                     }
                                     Label {

@@ -1694,6 +1694,39 @@ Item {
         }
     }
 
+    function handleImportFolderResults(results) {
+        var arr = results || []
+        if (arr.length === 0) {
+            var errMsg = WorkspaceManager.lastError()
+            if (errMsg && errMsg.length > 0) {
+                wsRoot.setNotice(errMsg, "error")
+            } else {
+                wsRoot.setNotice(qsTr("No playable audio files found in folder."), "error")
+            }
+            return
+        }
+        var okCnt = 0
+        var excludedCnt = 0
+        var issueCnt = 0
+        for (var i = 0; i < arr.length; ++i) {
+            var st = arr[i].status
+            if (st === 0 || st === 1) okCnt++
+            else if (st === 4) excludedCnt++
+            else issueCnt++
+        }
+        var candidateTotal = okCnt + issueCnt
+        if (candidateTotal === 0 && excludedCnt > 0) {
+            wsRoot.setNotice(qsTr("No playable audio files found in folder (%1 excluded: unsupported format).").arg(excludedCnt), "warning")
+        } else if (excludedCnt > 0) {
+            var sev = (issueCnt > 0) ? "error" : "warning"
+            wsRoot.setNotice(qsTr("Folder import finished: %1/%2 file(s) verified, %3 excluded (unsupported format)")
+                             .arg(okCnt).arg(candidateTotal).arg(excludedCnt), sev)
+        } else {
+            wsRoot.setNotice(qsTr("Folder import finished: %1/%2 file(s) verified").arg(okCnt).arg(arr.length),
+                             okCnt > 0 ? "success" : "warning")
+        }
+    }
+
     FolderDialog {
         id: importAudioFolderDlg
         title: qsTr("Import Audio Folder into Open Workspace")
@@ -1702,11 +1735,7 @@ Item {
             if (p.length > 0) {
                 var sub = (wsRoot.activeFolderFilter !== "" && wsRoot.activeFolderFilter !== "/") ? wsRoot.activeFolderFilter : ""
                 var results = WorkspaceManager.importFolderFromUi(p, sub) || []
-                var okCnt = 0
-                for (var i = 0; i < results.length; ++i) {
-                    if (results[i].status === 0 || results[i].status === 1) okCnt++
-                }
-                wsRoot.setNotice(qsTr("Folder import finished: %1/%2 file(s) verified").arg(okCnt).arg(results.length), okCnt > 0 ? "success" : "warning")
+                wsRoot.handleImportFolderResults(results)
                 wsRoot.refresh()
             }
         }

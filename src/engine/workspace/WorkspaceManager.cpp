@@ -2,6 +2,7 @@
 #include "core/log/LogErrorCodes.hpp"
 #include "core/log/LogService.hpp"
 #include "engine/decoder/FFmpegAudioDecoder.hpp"
+#include "engine/session/FolderSession.hpp"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -58,6 +59,22 @@ QString localOffsetStringNow() {
 bool isInternalDesk32EntryName(const QString &name) {
   return name == QStringLiteral(".desk32") ||
          name.startsWith(QStringLiteral(".desk32_staging_"));
+}
+
+QString importStatusToText(ImportResultStatus st) {
+  switch (st) {
+  case ImportResultStatus::Imported:
+    return QStringLiteral("Imported");
+  case ImportResultStatus::SkippedIdentical:
+    return QStringLiteral("Skipped");
+  case ImportResultStatus::Conflict:
+    return QStringLiteral("Conflict");
+  case ImportResultStatus::ExcludedUnsupported:
+    return QStringLiteral("Excluded");
+  case ImportResultStatus::Failed:
+  default:
+    return QStringLiteral("Failed");
+  }
 }
 
 bool isSupportedAudioFileName(const QString &fileName) {
@@ -2440,13 +2457,7 @@ QVariantMap WorkspaceManager::importFileFromUi(const QString &sourceFilePath,
   const ImportResult r = importFile(sourceFilePath, relativeDestDir);
   QVariantMap m;
   m["status"] = static_cast<int>(r.status);
-  m["statusText"] = (r.status == ImportResultStatus::Imported)
-                        ? QStringLiteral("Imported")
-                        : ((r.status == ImportResultStatus::SkippedIdentical)
-                               ? QStringLiteral("Skipped")
-                               : ((r.status == ImportResultStatus::Conflict)
-                                      ? QStringLiteral("Conflict")
-                                      : QStringLiteral("Failed")));
+  m["statusText"] = importStatusToText(r.status);
   m["sourcePath"] = r.sourcePath;
   m["destPath"] = r.destPath;
   m["originalSha256"] = r.originalSha256;
@@ -2471,8 +2482,11 @@ WorkspaceManager::importFolder(const QString &sourceFolderPath,
   }
 
   QDir dir(sourceFolderPath);
-  if (!dir.exists())
+  if (!dir.exists()) {
+    setLastError(tr("Source folder does not exist: %1").arg(sourceFolderPath));
     return results;
+  }
+  setLastError(QString());
 
   const QString folderBaseName =
       QFileInfo(QDir::cleanPath(sourceFolderPath)).fileName();
@@ -2486,24 +2500,79 @@ WorkspaceManager::importFolder(const QString &sourceFolderPath,
           ? folderBaseName
           : (baseSubDir + QStringLiteral("/") + folderBaseName);
 
+  const QDir baseDir(dir.absolutePath());
+  int candidateAudioCount = 0;
+
   std::function<void(const QString &, const QString &)> importRecursive =
       [&](const QString &srcDir, const QString &curRelDest) {
         QDir d(srcDir);
         const QFileInfoList items = d.entryInfoList(
             QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
         for (const QFileInfo &fi : items) {
+          if (fi.fileName().startsWith(QStringLiteral(".desk32")))
+            continue;
           if (fi.isSymLink())
             continue;
           if (fi.isDir()) {
             importRecursive(fi.absoluteFilePath(),
                             curRelDest + QStringLiteral("/") + fi.fileName());
-          } else if (fi.isFile() && isSupportedAudioFileName(fi.fileName())) {
-            results.push_back(importFile(fi.absoluteFilePath(), curRelDest));
+          } else if (fi.isFile()) {
+            if (isSupportedAudioFileName(fi.fileName())) {
+              ++candidateAudioCount;
+              results.push_back(importFile(fi.absoluteFilePath(), curRelDest));
+            } else {
+              const QString extLower = fi.suffix().toLower();
+              if (session::FolderSession::isKnownUnsupportedAudioExtension(extLower)) {
+                const QString relInFolder = baseDir.relativeFilePath(fi.absoluteFilePath());
+                ImportResult excl;
+                excl.status = ImportResultStatus::ExcludedUnsupported;
+                excl.sourcePath = fi.absoluteFilePath();
+                excl.message = tr("Excluded unsupported audio format (.%1): %2")
+                                   .arg(extLower, relInFolder);
+
+                QJsonObject exclDet;
+                exclDet.insert(QStringLiteral("source_path"), fi.absoluteFilePath());
+                exclDet.insert(QStringLiteral("relative_path"), relInFolder);
+                exclDet.insert(QStringLiteral("extension"), extLower);
+                exclDet.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
+                core::log::LogService::instance().log(
+                    "Workspace", "ImportFile", "Warning",
+                    QString("Excluded unsupported audio file during folder import: %1")
+                        .arg(fi.absoluteFilePath()),
+                    "AudioFile", fi.absoluteFilePath(),
+                    QString::fromUtf8(QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
+                    QString(), QString(),
+                    core::log::ErrorCode::WorkspaceImportExcludedUnsupported, 0.0);
+
+                results.push_back(std::move(excl));
+              }
+            }
           }
         }
       };
 
   importRecursive(dir.absolutePath(), targetSubDir);
+
+  if (candidateAudioCount == 0) {
+    const int excludedCount = static_cast<int>(results.size());
+    QJsonObject det;
+    det.insert(QStringLiteral("folder_path"), baseDir.absolutePath());
+    det.insert(QStringLiteral("reason"), QStringLiteral("no_supported_audio_files"));
+    det.insert(QStringLiteral("excluded_unsupported_count"), excludedCount);
+    core::log::LogService::instance().log(
+        "Workspace", "ImportFolder", "Warning",
+        excludedCount > 0
+            ? QString("No supported audio files found in folder '%1' (%2 unsupported file(s) excluded).")
+                  .arg(baseDir.absolutePath())
+                  .arg(excludedCount)
+            : QString("No supported audio files found in folder '%1'.")
+                  .arg(baseDir.absolutePath()),
+        "Folder", baseDir.absolutePath(),
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(), QString(),
+        core::log::ErrorCode::WorkspaceImportNoSupportedFiles, 0.0);
+  }
+
   return results;
 }
 
@@ -2514,13 +2583,7 @@ WorkspaceManager::importFolderFromUi(const QString &sourceFolderPath,
   for (const auto &r : importFolder(sourceFolderPath, relativeDestDir)) {
     QVariantMap m;
     m["status"] = static_cast<int>(r.status);
-    m["statusText"] = (r.status == ImportResultStatus::Imported)
-                          ? QStringLiteral("Imported")
-                          : ((r.status == ImportResultStatus::SkippedIdentical)
-                                 ? QStringLiteral("Skipped")
-                                 : ((r.status == ImportResultStatus::Conflict)
-                                        ? QStringLiteral("Conflict")
-                                        : QStringLiteral("Failed")));
+    m["statusText"] = importStatusToText(r.status);
     m["sourcePath"] = r.sourcePath;
     m["destPath"] = r.destPath;
     m["provenanceEmbedded"] = r.provenanceEmbedded;

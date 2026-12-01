@@ -3319,9 +3319,29 @@ PRESERVE</source>
         <translation>フォルダ内に対応音声ファイルが見つかりませんでした（シンボリックリンクは除外されます）。</translation>
     </message>
     <message>
+        <source>No playable audio files found in folder.</source>
+        <translation>フォルダ内に再生可能な音声ファイルが見つかりませんでした。</translation>
+    </message>
+    <message>
+        <source>No playable audio files found in folder (%1 file(s) excluded: unsupported format).</source>
+        <translation>フォルダ内に再生可能な音声ファイルが見つかりませんでした（%1 件を未対応形式として除外）。</translation>
+    </message>
+    <message>
+        <source>No Playable Audio Files Found</source>
+        <translation>再生可能な音声ファイルなし</translation>
+    </message>
+    <message>
+        <source>Folder Import Completed with Exclusions</source>
+        <translation>フォルダ取り込み完了（未対応形式の除外あり）</translation>
+    </message>
+    <message>
         <location filename="../qml/WorkspacePanel.qml" line="122"/>
         <source>Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed</source>
         <translation>フォルダ取り込み: %1 件取込, %2 件スキップ, %3 件衝突, %4 件失敗</translation>
+    </message>
+    <message>
+        <source>Folder import: %1 imported, %2 skipped, %3 conflict(s), %4 failed, %5 excluded (unsupported format)</source>
+        <translation>フォルダ取り込み: %1 件取込, %2 件スキップ, %3 件衝突, %4 件失敗, %5 件除外（未対応形式）</translation>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="126"/>
@@ -4303,6 +4323,18 @@ PRESERVE</source>
         <translation>フォルダ取込完了: %1/%2 件を検証済</translation>
     </message>
     <message>
+        <source>No playable audio files found in folder.</source>
+        <translation>フォルダ内に再生可能な音声ファイルが見つかりませんでした。</translation>
+    </message>
+    <message>
+        <source>No playable audio files found in folder (%1 excluded: unsupported format).</source>
+        <translation>フォルダ内に再生可能な音声ファイルが見つかりませんでした（%1 件を未対応形式として除外）。</translation>
+    </message>
+    <message>
+        <source>Folder import finished: %1/%2 file(s) verified, %3 excluded (unsupported format)</source>
+        <translation>フォルダ取込完了: %1/%2 件を検証済, %3 件除外（未対応形式）</translation>
+    </message>
+    <message>
         <location filename="../qml/views/WorkspaceView.qml" line="945"/>
         <location filename="../qml/views/WorkspaceView.qml" line="1112"/>
         <source>WS: APP</source>
@@ -4449,6 +4481,22 @@ PRESERVE</source>
         <translation>デッキ %1 のフォルダセッションを停止しました: &apos;%2&apos; は AAC 形式の音声のため対応していません（ライセンス方針のため）（エラー %3）。</translation>
     </message>
     <message>
+        <source> (+%1 more)</source>
+        <translation>（ほか %1 件）</translation>
+    </message>
+    <message>
+        <source>Started folder session in Deck %1 with %2 track(s). %3 file(s) were not included (unsupported format): %4.</source>
+        <translation>デッキ %1 でフォルダセッションを開始しました（%2 トラック）。%3 ファイルは未対応形式のため含まれていません: %4</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: no playable audio files found in &apos;%2&apos;. %3 file(s) were excluded (unsupported format) (Error %4).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: &apos;%2&apos; 内に再生可能な音声ファイルがありません（%3 ファイルは未対応形式のため除外、エラー %4）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: no playable audio files found in &apos;%2&apos; (Error %3).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: &apos;%2&apos; 内に再生可能な音声ファイルがありません（エラー %3）。</translation>
+    </message>
+    <message>
         <source>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</source>
         <translation>デッキ %1 で &apos;%2&apos; のフォルダセッション開始に失敗しました（エラー %3）。</translation>
     </message>
@@ -4458,6 +4506,14 @@ PRESERVE</source>
     <message>
         <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
         <translation>AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %1）。</translation>
+    </message>
+    <message>
+        <source>Source folder does not exist: %1</source>
+        <translation>取込元フォルダが存在しません: %1</translation>
+    </message>
+    <message>
+        <source>Excluded unsupported audio format (.%1): %2</source>
+        <translation>未対応の音声形式のため除外 (.%1): %2</translation>
     </message>
 </context>
 <context>
