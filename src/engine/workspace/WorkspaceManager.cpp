@@ -78,16 +78,8 @@ QString importStatusToText(ImportResultStatus st) {
 }
 
 bool isSupportedAudioFileName(const QString &fileName) {
-  const QString low = fileName.toLower();
-  return low.endsWith(QStringLiteral(".flac")) ||
-         low.endsWith(QStringLiteral(".wav")) ||
-         low.endsWith(QStringLiteral(".mp3")) ||
-         low.endsWith(QStringLiteral(".ogg")) ||
-         low.endsWith(QStringLiteral(".opus")) ||
-         low.endsWith(QStringLiteral(".m4a")) ||
-         low.endsWith(QStringLiteral(".aiff")) ||
-         low.endsWith(QStringLiteral(".aif")) ||
-         low.endsWith(QStringLiteral(".wv"));
+  return session::FolderSession::isSupportedAudioExtension(
+      QFileInfo(fileName).suffix().toLower());
 }
 
 QString trackOriginToText(TrackOrigin origin) {
@@ -2143,8 +2135,34 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
       return res;
     }
 
-    // Codec policy & AUD-10 / §2.3: Strictly reject AAC codec (licensing policy)
-    // and mono/multichannel audio upfront (2-channel stereo only)
+    // Extension gate: enforce the same supported audio extensions as folder import
+    if (!isSupportedAudioFileName(sourceCanon)) {
+      const QString extLower = QFileInfo(sourceCanon).suffix().toLower();
+      const QString extLabel = extLower.isEmpty()
+          ? QFileInfo(sourceCanon).fileName()
+          : (QStringLiteral(".") + extLower);
+      res.status = ImportResultStatus::Failed;
+      res.message =
+          tr("Unsupported audio file format '%1' (Error %2).")
+              .arg(extLabel)
+              .arg(core::log::ErrorCode::WorkspaceImportExcludedUnsupported);
+      setLastError(res.message);
+      QJsonObject det;
+      det.insert(QStringLiteral("source_path"), sourceCanon);
+      det.insert(QStringLiteral("extension"), extLower);
+      det.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
+      core::log::LogService::instance().log(
+          "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
+          sourceCanon,
+          QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+          "", "",
+          core::log::ErrorCode::WorkspaceImportExcludedUnsupported, 0.0);
+      return res;
+    }
+
+    // Codec policy, AUD-10 / §2.3, and fail-closed decoder probe:
+    // Reject AAC codec (1006), mono/multichannel audio (7014), and any file
+    // that fails to open in FFmpegAudioDecoder (1001).
     {
       decoder::FFmpegAudioDecoder probeDecoder;
       if (!probeDecoder.open(sourceCanon.toStdString())) {
@@ -2173,6 +2191,26 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
               core::log::ErrorCode::WorkspaceNonStereoRejected, 0.0);
           return res;
         }
+        const QString errDetail = decErr.empty()
+            ? QStringLiteral("Decoder failed to open audio file.")
+            : QString::fromStdString(decErr);
+        res.status = ImportResultStatus::Failed;
+        res.message =
+            tr("Cannot import '%1': audio file could not be opened by decoder (%2) (Error %3).")
+                .arg(QFileInfo(sourceCanon).fileName(), errDetail)
+                .arg(core::log::ErrorCode::TrackOpenFailed);
+        setLastError(res.message);
+        QJsonObject det;
+        det.insert(QStringLiteral("source_path"), sourceCanon);
+        det.insert(QStringLiteral("reason"), QStringLiteral("decoder_open_failed"));
+        det.insert(QStringLiteral("decoder_error"), errDetail);
+        core::log::LogService::instance().log(
+            "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
+            sourceCanon,
+            QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+            "", "",
+            core::log::ErrorCode::TrackOpenFailed, 0.0);
+        return res;
       } else if (probeDecoder.formatInfo().channels != 2) {
         res.status = ImportResultStatus::Failed;
         res.message =

@@ -4447,6 +4447,14 @@ PRESERVE</source>
         <source>Excluded unsupported audio format (.%1): %2</source>
         <translation>Excluded unsupported audio format (.%1): %2</translation>
     </message>
+    <message>
+        <source>Unsupported audio file format &apos;%1&apos; (Error %2).</source>
+        <translation>Unsupported audio file format &apos;%1&apos; (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot import &apos;%1&apos;: audio file could not be opened by decoder (%2) (Error %3).</source>
+        <translation>Cannot import &apos;%1&apos;: audio file could not be opened by decoder (%2) (Error %3).</translation>
+    </message>
 </context>
 <context>
     <name>desk32::engine::render::RenderEngine</name>

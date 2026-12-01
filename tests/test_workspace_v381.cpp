@@ -1136,11 +1136,55 @@ void TestWorkspaceV381::
             QFile::exists(alacM4a));
   }
 
-  // Importing raw .aac or AAC-in-.m4a must fail with Error 1006
+  // Importing raw .aac hits the extension gate (Error 7016); AAC-in-.m4a passes extension gate and fails with Error 1006
   const auto aacImp = ws.importFile(adtsAac);
   QCOMPARE(aacImp.status, ImportResultStatus::Failed);
-  QVERIFY(aacImp.message.contains("AAC", Qt::CaseInsensitive));
-  QVERIFY(aacImp.message.contains(QString::number(ErrorCode::TrackAacCodecRejected)));
+  QVERIFY(aacImp.message.contains("7016"));
+  QVERIFY(aacImp.message.contains("Unsupported", Qt::CaseInsensitive));
+  QVERIFY(!QFile::exists(wsDir + "/raw_stereo.aac"));
+
+  // Item 4: .wma / .dsf / .dff / .txt selected via All Files (*) must fail at extension gate (7016),
+  // even when FFmpeg could decode stereo .wma; corrupt .wav must fail at decoder probe (1001)
+  const QString stereoWma = srcDir + "/stereo_track.wma";
+  {
+    QProcess ff;
+    ff.start(QStringLiteral("ffmpeg"),
+             {QStringLiteral("-y"), QStringLiteral("-v"),
+              QStringLiteral("quiet"), QStringLiteral("-i"), stereoWav,
+              QStringLiteral("-c:a"), QStringLiteral("wmav2"), stereoWma});
+    QVERIFY(ff.waitForFinished(10000) && ff.exitCode() == 0 &&
+            QFile::exists(stereoWma));
+  }
+  const QString dummyDsf = srcDir + "/sample.dsf";
+  {
+    QFile f(dummyDsf);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("DSD ");
+  }
+  const QString dummyDff = srcDir + "/sample.dff";
+  {
+    QFile f(dummyDff);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("FRM8");
+  }
+  const QString corruptWav = srcDir + "/corrupt_audio.wav";
+  {
+    QFile f(corruptWav);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("NOT_A_VALID_WAV_STREAM");
+  }
+
+  for (const QString &unsupPath : {stereoWma, dummyDsf, dummyDff}) {
+    const auto uRes = ws.importFile(unsupPath);
+    QCOMPARE(uRes.status, ImportResultStatus::Failed);
+    QVERIFY(uRes.message.contains(QString::number(ErrorCode::WorkspaceImportExcludedUnsupported)));
+    QVERIFY(!QFile::exists(wsDir + "/" + QFileInfo(unsupPath).fileName()));
+  }
+
+  const auto corruptRes = ws.importFile(corruptWav);
+  QCOMPARE(corruptRes.status, ImportResultStatus::Failed);
+  QVERIFY(corruptRes.message.contains(QString::number(ErrorCode::TrackOpenFailed)));
+  QVERIFY(!QFile::exists(wsDir + "/corrupt_audio.wav"));
 
   const auto aacM4aImp = ws.importFile(aacM4a);
   QCOMPARE(aacM4aImp.status, ImportResultStatus::Failed);
@@ -1162,7 +1206,7 @@ void TestWorkspaceV381::
   QVERIFY(ctrl.loadTrack("D", alacImp.destPath));
   ctrl.stop("D");
 
-  // Verify AAC rejections were logged with ErrorCode::TrackAacCodecRejected (1006)
+  // Verify AAC (1006), unsupported extension gate (7016), and corrupt decode probe (1001) rejections were logged
   LogService::instance().flush();
   {
     desk32::core::log::LogFilter f;
@@ -1170,6 +1214,8 @@ void TestWorkspaceV381::
     const auto evs = LogService::instance().queryLogs(f);
     bool foundWsAac = false;
     bool foundDeckAac = false;
+    bool foundWsWmaGate = false;
+    bool foundWsCorruptProbe = false;
     for (const auto &ev : evs) {
       if (ev.errorCode == ErrorCode::TrackAacCodecRejected) {
         if (ev.category == "Workspace" && ev.operation == "ImportFile") {
@@ -1179,9 +1225,29 @@ void TestWorkspaceV381::
           foundDeckAac = true;
         }
       }
+      if (ev.category == "Workspace" && ev.operation == "ImportFile" &&
+          ev.status == "Failed") {
+        if (ev.errorCode == ErrorCode::WorkspaceImportExcludedUnsupported &&
+            ev.target.find("stereo_track.wma") != std::string::npos) {
+          const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+          if (det.value("reason").toString() == "unsupported_format") {
+            foundWsWmaGate = true;
+          }
+        }
+        if (ev.errorCode == ErrorCode::TrackOpenFailed &&
+            ev.target.find("corrupt_audio.wav") != std::string::npos) {
+          const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+          if (det.value("reason").toString() == "decoder_open_failed" &&
+              !det.value("decoder_error").toString().isEmpty()) {
+            foundWsCorruptProbe = true;
+          }
+        }
+      }
     }
     QVERIFY(foundWsAac);
     QVERIFY(foundDeckAac);
+    QVERIFY(foundWsWmaGate);
+    QVERIFY(foundWsCorruptProbe);
   }
 
   // Also verify externally copying a provenance-tagged file from outside still detects externally_added -> WorkspaceExternal

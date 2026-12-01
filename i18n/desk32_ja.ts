@@ -4515,6 +4515,14 @@ PRESERVE</source>
         <source>Excluded unsupported audio format (.%1): %2</source>
         <translation>未対応の音声形式のため除外 (.%1): %2</translation>
     </message>
+    <message>
+        <source>Unsupported audio file format &apos;%1&apos; (Error %2).</source>
+        <translation>未対応の音声ファイル形式 &apos;%1&apos; です（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot import &apos;%1&apos;: audio file could not be opened by decoder (%2) (Error %3).</source>
+        <translation>&apos;%1&apos; を取り込めません: デコーダで音声ファイルを開けませんでした（%2）（エラー %3）。</translation>
+    </message>
 </context>
 <context>
     <name>desk32::engine::render::RenderEngine</name>
