@@ -116,8 +116,17 @@ bool FFmpegAudioDecoder::open(const std::string& filePath)
 
     AVStream* audioStream = m_formatCtx->streams[m_audioStreamIndex];
 
+    // 3.5. Licensing policy: reject AAC codec family (LC-AAC, HE-AAC, HE-AAC v2, xHE-AAC, LATM)
+    // regardless of container or file extension (including .m4a). ALAC remains supported.
+    const AVCodecID codecId = audioStream->codecpar->codec_id;
+    if (codecId == AV_CODEC_ID_AAC || codecId == AV_CODEC_ID_AAC_LATM) {
+        m_lastError = "AAC audio codec is not supported due to licensing policy (AAC_UNSUPPORTED).";
+        cleanup();
+        return false;
+    }
+
     // 4. Find and initialize codec
-    const AVCodec* codec = avcodec_find_decoder(audioStream->codecpar->codec_id);
+    const AVCodec* codec = avcodec_find_decoder(codecId);
     if (!codec) {
         m_lastError = "No supported decoder codec found for audio stream.";
         cleanup();

@@ -151,7 +151,7 @@ ApplicationWindow {
         id: deckFileDialog
         title: qsTr("Select Audio Track for Deck %1").arg(mainWindow.pendingDeckIdForFile)
         nameFilters: [
-            qsTr("Audio Files (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.dsf *.dff *.wv)"),
+            qsTr("Audio Files (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.wv)"),
             qsTr("All Files (*)")
         ]
         onAccepted: {
@@ -332,6 +332,12 @@ ApplicationWindow {
         function onDeckWorkspaceImportFinished(deckId, ok, statusText, message) {
             if (!ok) {
                 importErrorPopup.msg = qsTr("Deck %1 workspace import failed:\n%2").arg(deckId).arg(message && message.length > 0 ? message : statusText)
+                importErrorPopup.open()
+            }
+        }
+        function onDeckLoadFailed(deckId, path, errorCode, message) {
+            if (errorCode === 1006 && message && message.length > 0 && !importErrorPopup.opened) {
+                importErrorPopup.msg = message
                 importErrorPopup.open()
             }
         }

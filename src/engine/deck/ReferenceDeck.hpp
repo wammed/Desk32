@@ -672,7 +672,8 @@ public:
             }
         }
         if (cbCopy) {
-            cbCopy("FolderSessionReadAhead", 1040, targetPath, errMsg);
+            const int32_t raCode = isAacUnsupportedError(errMsg) ? 1006 : 1040;
+            cbCopy("FolderSessionReadAhead", raCode, targetPath, errMsg);
         }
         return ok;
     }
@@ -721,16 +722,20 @@ public:
                         if (!logMsg.empty()) {
                             cbCopy = m_errorLogCallback;
                             logOp = "FolderSessionReadAhead";
-                            logErrCode = 1040;
+                            logErrCode = isAacUnsupportedError(logMsg) ? 1006 : 1040;
                         }
                     } else {
                         m_currentTrackPathHash.store(0, std::memory_order_release);
                         logTarget = firstTrack->path;
-                        logMsg = "Failed to open initial track in Folder Session: " + logTarget;
+                        const std::string openErr = m_worker.lastOpenError();
+                        logMsg = openErr.empty()
+                                     ? ("Failed to open initial track in Folder Session: " + logTarget)
+                                     : ("Failed to open initial track in Folder Session: " + logTarget + " (" + openErr + ")");
                         m_lastFolderSessionError = logMsg;
-                        emitFailEnd = captureAndStopSessionLocked("open_initial_failed", logMsg, 1041, failEndEv, failEndCb);
+                        const int32_t failCode = isAacUnsupportedError(openErr) ? 1006 : 1041;
+                        emitFailEnd = captureAndStopSessionLocked("open_initial_failed", logMsg, failCode, failEndEv, failEndCb);
                         logOp = "FolderSessionStart";
-                        logErrCode = 1041;
+                        logErrCode = failCode;
                         cbCopy = m_errorLogCallback;
                     }
                 }
@@ -780,10 +785,14 @@ public:
                              ? ("Next track unreadable or missing in Folder Session: " + logTarget)
                              : m_folderSession.readAheadError();
                 m_lastFolderSessionError = logMsg;
-                emitEnd = stopLocked("read_ahead_failed", logMsg, 1040, endEv, endCb);
+                const int32_t raErrCode = isAacUnsupportedError(logMsg) ? 1006 : 1040;
+                emitEnd = stopLocked("read_ahead_failed", logMsg, raErrCode, endEv, endCb);
+                if (!logTarget.empty()) {
+                    endEv.currentTrackPath = logTarget;
+                }
                 cbCopy = m_errorLogCallback;
                 logOp = "FolderSessionReadAhead";
-                logErrCode = 1040;
+                logErrCode = raErrCode;
                 m_transitionInProgress.store(false, std::memory_order_release);
             } else {
                 if (m_folderSession.advanceNext()) {
@@ -800,18 +809,22 @@ public:
                             if (!logMsg.empty()) {
                                 cbCopy = m_errorLogCallback;
                                 logOp = "FolderSessionReadAhead";
-                                logErrCode = 1040;
+                                logErrCode = isAacUnsupportedError(logMsg) ? 1006 : 1040;
                             }
                             advanced = true;
                         } else {
                             // P0-10: Open track failed. Stop folder session safely without skipping corrupted track.
                             logTarget = nextTrack->path;
-                            logMsg = "Failed to open next Folder Session track: " + logTarget;
+                            const std::string openErr = m_worker.lastOpenError();
+                            logMsg = openErr.empty()
+                                         ? ("Failed to open next Folder Session track: " + logTarget)
+                                         : ("Failed to open next Folder Session track: " + logTarget + " (" + openErr + ")");
                             m_lastFolderSessionError = logMsg;
-                            emitEnd = stopLocked("open_track_failed", logMsg, 1041, endEv, endCb);
+                            const int32_t openErrCode = isAacUnsupportedError(openErr) ? 1006 : 1041;
+                            emitEnd = stopLocked("open_track_failed", logMsg, openErrCode, endEv, endCb);
                             cbCopy = m_errorLogCallback;
                             logOp = "FolderSessionAdvance";
-                            logErrCode = 1041;
+                            logErrCode = openErrCode;
                         }
                     }
                 }
@@ -924,14 +937,18 @@ public:
                                  ? ("Next track unreadable or missing in Folder Session: " + logTarget)
                                  : m_folderSession.readAheadError();
                     m_lastFolderSessionError = logMsg;
-                    emitEnd = captureAndStopSessionLocked("read_ahead_failed", logMsg, 1040, endEv, endCb);
+                    const int32_t raErrCode = isAacUnsupportedError(logMsg) ? 1006 : 1040;
+                    emitEnd = captureAndStopSessionLocked("read_ahead_failed", logMsg, raErrCode, endEv, endCb);
+                    if (!logTarget.empty()) {
+                        endEv.currentTrackPath = logTarget;
+                    }
                     m_currentTrackPathHash.store(0, std::memory_order_release);
                     m_state.store(TransportState::Stopped, std::memory_order_release);
                     m_worker.stop();
                     res.rejectReason = AutoAdvanceRejectReason::OpenTrackFailed;
                     cbCopy = m_errorLogCallback;
                     logOp = "FolderSessionReadAhead";
-                    logErrCode = 1040;
+                    logErrCode = raErrCode;
                 } else if (m_folderSession.advanceNext()) {
                     const auto* nextTrack = m_folderSession.currentTrack();
                     if (nextTrack) {
@@ -946,21 +963,25 @@ public:
                             if (!logMsg.empty()) {
                                 cbCopy = m_errorLogCallback;
                                 logOp = "FolderSessionReadAhead";
-                                logErrCode = 1040;
+                                logErrCode = isAacUnsupportedError(logMsg) ? 1006 : 1040;
                             }
                             advanced = true;
                         } else {
                             logTarget = nextTrack->path;
-                            logMsg = "Failed to open next track in Folder Session: " + logTarget;
+                            const std::string openErr = m_worker.lastOpenError();
+                            logMsg = openErr.empty()
+                                         ? ("Failed to open next track in Folder Session: " + logTarget)
+                                         : ("Failed to open next track in Folder Session: " + logTarget + " (" + openErr + ")");
                             m_lastFolderSessionError = logMsg;
-                            emitEnd = captureAndStopSessionLocked("open_track_failed", logMsg, 1041, endEv, endCb);
+                            const int32_t openErrCode = isAacUnsupportedError(openErr) ? 1006 : 1041;
+                            emitEnd = captureAndStopSessionLocked("open_track_failed", logMsg, openErrCode, endEv, endCb);
                             m_currentTrackPathHash.store(0, std::memory_order_release);
                             m_state.store(TransportState::Stopped, std::memory_order_release);
                             m_worker.stop();
                             res.rejectReason = AutoAdvanceRejectReason::OpenTrackFailed;
                             cbCopy = m_errorLogCallback;
                             logOp = "FolderSessionAdvance";
-                            logErrCode = 1041;
+                            logErrCode = openErrCode;
                         }
                     }
                 } else {
@@ -1385,6 +1406,11 @@ private:
             }
         }
         return false;
+    }
+
+    static bool isAacUnsupportedError(const std::string& msg) noexcept {
+        return msg.find("AAC_UNSUPPORTED") != std::string::npos ||
+               msg.find("AAC audio codec is not supported") != std::string::npos;
     }
 
     bool validateAndPrepareReadAheadLocked(std::string& outErrMsg, std::string& outTargetPath) {

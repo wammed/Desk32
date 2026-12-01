@@ -1699,8 +1699,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/Main.qml" line="154"/>
-        <source>Audio Files (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.dsf *.dff *.wv)</source>
-        <translation type="unfinished"></translation>
+        <source>Audio Files (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.wv)</source>
+        <translation>Audio Files (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.wv)</translation>
     </message>
     <message>
         <location filename="../qml/Main.qml" line="155"/>
@@ -3282,8 +3282,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="215"/>
-        <source>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac *.wv)</source>
-        <translation type="unfinished"></translation>
+        <source>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aif *.aiff *.wv)</source>
+        <translation>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aif *.aiff *.wv)</translation>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="215"/>
@@ -4365,8 +4365,42 @@ PRESERVE</source>
         <translation>Cannot start folder session in Deck %1: %2 symbolic link(s) were rejected and no regular audio files remain (Error %3).</translation>
     </message>
     <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: AAC audio format is not supported due to licensing policy (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: AAC audio format is not supported due to licensing policy (Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).</source>
+        <translation>Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: only 2-channel stereo audio is supported (Error %2).</source>
+        <translation>Cannot start folder session in Deck %1: only 2-channel stereo audio is supported (Error %2).</translation>
+    </message>
+    <message>
+        <source>Folder session stopped in Deck %1: &apos;%2&apos; uses AAC audio format, which is not supported due to licensing policy (Error %3).</source>
+        <translation>Folder session stopped in Deck %1: &apos;%2&apos; uses AAC audio format, which is not supported due to licensing policy (Error %3).</translation>
+    </message>
+    <message>
         <source>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</source>
         <translation>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</translation>
+    </message>
+</context>
+<context>
+    <name>desk32::engine::workspace::WorkspaceManager</name>
+    <message>
+        <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
+        <translation>AAC audio format is not supported due to licensing policy (Error %1).</translation>
+    </message>
+</context>
+<context>
+    <name>desk32::engine::render::RenderEngine</name>
+    <message>
+        <source>Cannot render &apos;%1&apos;: AAC audio format is not supported due to licensing policy (Error %2).</source>
+        <translation>Cannot render &apos;%1&apos;: AAC audio format is not supported due to licensing policy (Error %2).</translation>
+    </message>
+    <message>
+        <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
+        <translation>AAC audio format is not supported due to licensing policy (Error %1).</translation>
     </message>
 </context>
 </TS>

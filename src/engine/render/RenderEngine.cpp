@@ -500,7 +500,7 @@ QString RenderEngine::enqueueAlbumRender(const QString& folderPath, const Render
         return QString();
     }
 
-    // Filter using FolderSession::isSupportedAudioExtension() so .wav/.flac/.mp3/.ogg/.opus/.m4a/.aac/.wma/.aif/.aiff
+    // Filter using FolderSession::isSupportedAudioExtension() so .wav/.flac/.mp3/.ogg/.opus/.m4a/.aif/.aiff/.wv
     // and case-insensitive extensions match live session folder scanning (§20.1 / §5.11.6)
     const QFileInfoList list = dir.entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Unsorted);
 
@@ -751,6 +751,20 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             srcRate = fmt.sampleRate > 0 ? fmt.sampleRate : 48000.0;
             probeDecoder.close();
         } else {
+            const std::string decErr = probeDecoder.lastError();
+            if (decErr.find("AAC_UNSUPPORTED") != std::string::npos ||
+                decErr.find("AAC audio codec is not supported") != std::string::npos) {
+                task.status = RenderStatus::Failed;
+                task.errorMessage = tr("Cannot render '%1': AAC audio format is not supported due to licensing policy (Error %2).")
+                                        .arg(f)
+                                        .arg(core::log::ErrorCode::TrackAacCodecRejected);
+                core::log::LogService::instance().log(
+                    "Render", "Preflight", "Failed", task.errorMessage, "AudioFile", inputPath,
+                    "{\"reason\":\"aac_codec_rejected\"}", parentOpId, "",
+                    core::log::ErrorCode::TrackAacCodecRejected, 0.0
+                );
+                return false;
+            }
             // Fallback estimation if probe fails
             QFileInfo fi(inputPath);
             durationSec = std::max<double>(180.0, static_cast<double>(fi.size()) / (44100.0 * 2.0 * 2.0));
@@ -1177,10 +1191,19 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                     tr["errorMessage"] = trackError;
                     task.trackResults[i] = tr;
                 }
+                const bool isAacErr =
+                    trackError.contains(QStringLiteral("AAC_UNSUPPORTED"), Qt::CaseInsensitive) ||
+                    trackError.contains(QStringLiteral("AAC audio format is not supported"), Qt::CaseInsensitive);
+                const int32_t trackErrCode = isAacErr
+                    ? core::log::ErrorCode::TrackAacCodecRejected
+                    : core::log::ErrorCode::RenderWriteFailed;
                 QJsonObject trDet;
                 trDet.insert(QStringLiteral("input_path"), inputFilePath);
                 trDet.insert(QStringLiteral("output_path"), outputFilePath);
                 trDet.insert(QStringLiteral("stage"), QStringLiteral("render_track"));
+                if (isAacErr) {
+                    trDet.insert(QStringLiteral("reason"), QStringLiteral("aac_codec_rejected"));
+                }
                 trDet.insert(QStringLiteral("error_detail"), trackError);
                 core::log::LogService::instance().log(
                     "Render", "RenderTrack", "Failed",
@@ -1188,7 +1211,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                     "AudioFile", inputFilePath,
                     QString::fromUtf8(QJsonDocument(trDet).toJson(QJsonDocument::Compact)),
                     trackOpId, parentOpId,
-                    core::log::ErrorCode::RenderWriteFailed, trackDurMs
+                    trackErrCode, trackDurMs
                 );
             }
             break;
@@ -1407,7 +1430,17 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
 {
     decoder::FFmpegAudioDecoder decoder;
     if (!decoder.open(inputFilePath.toStdString())) {
-        outError = "Failed to open input audio file with FFmpegAudioDecoder: " + inputFilePath;
+        const std::string decErr = decoder.lastError();
+        if (decErr.find("AAC_UNSUPPORTED") != std::string::npos ||
+            decErr.find("AAC audio codec is not supported") != std::string::npos) {
+            outError = tr("AAC audio format is not supported due to licensing policy (Error %1).")
+                           .arg(core::log::ErrorCode::TrackAacCodecRejected);
+        } else if (!decErr.empty()) {
+            outError = QString("Failed to open input audio file (%1): %2")
+                           .arg(QString::fromStdString(decErr), inputFilePath);
+        } else {
+            outError = "Failed to open input audio file with FFmpegAudioDecoder: " + inputFilePath;
+        }
         return false;
     }
 

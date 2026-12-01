@@ -206,8 +206,7 @@ TrackMetadata MetadataReader::parseTags(const std::string& path,
         return meta;
     }
 
-    // Align with supportsPropertyEmbedding(): raw ADTS .aac lacks an encapsulated custom PropertyMap container
-    meta.provenanceEmbedSupported = (ref.tag() != nullptr) && (meta.codecName != "AAC");
+    meta.provenanceEmbedSupported = (ref.tag() != nullptr);
 
     if (const TagLib::AudioProperties* ap = ref.audioProperties()) {
         if (ap->sampleRate() > 0) {
@@ -403,11 +402,6 @@ bool MetadataReader::supportsPropertyEmbedding(const std::string& path) {
     if (!stream.isOpen()) return false;
     TagLib::FileRef ref(&stream, false);
     if (ref.isNull() || !ref.file() || !ref.tag()) {
-        return false;
-    }
-    std::string ext = codecFromExtension(path);
-    // Raw ADTS .aac lacks an encapsulated tag container supported by PropertyMap custom keys
-    if (ext == "AAC") {
         return false;
     }
     return true;

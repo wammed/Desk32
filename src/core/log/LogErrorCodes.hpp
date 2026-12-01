@@ -14,6 +14,7 @@ constexpr int32_t TrackLockedOrCorrupt = 1002;
 constexpr int32_t TrackOpenTimeout = 1003;
 constexpr int32_t TrackSymlinkRejected = 1004;
 constexpr int32_t TrackNonStereoRejected = 1005;
+constexpr int32_t TrackAacCodecRejected = 1006;
 constexpr int32_t SeekNotOpen = 1010;
 constexpr int32_t SeekOutOfRange = 1011;
 constexpr int32_t SeekDecoderFailed = 1012;

@@ -425,15 +425,15 @@ void TestWorkspaceV381::testImportTagLibProvenanceCollisionSymlinkHardlink() {
   QCOMPARE(conflictRes.status, ImportResultStatus::Conflict);
   QCOMPARE(computeSha256(wavRes.destPath), wsBeforeConflictSha);
 
-  // 6. .aac provenance support flag check (unsupported PropertyMap -> log
-  // fallback guarantee)
-  const QString dummyAac = srcDir + "/raw_adts.aac";
+  // 6. Provenance property embedding support check (non-taggable container vs
+  // TagLib-supported formats)
+  const QString nonTaggable = srcDir + "/unsupported_container.bin";
   {
-    QFile af(dummyAac);
-    QVERIFY(af.open(QIODevice::WriteOnly));
-    af.write("\xFF\xF1\x50\x80\x02\x1F\xFC", 7);
+    QFile nf(nonTaggable);
+    QVERIFY(nf.open(QIODevice::WriteOnly));
+    nf.write("RAW_BYTES", 9);
   }
-  QVERIFY(!MetadataReader::supportsPropertyEmbedding(dummyAac.toStdString()));
+  QVERIFY(!MetadataReader::supportsPropertyEmbedding(nonTaggable.toStdString()));
   QVERIFY(MetadataReader::supportsPropertyEmbedding(
       flacRes.destPath.toStdString()));
   QVERIFY(
@@ -1102,9 +1102,11 @@ void TestWorkspaceV381::
   ws.acknowledgeExternalModifications();
   QVERIFY(ws.deleteWorkspaceFile("externally_dropped.wav", err));
 
-  // 4. Raw ADTS .aac log_only_provenance persistence in state_index.json &
-  // MetadataReader alignment
+  // 4. AAC codec rejection (2026-12-01 policy: reject AAC in all containers
+  // including .m4a & .aac with Error 1006, while preserving ALAC .m4a support)
   const QString adtsAac = srcDir + "/raw_stereo.aac";
+  const QString aacM4a = srcDir + "/aac_in_m4a.m4a";
+  const QString alacM4a = srcDir + "/alac_in_m4a.m4a";
   {
     QProcess ff;
     ff.start(QStringLiteral("ffmpeg"),
@@ -1115,30 +1117,72 @@ void TestWorkspaceV381::
     QVERIFY(ff.waitForFinished(10000) && ff.exitCode() == 0 &&
             QFile::exists(adtsAac));
   }
-  const TrackMetadata parsedAac =
-      MetadataReader::parseTags(adtsAac.toStdString());
-  QCOMPARE(parsedAac.provenanceEmbedSupported, false);
+  {
+    QProcess ff;
+    ff.start(QStringLiteral("ffmpeg"),
+             {QStringLiteral("-y"), QStringLiteral("-v"),
+              QStringLiteral("quiet"), QStringLiteral("-i"), stereoWav,
+              QStringLiteral("-c:a"), QStringLiteral("aac"), aacM4a});
+    QVERIFY(ff.waitForFinished(10000) && ff.exitCode() == 0 &&
+            QFile::exists(aacM4a));
+  }
+  {
+    QProcess ff;
+    ff.start(QStringLiteral("ffmpeg"),
+             {QStringLiteral("-y"), QStringLiteral("-v"),
+              QStringLiteral("quiet"), QStringLiteral("-i"), stereoWav,
+              QStringLiteral("-c:a"), QStringLiteral("alac"), alacM4a});
+    QVERIFY(ff.waitForFinished(10000) && ff.exitCode() == 0 &&
+            QFile::exists(alacM4a));
+  }
 
+  // Importing raw .aac or AAC-in-.m4a must fail with Error 1006
   const auto aacImp = ws.importFile(adtsAac);
-  QCOMPARE(aacImp.status, ImportResultStatus::Imported);
-  QCOMPARE(aacImp.provenanceEmbedded, false);
+  QCOMPARE(aacImp.status, ImportResultStatus::Failed);
+  QVERIFY(aacImp.message.contains("AAC", Qt::CaseInsensitive));
+  QVERIFY(aacImp.message.contains(QString::number(ErrorCode::TrackAacCodecRejected)));
 
-  const QVariantMap aacDetails = ws.getFileDetails("raw_stereo.aac");
-  QCOMPARE(aacDetails["logOnlyProvenance"].toBool(), true);
-  QCOMPARE(aacDetails["trackOrigin"].toInt(),
-           static_cast<int>(TrackOrigin::WorkspaceAppCopied));
+  const auto aacM4aImp = ws.importFile(aacM4a);
+  QCOMPARE(aacM4aImp.status, ImportResultStatus::Failed);
+  QVERIFY(aacM4aImp.message.contains("AAC", Qt::CaseInsensitive));
+  QVERIFY(aacM4aImp.message.contains(QString::number(ErrorCode::TrackAacCodecRejected)));
 
-  // Externally placed .aac without Desk32 import must be classified WorkspaceExternal
-  const QString extAac = wsDir + "/external_raw.aac";
-  QVERIFY(QFile::copy(adtsAac, extAac));
+  // Externally placed AAC .m4a inside workspace must still be rejected by Deck load with Error 1006
+  const QString extAacM4a = wsDir + "/external_aac.m4a";
+  QVERIFY(QFile::copy(aacM4a, extAacM4a));
   QVERIFY(!ws.verifyWorkspaceIntegrity().isEmpty());
-  QCOMPARE(ws.getFileDetails("external_raw.aac")["trackOrigin"].toInt(),
-           static_cast<int>(TrackOrigin::WorkspaceExternal));
-  QVERIFY(ctrl.loadTrack("D", extAac));
-  QCOMPARE(ctrl.getDeckState("D")["trackOrigin"].toInt(),
-           static_cast<int>(TrackOrigin::WorkspaceExternal));
+  QVERIFY(!ctrl.loadTrack("D", extAacM4a));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackAacCodecRejected);
+  QVERIFY(ctrl.lastTrackLoadError().contains("AAC", Qt::CaseInsensitive));
+  QVERIFY(ws.deleteWorkspaceFile("external_aac.m4a", err));
+
+  // ALAC in .m4a must import and load normally
+  const auto alacImp = ws.importFile(alacM4a);
+  QCOMPARE(alacImp.status, ImportResultStatus::Imported);
+  QVERIFY(ctrl.loadTrack("D", alacImp.destPath));
   ctrl.stop("D");
-  QVERIFY(ws.deleteWorkspaceFile("external_raw.aac", err));
+
+  // Verify AAC rejections were logged with ErrorCode::TrackAacCodecRejected (1006)
+  LogService::instance().flush();
+  {
+    desk32::core::log::LogFilter f;
+    f.limit = 200;
+    const auto evs = LogService::instance().queryLogs(f);
+    bool foundWsAac = false;
+    bool foundDeckAac = false;
+    for (const auto &ev : evs) {
+      if (ev.errorCode == ErrorCode::TrackAacCodecRejected) {
+        if (ev.category == "Workspace" && ev.operation == "ImportFile") {
+          foundWsAac = true;
+        }
+        if (ev.category == "Deck" && ev.operation == "LoadTrack") {
+          foundDeckAac = true;
+        }
+      }
+    }
+    QVERIFY(foundWsAac);
+    QVERIFY(foundDeckAac);
+  }
 
   // Also verify externally copying a provenance-tagged file from outside still detects externally_added -> WorkspaceExternal
   const QString spoofedCopy = wsDir + "/externally_copied_tagged.wav";
@@ -1147,18 +1191,6 @@ void TestWorkspaceV381::
   QCOMPARE(ws.getFileDetails("externally_copied_tagged.wav")["trackOrigin"].toInt(),
            static_cast<int>(TrackOrigin::WorkspaceExternal));
   QVERIFY(ws.deleteWorkspaceFile("externally_copied_tagged.wav", err));
-
-  QFile idxFile(wsDir + "/.desk32/state_index.json");
-  QVERIFY(idxFile.open(QIODevice::ReadOnly));
-  const QJsonDocument idxDoc = QJsonDocument::fromJson(idxFile.readAll());
-  bool foundLogOnlyInIndex = false;
-  for (const QJsonValue &val : idxDoc.object().value("files").toArray()) {
-    const QJsonObject o = val.toObject();
-    if (o.value("relative_path").toString() == "raw_stereo.aac") {
-      foundLogOnlyInIndex = o.value("log_only_provenance").toBool(false);
-    }
-  }
-  QVERIFY(foundLogOnlyInIndex);
 }
 
 void TestWorkspaceV381::testUnregisterWorkspaceLifecycle() {

@@ -3,6 +3,8 @@
 #include <QTemporaryFile>
 #include <QFile>
 #include <QDir>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -29,6 +31,7 @@ private slots:
     void testInvalidFilesAndErrorResilience();
     void testNonStereoAudioRejectionAud10();
     void testSymlinkRejection();
+    void testAacCodecRejectionAndAlacAiffSupport();
     void testLargeFrameWavPackDecodeAndSeek();
     void testOversizedFrameExceedingFifoCapacity();
     void cleanupTestCase();
@@ -274,6 +277,68 @@ void TestFFmpegDecoder::testSymlinkRejection()
 
     QFile::remove(symPath);
     QFile::remove(stereoPath);
+}
+
+void TestFFmpegDecoder::testAacCodecRejectionAndAlacAiffSupport()
+{
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(15000) && ff.exitCode() == 0;
+    };
+
+    const QString aacM4a = tmpDir.filePath(QStringLiteral("test_aac.m4a"));
+    const QString aacAdts = tmpDir.filePath(QStringLiteral("test_aac.aac"));
+    const QString aacMkv = tmpDir.filePath(QStringLiteral("test_aac.mkv"));
+    const QString aacLatm = tmpDir.filePath(QStringLiteral("test_aac_latm.ts"));
+    const QString alacM4a = tmpDir.filePath(QStringLiteral("test_alac.m4a"));
+    const QString aiffFile = tmpDir.filePath(QStringLiteral("test_audio.aiff"));
+    const QString aifFile = tmpDir.filePath(QStringLiteral("test_audio.aif"));
+
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), m_testWavPath,
+                       QStringLiteral("-c:a"), QStringLiteral("aac"), aacM4a}));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), m_testWavPath,
+                       QStringLiteral("-c:a"), QStringLiteral("aac"),
+                       QStringLiteral("-f"), QStringLiteral("adts"), aacAdts}));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), m_testWavPath,
+                       QStringLiteral("-c:a"), QStringLiteral("aac"), aacMkv}));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), m_testWavPath,
+                       QStringLiteral("-c:a"), QStringLiteral("aac"),
+                       QStringLiteral("-f"), QStringLiteral("mpegts"), aacLatm}));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), m_testWavPath,
+                       QStringLiteral("-c:a"), QStringLiteral("alac"), alacM4a}));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), m_testWavPath,
+                       QStringLiteral("-c:a"), QStringLiteral("pcm_s16be"), aiffFile}));
+    QVERIFY(QFile::copy(aiffFile, aifFile));
+
+    // 1. All AAC containers must be rejected at decoder open with AAC_UNSUPPORTED
+    FFmpegAudioDecoder decoder;
+    for (const QString& path : {aacM4a, aacAdts, aacMkv, aacLatm}) {
+        QVERIFY2(!decoder.open(path.toStdString()), qPrintable("AAC should be rejected: " + path));
+        QVERIFY(!decoder.isOpen());
+        QVERIFY2(decoder.lastError().find("AAC_UNSUPPORTED") != std::string::npos,
+                 qPrintable(QString("Unexpected error for %1: %2")
+                                .arg(path, QString::fromStdString(decoder.lastError()))));
+    }
+
+    // 2. ALAC in .m4a and AIFF (.aiff / .aif) must open and decode normally
+    for (const QString& path : {alacM4a, aiffFile, aifFile}) {
+        QVERIFY2(decoder.open(path.toStdString()), qPrintable("Should open cleanly: " + path));
+        QVERIFY(decoder.isOpen());
+        QCOMPARE(decoder.formatInfo().channels, 2u);
+        std::vector<double> bL(512, 0.0), bR(512, 0.0);
+        QVERIFY(decoder.readFrames(bL.data(), bR.data(), 512) > 0);
+        decoder.close();
+    }
 }
 
 QString TestFFmpegDecoder::createSyntheticWavPack(int sampleRate, AVSampleFormat sampleFmt,

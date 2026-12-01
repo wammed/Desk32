@@ -1,3 +1,4 @@
+#include <QElapsedTimer>
 #include <QFile>
 #include <QProcess>
 #include <QSignalSpy>
@@ -17,6 +18,7 @@
 #include "core/EngineController.hpp"
 #include "core/LanguageManager.hpp"
 #include "core/SettingsManager.hpp"
+#include "core/log/LogErrorCodes.hpp"
 #include "core/log/LogService.hpp"
 #include "engine/backend/AudioControlTypes.hpp"
 #include "engine/backend/PipeWireAudioOutput.hpp"
@@ -46,6 +48,7 @@ private slots:
     void testDeckStateContractFolderSessionAndSeek();
     void testWorkspaceViewDeckSelectionLockAndFolderDiscard();
     void testWavPackFolderSessionAndWorkspaceFolderImport();
+    void testFormatSupportAlignmentAndAacRejectionAllPaths();
     void testMainQmlCompilesWithOutputDevicePanel();
 
 private:
@@ -627,6 +630,159 @@ void TestOutputDeviceUi::testWavPackFolderSessionAndWorkspaceFolderImport()
     }
     QVERIFY(QFile::exists(wsDir + QStringLiteral("/wv_filter_test/01_track.wv")));
     QVERIFY(QFile::exists(wsDir + QStringLiteral("/wv_filter_test/02_TRACK.WV")));
+
+    ws.resetForTesting();
+}
+
+void TestOutputDeviceUi::testFormatSupportAlignmentAndAacRejectionAllPaths()
+{
+    namespace ErrorCode = desk32::core::log::ErrorCode;
+    using desk32::engine::session::FolderSession;
+
+    // 1. Extension filter alignment: AIFF (.aif/.aiff) supported; AAC/DSD/WMA excluded
+    QVERIFY(FolderSession::isSupportedAudioExtension(QStringLiteral("aif")));
+    QVERIFY(FolderSession::isSupportedAudioExtension(QStringLiteral("aiff")));
+    QVERIFY(FolderSession::isSupportedAudioExtension(QStringLiteral("m4a")));
+    QVERIFY(FolderSession::isSupportedAudioExtension(QStringLiteral("wv")));
+    QVERIFY(!FolderSession::isSupportedAudioExtension(QStringLiteral("aac")));
+    QVERIFY(!FolderSession::isSupportedAudioExtension(QStringLiteral("dsf")));
+    QVERIFY(!FolderSession::isSupportedAudioExtension(QStringLiteral("dff")));
+    QVERIFY(!FolderSession::isSupportedAudioExtension(QStringLiteral("wma")));
+
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(15000) && ff.exitCode() == 0;
+    };
+
+    const QString fmtDir = m_tempDir->path() + QStringLiteral("/fmt_alignment_test");
+    QVERIFY(QDir().mkpath(fmtDir));
+
+    const QString aifTrack = fmtDir + QStringLiteral("/01_track.aif");
+    const QString aiffTrack = fmtDir + QStringLiteral("/02_track.aiff");
+    const QString alacTrack = fmtDir + QStringLiteral("/03_alac.m4a");
+    const QString ignoredAac = fmtDir + QStringLiteral("/04_ignored.aac");
+    const QString ignoredDsf = fmtDir + QStringLiteral("/05_ignored.dsf");
+    const QString ignoredDff = fmtDir + QStringLiteral("/06_ignored.dff");
+    const QString ignoredWma = fmtDir + QStringLiteral("/07_ignored.wma");
+
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-f"), QStringLiteral("lavfi"),
+                       QStringLiteral("-i"), QStringLiteral("sine=frequency=440:sample_rate=48000:duration=0.4"),
+                       QStringLiteral("-ac"), QStringLiteral("2"),
+                       QStringLiteral("-c:a"), QStringLiteral("pcm_s16be"), aiffTrack}));
+    QVERIFY(QFile::copy(aiffTrack, aifTrack));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), aiffTrack,
+                       QStringLiteral("-c:a"), QStringLiteral("alac"), alacTrack}));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), aiffTrack,
+                       QStringLiteral("-c:a"), QStringLiteral("aac"),
+                       QStringLiteral("-f"), QStringLiteral("adts"), ignoredAac}));
+    for (const QString& dummy : {ignoredDsf, ignoredDff, ignoredWma}) {
+        QFile f(dummy);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("DUMMY");
+    }
+
+    // 2. Folder Session enumerates .aif, .aiff, .m4a (ALAC) and ignores .aac/.dsf/.dff/.wma
+    auto& ctrl = EngineController::instance();
+    QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fmtDir));
+    const QVariantMap st = ctrl.getDeckState(QStringLiteral("A"));
+    QCOMPARE(st.value(QStringLiteral("folderTotalTracks")).toInt(), 3);
+    QCOMPARE(st.value(QStringLiteral("fileName")).toString(), QStringLiteral("01_track.aif"));
+    QVERIFY(ctrl.advanceFolderNext(QStringLiteral("A")));
+    QCOMPARE(ctrl.getDeckState(QStringLiteral("A")).value(QStringLiteral("fileName")).toString(),
+             QStringLiteral("02_track.aiff"));
+    QVERIFY(ctrl.advanceFolderNext(QStringLiteral("A")));
+    QCOMPARE(ctrl.getDeckState(QStringLiteral("A")).value(QStringLiteral("fileName")).toString(),
+             QStringLiteral("03_alac.m4a"));
+    ctrl.stop(QStringLiteral("A"));
+
+    // 3. Workspace single-file and folder import: accepts .aif/.aiff/ALAC .m4a; ignores .aac/.dsf/.dff/.wma
+    const QString cfgPath = m_tempDir->path() + QStringLiteral("/ws_fmt_cfg.json");
+    const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_fmt_open");
+    QVERIFY(QDir().mkpath(wsDir));
+    auto& ws = WorkspaceManager::instance();
+    ws.resetForTesting();
+    ws.setConfigFilePathForTesting(cfgPath);
+    QVERIFY(ws.registerAndOpenWorkspaceFromUi(wsDir));
+
+    const QVariantList folderRes = ws.importFolderFromUi(fmtDir, QString());
+    QCOMPARE(folderRes.size(), 3);
+    QVERIFY(QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/01_track.aif")));
+    QVERIFY(QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/02_track.aiff")));
+    QVERIFY(QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/03_alac.m4a")));
+    QVERIFY(!QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/04_ignored.aac")));
+    QVERIFY(!QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/05_ignored.dsf")));
+    QVERIFY(!QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/06_ignored.dff")));
+    QVERIFY(!QFile::exists(wsDir + QStringLiteral("/fmt_alignment_test/07_ignored.wma")));
+
+    // 4. Folder Session hitting AAC .m4a mid-session stops without skipping and reports Error 1006
+    const QString midAacDir = wsDir + QStringLiteral("/mid_aac_session");
+    QVERIFY(QDir().mkpath(midAacDir));
+    const QString t1 = midAacDir + QStringLiteral("/01_ok.aiff");
+    const QString t2 = midAacDir + QStringLiteral("/02_aac.m4a");
+    const QString t3 = midAacDir + QStringLiteral("/03_after.aiff");
+    QVERIFY(QFile::copy(aiffTrack, t1));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), aiffTrack,
+                       QStringLiteral("-c:a"), QStringLiteral("aac"), t2}));
+    QVERIFY(QFile::copy(aiffTrack, t3));
+
+    QSignalSpy failSpy(&ctrl, &EngineController::deckLoadFailed);
+    QVERIFY(ctrl.startFolderSession(QStringLiteral("B"), midAacDir));
+    QCOMPARE(ctrl.getDeckState(QStringLiteral("B")).value(QStringLiteral("fileName")).toString(),
+             QStringLiteral("01_ok.aiff"));
+    // Attempting to advance into 02_aac.m4a must stop the session (NOT skip to 03_after.aiff)
+    QVERIFY(!ctrl.advanceFolderNext(QStringLiteral("B")));
+    QCOMPARE(ctrl.getDeckState(QStringLiteral("B")).value(QStringLiteral("folderActive")).toBool(), false);
+    QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackAacCodecRejected);
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("AAC"), Qt::CaseInsensitive));
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("02_aac.m4a")));
+    QVERIFY(!failSpy.isEmpty());
+    QCOMPARE(failSpy.last().at(2).toInt(), ErrorCode::TrackAacCodecRejected);
+
+    // 5. Folder Session starting directly on AAC .m4a fails with Error 1006
+    const QString initAacDir = wsDir + QStringLiteral("/init_aac_session");
+    QVERIFY(QDir().mkpath(initAacDir));
+    QVERIFY(QFile::copy(t2, initAacDir + QStringLiteral("/01_aac.m4a")));
+    QVERIFY(!ctrl.startFolderSession(QStringLiteral("B"), initAacDir));
+    QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackAacCodecRejected);
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("AAC"), Qt::CaseInsensitive));
+
+    // 6. RenderEngine rejects AAC .m4a input with Error 1006 and succeeds on ALAC .m4a
+    {
+        RenderEngine renderEng;
+        renderEng.setDatabasePath(m_tempDir->path() + QStringLiteral("/render_aac_test.sqlite"));
+        renderEng.setWorkspacePath(wsDir);
+        desk32::engine::render::RenderSettings rs;
+        rs.outputFormat = desk32::engine::render::RenderOutputFormat::Wav;
+        rs.bitDepth = desk32::engine::render::RenderBitDepth::Int24;
+        rs.enableMasterDsp = false;
+
+        QVERIFY(!renderEng.enqueueTrackRender(t2, rs).isEmpty());
+        QElapsedTimer timer;
+        timer.start();
+        while (!renderEng.isIdle() && timer.elapsed() < 15000) {
+            QTest::qWait(10);
+        }
+        const auto aacInfo = renderEng.currentTaskInfo();
+        QCOMPARE(aacInfo.status, desk32::engine::render::RenderStatus::Failed);
+        QVERIFY(aacInfo.errorMessage.contains(QStringLiteral("AAC"), Qt::CaseInsensitive));
+        QVERIFY(aacInfo.errorMessage.contains(QString::number(ErrorCode::TrackAacCodecRejected)));
+
+        // ALAC .m4a renders cleanly
+        const QString alacInWs = wsDir + QStringLiteral("/fmt_alignment_test/03_alac.m4a");
+        QVERIFY(!renderEng.enqueueTrackRender(alacInWs, rs).isEmpty());
+        timer.restart();
+        while (!renderEng.isIdle() && timer.elapsed() < 15000) {
+            QTest::qWait(10);
+        }
+        const auto alacInfo = renderEng.currentTaskInfo();
+        QCOMPARE(alacInfo.status, desk32::engine::render::RenderStatus::Completed);
+        renderEng.stop();
+    }
 
     ws.resetForTesting();
 }

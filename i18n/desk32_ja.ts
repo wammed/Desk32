@@ -2024,8 +2024,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/Main.qml" line="154"/>
-        <source>Audio Files (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.dsf *.dff *.wv)</source>
-        <translation>オーディオファイル (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.dsf *.dff *.wv)</translation>
+        <source>Audio Files (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.wv)</source>
+        <translation>オーディオファイル (*.wav *.flac *.aiff *.aif *.ogg *.opus *.mp3 *.m4a *.wv)</translation>
     </message>
     <message>
         <location filename="../qml/Main.qml" line="168"/>
@@ -3350,8 +3350,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="215"/>
-        <source>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac *.wv)</source>
-        <translation>オーディオ (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aac *.wv)</translation>
+        <source>Audio (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aif *.aiff *.wv)</source>
+        <translation>オーディオ (*.flac *.wav *.mp3 *.ogg *.opus *.m4a *.aif *.aiff *.wv)</translation>
     </message>
     <message>
         <location filename="../qml/WorkspacePanel.qml" line="215"/>
@@ -4433,8 +4433,42 @@ PRESERVE</source>
         <translation>デッキ %1 でフォルダセッションを開始できません: シンボリックリンク %2 件が除外され、通常の音声ファイルが残っていません（エラー %3）。</translation>
     </message>
     <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: AAC audio format is not supported due to licensing policy (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: only 2-channel stereo audio is supported (Error %2).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: 2チャンネルのステレオ音源のみ対応しています（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Folder session stopped in Deck %1: &apos;%2&apos; uses AAC audio format, which is not supported due to licensing policy (Error %3).</source>
+        <translation>デッキ %1 のフォルダセッションを停止しました: &apos;%2&apos; は AAC 形式の音声のため対応していません（ライセンス方針のため）（エラー %3）。</translation>
+    </message>
+    <message>
         <source>Failed to start folder session in Deck %1 for &apos;%2&apos; (Error %3).</source>
         <translation>デッキ %1 で &apos;%2&apos; のフォルダセッション開始に失敗しました（エラー %3）。</translation>
+    </message>
+</context>
+<context>
+    <name>desk32::engine::workspace::WorkspaceManager</name>
+    <message>
+        <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
+        <translation>AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %1）。</translation>
+    </message>
+</context>
+<context>
+    <name>desk32::engine::render::RenderEngine</name>
+    <message>
+        <source>Cannot render &apos;%1&apos;: AAC audio format is not supported due to licensing policy (Error %2).</source>
+        <translation>&apos;%1&apos; をレンダーできません: AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
+        <translation>AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %1）。</translation>
     </message>
 </context>
 </TS>

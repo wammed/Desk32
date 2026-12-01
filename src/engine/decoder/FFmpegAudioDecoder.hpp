@@ -15,7 +15,7 @@ struct SwrContext;
 namespace desk32::engine::decoder {
 
 /// Unified high-performance audio decoder based on FFmpeg (libavcodec / libavformat)
-/// Handles all 6 target formats: FLAC, WAV, MP3, Vorbis, Opus, and AAC.
+/// Handles supported formats (FLAC, WAV/RF64, AIFF, ALAC, WavPack, MP3, Vorbis, Opus); explicitly rejects AAC.
 /// Enforces Section 2.5: Zero extraction, zero decoding, zero caching of Artwork.
 class FFmpegAudioDecoder : public AudioDecoder {
 public:

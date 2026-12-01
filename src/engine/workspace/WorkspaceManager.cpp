@@ -68,7 +68,6 @@ bool isSupportedAudioFileName(const QString &fileName) {
          low.endsWith(QStringLiteral(".ogg")) ||
          low.endsWith(QStringLiteral(".opus")) ||
          low.endsWith(QStringLiteral(".m4a")) ||
-         low.endsWith(QStringLiteral(".aac")) ||
          low.endsWith(QStringLiteral(".aiff")) ||
          low.endsWith(QStringLiteral(".aif")) ||
          low.endsWith(QStringLiteral(".wv"));
@@ -2127,12 +2126,25 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
       return res;
     }
 
-    // AUD-10 / §2.3: Strictly reject mono and multichannel audio upfront
-    // (2-channel stereo only)
+    // Codec policy & AUD-10 / §2.3: Strictly reject AAC codec (licensing policy)
+    // and mono/multichannel audio upfront (2-channel stereo only)
     {
       decoder::FFmpegAudioDecoder probeDecoder;
       if (!probeDecoder.open(sourceCanon.toStdString())) {
         const std::string decErr = probeDecoder.lastError();
+        if (decErr.find("AAC_UNSUPPORTED") != std::string::npos ||
+            decErr.find("AAC audio codec is not supported") != std::string::npos) {
+          res.status = ImportResultStatus::Failed;
+          res.message =
+              tr("AAC audio format is not supported due to licensing policy (Error %1).")
+                  .arg(core::log::ErrorCode::TrackAacCodecRejected);
+          setLastError(res.message);
+          core::log::LogService::instance().log(
+              "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
+              sourceCanon, "{\"reason\":\"aac_codec_rejected\"}", "", "",
+              core::log::ErrorCode::TrackAacCodecRejected, 0.0);
+          return res;
+        }
         if (decErr.find("Non-stereo") != std::string::npos ||
             decErr.find("AUD-10") != std::string::npos) {
           res.status = ImportResultStatus::Failed;
