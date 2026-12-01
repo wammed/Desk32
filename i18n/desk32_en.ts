@@ -4466,5 +4466,21 @@ PRESERVE</source>
         <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
         <translation>AAC audio format is not supported due to licensing policy (Error %1).</translation>
     </message>
+    <message>
+        <source> (+%1 more)</source>
+        <translation> (+%1 more)</translation>
+    </message>
+    <message>
+        <source>Excluded %1 unsupported audio file(s) from album render: %2.</source>
+        <translation>Excluded %1 unsupported audio file(s) from album render: %2.</translation>
+    </message>
+    <message>
+        <source>Cannot start album render: no renderable audio files found in &apos;%1&apos;. %2 file(s) were excluded (unsupported format) (Error %3).</source>
+        <translation>Cannot start album render: no renderable audio files found in &apos;%1&apos;. %2 file(s) were excluded (unsupported format) (Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot start album render: no renderable audio files found in &apos;%1&apos; (Error %2).</source>
+        <translation>Cannot start album render: no renderable audio files found in &apos;%1&apos; (Error %2).</translation>
+    </message>
 </context>
 </TS>

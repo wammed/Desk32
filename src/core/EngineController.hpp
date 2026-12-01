@@ -148,6 +148,7 @@ class EngineController : public QObject {
     Q_PROPERTY(QString renderLastOutputDir READ renderLastOutputDir NOTIFY renderStateChanged)
     Q_PROPERTY(QString renderSerial READ renderSerial NOTIFY renderStateChanged)
     Q_PROPERTY(QString renderErrorMessage READ renderErrorMessage NOTIFY renderStateChanged)
+    Q_PROPERTY(QString renderWarningMessage READ renderWarningMessage NOTIFY renderStateChanged)
     Q_PROPERTY(QVariantList renderTrackResults READ renderTrackResults NOTIFY renderStateChanged)
     Q_PROPERTY(QStringList renderOutputFiles READ renderOutputFiles NOTIFY renderStateChanged)
     Q_PROPERTY(bool renderRollbackPerformed READ renderRollbackPerformed NOTIFY renderStateChanged)
@@ -286,6 +287,7 @@ public:
     [[nodiscard]] QString renderLastOutputDir() const;
     [[nodiscard]] QString renderSerial() const;
     [[nodiscard]] QString renderErrorMessage() const;
+    [[nodiscard]] QString renderWarningMessage() const;
     [[nodiscard]] QVariantList renderTrackResults() const;
     [[nodiscard]] QStringList renderOutputFiles() const;
     [[nodiscard]] bool renderRollbackPerformed() const;
@@ -623,6 +625,16 @@ private:
     void pollHardwareCalibrationProbe();
     void finishHardwareCalibration(bool restoreBypass, bool cancelSession = false);
     bool setupAudioBackend(const QString& backendName, bool fallbackToOfflineOnStartFailure, bool preserveTargetDevice);
+    struct ExcludedUnsupportedEntry {
+        QString fileName;
+        QString extension;
+    };
+    [[nodiscard]] std::vector<ExcludedUnsupportedEntry> collectExcludedUnsupportedAudio(const QString& folderPath) const;
+    void logFolderEnumerationExcluded(const QString& deckId, const QString& folderPath,
+                                      const std::vector<ExcludedUnsupportedEntry>& excluded) const;
+    void emitFolderEnumerationNotice(const QString& deckId, const QString& folderPath,
+                                     size_t trackCount,
+                                     const std::vector<ExcludedUnsupportedEntry>& excluded);
 
     std::unique_ptr<engine::deck::DeckManager> m_deckManager;
     std::shared_ptr<engine::pipeline::AudioPipeline> m_pipeline;

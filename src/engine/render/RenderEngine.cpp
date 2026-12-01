@@ -505,26 +505,123 @@ QString RenderEngine::enqueueAlbumRender(const QString& folderPath, const Render
     const QFileInfoList list = dir.entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Unsorted);
 
     std::vector<std::string> fileNames;
+    std::vector<std::string> excludedNames;
     fileNames.reserve(static_cast<size_t>(list.size()));
     for (const auto& fi : list) {
         if (fi.isSymLink() || fi.fileName().startsWith(QStringLiteral(".desk32"))) {
             continue;
         }
-        if (!session::FolderSession::isSupportedAudioExtension(fi.suffix().toLower())) {
-            continue;
+        const QString extLower = fi.suffix().toLower();
+        if (session::FolderSession::isSupportedAudioExtension(extLower)) {
+            fileNames.push_back(fi.fileName().toStdString());
+        } else if (session::FolderSession::isKnownUnsupportedAudioExtension(extLower)) {
+            excludedNames.push_back(fi.fileName().toStdString());
         }
-        fileNames.push_back(fi.fileName().toStdString());
+    }
+
+    auto naturalSortNames = [](std::vector<std::string>& names) {
+        std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+            return session::NaturalSortComparator::naturalSortLess(a, b);
+        });
+    };
+    naturalSortNames(excludedNames);
+
+    QStringList excludedList;
+    excludedList.reserve(static_cast<int>(excludedNames.size()));
+    QJsonArray excludedJsonArr;
+    for (const auto& name : excludedNames) {
+        const QString qName = QString::fromStdString(name);
+        excludedList.append(qName);
+        QJsonObject item;
+        item.insert(QStringLiteral("file_name"), qName);
+        item.insert(QStringLiteral("extension"), QFileInfo(qName).suffix().toLower());
+        excludedJsonArr.append(item);
+    }
+
+    QString exclusionSummary;
+    if (!excludedList.isEmpty()) {
+        constexpr int kMaxPreviewNames = 5;
+        const int totalExcl = static_cast<int>(excludedList.size());
+        QStringList preview = excludedList.mid(0, std::min(totalExcl, kMaxPreviewNames));
+        QString fileListStr = preview.join(QStringLiteral(", "));
+        if (totalExcl > kMaxPreviewNames) {
+            fileListStr += tr(" (+%1 more)").arg(totalExcl - kMaxPreviewNames);
+        }
+        exclusionSummary =
+            tr("Excluded %1 unsupported audio file(s) from album render: %2.")
+                .arg(totalExcl)
+                .arg(fileListStr);
     }
 
     if (fileNames.empty()) {
+        const QString folderName = folderInfo.fileName().isEmpty() ? dir.dirName() : folderInfo.fileName();
+        if (!excludedList.isEmpty()) {
+            QJsonObject exclDet;
+            exclDet.insert(QStringLiteral("folder_path"), dir.absolutePath());
+            exclDet.insert(QStringLiteral("excluded_count"), excludedList.size());
+            exclDet.insert(QStringLiteral("excluded_files"), excludedJsonArr);
+            exclDet.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
+            core::log::LogService::instance().log(
+                "Render", "AlbumEnumerationExcluded", "Warning",
+                QString("Excluded %1 unsupported audio file(s) during album render enumeration (%2): %3")
+                    .arg(excludedList.size())
+                    .arg(dir.absolutePath(), excludedList.join(QStringLiteral(", "))),
+                "Folder", dir.absolutePath(),
+                QString::fromUtf8(QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
+                QString(), QString(),
+                core::log::ErrorCode::RenderAlbumEnumerationExcluded, 0.0);
+        }
+
+        const QString errMsg = !excludedList.isEmpty()
+            ? tr("Cannot start album render: no renderable audio files found in '%1'. %2 file(s) were excluded (unsupported format) (Error %3).")
+                  .arg(folderName)
+                  .arg(excludedList.size())
+                  .arg(core::log::ErrorCode::RenderAlbumNoSupportedAudioFiles)
+            : tr("Cannot start album render: no renderable audio files found in '%1' (Error %2).")
+                  .arg(folderName)
+                  .arg(core::log::ErrorCode::RenderAlbumNoSupportedAudioFiles);
+
+        QJsonObject failDet;
+        failDet.insert(QStringLiteral("folder_path"), dir.absolutePath());
+        failDet.insert(QStringLiteral("stage"), QStringLiteral("enumeration"));
+        failDet.insert(QStringLiteral("reason"), QStringLiteral("no_supported_audio_files"));
+        failDet.insert(QStringLiteral("excluded_unsupported_count"), excludedList.size());
+        failDet.insert(QStringLiteral("excluded_unsupported_files"), excludedJsonArr);
+        core::log::LogService::instance().log(
+            "Render", "QueueAlbumRender", "Failed", errMsg,
+            "Folder", dir.absolutePath(),
+            QString::fromUtf8(QJsonDocument(failDet).toJson(QJsonDocument::Compact)),
+            QString(), QString(),
+            core::log::ErrorCode::RenderAlbumNoSupportedAudioFiles, 0.0);
+
+        const QString failTaskId =
+            QString("album_fail_%1_%2")
+                .arg(QDateTime::currentMSecsSinceEpoch())
+                .arg(m_nextTaskSeq.fetch_add(1, std::memory_order_relaxed));
+        {
+            std::lock_guard<std::mutex> lock(m_queueMutex);
+            if (m_workerState.load(std::memory_order_acquire) == RenderWorkerState::Idle &&
+                !m_isRendering.load(std::memory_order_relaxed) &&
+                m_taskQueue.empty()) {
+                RenderTaskInfo failedInfo;
+                failedInfo.taskId = failTaskId;
+                failedInfo.type = RenderType::Album;
+                failedInfo.sourcePath = folderPath;
+                failedInfo.sourceFolder = dir.absolutePath();
+                failedInfo.status = RenderStatus::Failed;
+                failedInfo.errorMessage = errMsg;
+                failedInfo.warningMessage = exclusionSummary;
+                failedInfo.excludedUnsupportedFiles = excludedList;
+                m_currentTask = failedInfo;
+            }
+        }
+        emit renderTaskFinished(failTaskId, static_cast<int>(RenderStatus::Failed), QString(), errMsg);
         qWarning() << "RenderEngine: no supported audio files in album folder:" << folderPath;
         return QString();
     }
 
     // Sort deterministically using NaturalSortComparator (Section 2.5)
-    std::sort(fileNames.begin(), fileNames.end(), [](const std::string& a, const std::string& b) {
-        return session::NaturalSortComparator::naturalSortLess(a, b);
-    });
+    naturalSortNames(fileNames);
 
     QStringList sortedList;
     for (const auto& name : fileNames) {
@@ -540,6 +637,8 @@ QString RenderEngine::enqueueAlbumRender(const QString& folderPath, const Render
     task.sourceFolder = dir.absolutePath();
     task.trackFiles = sortedList;
     task.totalTracks = static_cast<int>(sortedList.size());
+    task.excludedUnsupportedFiles = excludedList;
+    task.warningMessage = exclusionSummary;
     task.settings = settings;
     task.dspSnapshot = captureTemplateSnapshot(); // P0-03: Freeze immutable DSP snapshot at enqueue time
     task.status = RenderStatus::Queued;
@@ -914,6 +1013,15 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
     }
 
     const auto renderJobStart = std::chrono::steady_clock::now();
+    QJsonArray excludedJsonArr;
+    if (task.type == RenderType::Album && !task.excludedUnsupportedFiles.isEmpty()) {
+        for (const QString& fn : task.excludedUnsupportedFiles) {
+            QJsonObject item;
+            item.insert(QStringLiteral("file_name"), fn);
+            item.insert(QStringLiteral("extension"), QFileInfo(fn).suffix().toLower());
+            excludedJsonArr.append(item);
+        }
+    }
     {
         QJsonObject jobDet;
         jobDet.insert(QStringLiteral("input_path"), task.sourceFolder);
@@ -921,6 +1029,12 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         jobDet.insert(QStringLiteral("staging_dir"), task.stagingDir);
         jobDet.insert(QStringLiteral("serial"), task.serial);
         jobDet.insert(QStringLiteral("total_tracks"), task.totalTracks);
+        if (task.type == RenderType::Album) {
+            jobDet.insert(QStringLiteral("excluded_unsupported_count"), task.excludedUnsupportedFiles.size());
+            if (!excludedJsonArr.isEmpty()) {
+                jobDet.insert(QStringLiteral("excluded_unsupported_files"), excludedJsonArr);
+            }
+        }
         jobDet.insert(QStringLiteral("enable_master_dsp"), task.settings.enableMasterDsp);
         jobDet.insert(QStringLiteral("include_peq"), task.settings.includePeq);
         jobDet.insert(QStringLiteral("dsp_snapshot_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled);
@@ -949,15 +1063,34 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             QString::fromUtf8(QJsonDocument(jobDet).toJson(QJsonDocument::Compact)),
             parentOpId, ""
         );
+        if (task.type == RenderType::Album && !task.excludedUnsupportedFiles.isEmpty()) {
+            QJsonObject exclDet;
+            exclDet.insert(QStringLiteral("folder_path"), task.sourceFolder);
+            exclDet.insert(QStringLiteral("excluded_count"), task.excludedUnsupportedFiles.size());
+            exclDet.insert(QStringLiteral("excluded_files"), excludedJsonArr);
+            exclDet.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
+            core::log::LogService::instance().log(
+                "Render", "AlbumEnumerationExcluded", "Warning",
+                QString("Excluded %1 unsupported audio file(s) from album render (%2): %3 (reason: unsupported format)")
+                    .arg(task.excludedUnsupportedFiles.size())
+                    .arg(task.sourceFolder, task.excludedUnsupportedFiles.join(QStringLiteral(", "))),
+                "Folder", task.sourceFolder,
+                QString::fromUtf8(QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
+                parentOpId, "",
+                core::log::ErrorCode::RenderAlbumEnumerationExcluded, 0.0);
+        }
         if (task.dspSnapshot.externalInsertWasActiveInLive) {
             const QString insertLabel = task.dspSnapshot.externalInsertNodeName.empty()
                                             ? QStringLiteral("ExternalInsert")
                                             : QString::fromStdString(task.dspSnapshot.externalInsertNodeName);
-            task.warningMessage = QString("External Insert '%1' was active in live monitoring and is excluded from offline render per §6.6.")
-                                      .arg(insertLabel);
+            const QString extWarn = QString("External Insert '%1' was active in live monitoring and is excluded from offline render per §6.6.")
+                                        .arg(insertLabel);
+            task.warningMessage = task.warningMessage.isEmpty()
+                                      ? extWarn
+                                      : (task.warningMessage + QStringLiteral("\n") + extWarn);
             core::log::LogService::instance().log(
                 "Render", "ExternalInsertExcluded", "Warning",
-                task.warningMessage, "RenderEngine", insertLabel, "{}",
+                extWarn, "RenderEngine", insertLabel, "{}",
                 parentOpId, "");
         }
     }
@@ -1400,6 +1533,12 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         jobDet.insert(QStringLiteral("serial"), task.serial);
         jobDet.insert(QStringLiteral("total_tracks"), task.totalTracks);
         jobDet.insert(QStringLiteral("rendered_count"), static_cast<int>(task.renderedFiles.size()));
+        if (task.type == RenderType::Album) {
+            jobDet.insert(QStringLiteral("excluded_unsupported_count"), task.excludedUnsupportedFiles.size());
+            if (!excludedJsonArr.isEmpty()) {
+                jobDet.insert(QStringLiteral("excluded_unsupported_files"), excludedJsonArr);
+            }
+        }
         core::log::LogService::instance().log(
             "Render",
             task.type == RenderType::Album ? "AlbumRender" : "TrackRender",

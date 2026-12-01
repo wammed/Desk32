@@ -4534,5 +4534,21 @@ PRESERVE</source>
         <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
         <translation>AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %1）。</translation>
     </message>
+    <message>
+        <source> (+%1 more)</source>
+        <translation>（ほか %1 件）</translation>
+    </message>
+    <message>
+        <source>Excluded %1 unsupported audio file(s) from album render: %2.</source>
+        <translation>アルバムレンダーから未対応形式の音声ファイル %1 件を除外しました: %2</translation>
+    </message>
+    <message>
+        <source>Cannot start album render: no renderable audio files found in &apos;%1&apos;. %2 file(s) were excluded (unsupported format) (Error %3).</source>
+        <translation>アルバムレンダーを開始できません: &apos;%1&apos; 内にレンダー可能な音声ファイルがありません（%2 ファイルは未対応形式のため除外、エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot start album render: no renderable audio files found in &apos;%1&apos; (Error %2).</source>
+        <translation>アルバムレンダーを開始できません: &apos;%1&apos; 内にレンダー可能な音声ファイルがありません（エラー %2）。</translation>
+    </message>
 </context>
 </TS>

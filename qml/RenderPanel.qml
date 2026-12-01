@@ -726,6 +726,13 @@ Rectangle {
                             }
                             Label {
                                 Layout.fillWidth: true
+                                visible: EngineController.renderWarningMessage.length > 0
+                                text: EngineController.renderWarningMessage
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 11; color: "#FFB300"
+                            }
+                            Label {
+                                Layout.fillWidth: true
                                 visible: EngineController.renderRollbackPerformed
                                 text: EngineController.renderRollbackSucceeded
                                       ? qsTr("Rollback: staging folder removed, no partial output remains.")

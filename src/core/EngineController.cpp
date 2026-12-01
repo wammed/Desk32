@@ -3304,6 +3304,10 @@ QString EngineController::renderErrorMessage() const {
   return m_renderEngine.currentTaskInfo().errorMessage;
 }
 
+QString EngineController::renderWarningMessage() const {
+  return m_renderEngine.currentTaskInfo().warningMessage;
+}
+
 QVariantList EngineController::renderTrackResults() const {
   return m_renderEngine.currentTaskInfo().trackResults;
 }
@@ -4569,6 +4573,94 @@ bool EngineController::loadTrack(const QString &deckId,
   return ok;
 }
 
+std::vector<EngineController::ExcludedUnsupportedEntry>
+EngineController::collectExcludedUnsupportedAudio(
+    const QString &folderPath) const {
+  std::vector<ExcludedUnsupportedEntry> excluded;
+  QDir dir(folderPath);
+  const QFileInfoList allEntries = dir.entryInfoList(QDir::Files, QDir::Name);
+  for (const auto &fi : allEntries) {
+    if (fi.fileName().startsWith(QStringLiteral(".desk32"))) {
+      continue;
+    }
+    if (fi.isSymLink() || detectSymlinkOnLoadPath(fi.filePath())) {
+      continue;
+    }
+    const QString extLower = fi.suffix().toLower();
+    if (engine::session::FolderSession::isKnownUnsupportedAudioExtension(
+            extLower)) {
+      excluded.push_back({fi.fileName(), extLower});
+    }
+  }
+  return excluded;
+}
+
+void EngineController::logFolderEnumerationExcluded(
+    const QString &deckId, const QString &folderPath,
+    const std::vector<ExcludedUnsupportedEntry> &excluded) const {
+  if (excluded.empty()) {
+    return;
+  }
+  QJsonArray exclArr;
+  QStringList exclNames;
+  exclNames.reserve(static_cast<int>(excluded.size()));
+  for (const auto &ex : excluded) {
+    QJsonObject item;
+    item.insert(QStringLiteral("file_name"), ex.fileName);
+    item.insert(QStringLiteral("extension"), ex.extension);
+    exclArr.append(item);
+    exclNames.append(ex.fileName);
+  }
+  QJsonObject exclDet;
+  exclDet.insert(QStringLiteral("deck"), deckId);
+  exclDet.insert(QStringLiteral("folder_path"), folderPath);
+  exclDet.insert(QStringLiteral("excluded_count"),
+                 static_cast<int>(excluded.size()));
+  exclDet.insert(QStringLiteral("excluded_files"), exclArr);
+  exclDet.insert(QStringLiteral("reason"),
+                 QStringLiteral("unsupported_format"));
+  log::LogService::instance().log(
+      "FolderSession", "EnumerationExcluded", "Warning",
+      QString("Excluded %1 unsupported audio file(s) during folder session "
+              "enumeration in Deck %2: %3")
+          .arg(excluded.size())
+          .arg(deckId, exclNames.join(QStringLiteral(", "))),
+      "Folder", folderPath,
+      QString::fromUtf8(QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
+      QString(), QString(), log::ErrorCode::FolderSessionEnumerationExcluded,
+      0.0);
+}
+
+void EngineController::emitFolderEnumerationNotice(
+    const QString &deckId, const QString &folderPath, size_t trackCount,
+    const std::vector<ExcludedUnsupportedEntry> &excluded) {
+  if (excluded.empty()) {
+    return;
+  }
+  constexpr int kMaxPreviewNames = 5;
+  QStringList previewNames;
+  const int totalExcl = static_cast<int>(excluded.size());
+  const int showCount = std::min(totalExcl, kMaxPreviewNames);
+  previewNames.reserve(showCount);
+  for (int k = 0; k < showCount; ++k) {
+    previewNames.append(excluded[static_cast<size_t>(k)].fileName);
+  }
+  QString fileListStr = previewNames.join(QStringLiteral(", "));
+  if (totalExcl > kMaxPreviewNames) {
+    fileListStr += tr(" (+%1 more)").arg(totalExcl - kMaxPreviewNames);
+  }
+  const QString noticeMsg =
+      tr("Started folder session in Deck %1 with %2 track(s). %3 file(s) were "
+         "not included (unsupported format): %4.")
+          .arg(deckId)
+          .arg(trackCount)
+          .arg(totalExcl)
+          .arg(fileListStr);
+  emit folderSessionNotice(deckId, folderPath,
+                           log::ErrorCode::FolderSessionEnumerationExcluded,
+                           noticeMsg);
+}
+
 bool EngineController::startFolderSession(const QString &deckId,
                                           const QString &folderPath,
                                           const QStringList &fileNames) {
@@ -4659,10 +4751,6 @@ bool EngineController::startFolderSession(const QString &deckId,
   }
 
   std::vector<std::string> files;
-  struct ExcludedUnsupportedEntry {
-    QString fileName;
-    QString extension;
-  };
   std::vector<ExcludedUnsupportedEntry> excludedUnsupported;
   int skippedSymlinks = 0;
   QDir dir(folderPath);
@@ -4684,19 +4772,7 @@ bool EngineController::startFolderSession(const QString &deckId,
       files.push_back(fi.fileName().toStdString());
     }
 
-    const QFileInfoList allEntries = dir.entryInfoList(QDir::Files, QDir::Name);
-    for (const auto &fi : allEntries) {
-      if (fi.fileName().startsWith(QStringLiteral(".desk32"))) {
-        continue;
-      }
-      if (fi.isSymLink() || detectSymlinkOnLoadPath(fi.filePath())) {
-        continue;
-      }
-      const QString extLower = fi.suffix().toLower();
-      if (engine::session::FolderSession::isKnownUnsupportedAudioExtension(extLower)) {
-        excludedUnsupported.push_back({fi.fileName(), extLower});
-      }
-    }
+    excludedUnsupported = collectExcludedUnsupportedAudio(folderPath);
   } else {
     for (const auto &fn : fileNames) {
       if (fn.startsWith(QStringLiteral(".desk32"))) {
@@ -4711,33 +4787,8 @@ bool EngineController::startFolderSession(const QString &deckId,
     }
   }
 
-  if (fileNames.isEmpty() && !excludedUnsupported.empty()) {
-    QJsonArray exclArr;
-    QStringList exclNames;
-    exclNames.reserve(static_cast<int>(excludedUnsupported.size()));
-    for (const auto &ex : excludedUnsupported) {
-      QJsonObject item;
-      item.insert(QStringLiteral("file_name"), ex.fileName);
-      item.insert(QStringLiteral("extension"), ex.extension);
-      exclArr.append(item);
-      exclNames.append(ex.fileName);
-    }
-    QJsonObject exclDet;
-    exclDet.insert(QStringLiteral("deck"), deckId);
-    exclDet.insert(QStringLiteral("folder_path"), folderPath);
-    exclDet.insert(QStringLiteral("excluded_count"),
-                   static_cast<int>(excludedUnsupported.size()));
-    exclDet.insert(QStringLiteral("excluded_files"), exclArr);
-    exclDet.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
-    log::LogService::instance().log(
-        "FolderSession", "EnumerationExcluded", "Warning",
-        QString("Excluded %1 unsupported audio file(s) during folder session enumeration in Deck %2: %3")
-            .arg(excludedUnsupported.size())
-            .arg(deckId, exclNames.join(QStringLiteral(", "))),
-        "Folder", folderPath,
-        QString::fromUtf8(QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
-        QString(), QString(),
-        log::ErrorCode::FolderSessionEnumerationExcluded, 0.0);
+  if (fileNames.isEmpty()) {
+    logFolderEnumerationExcluded(deckId, folderPath, excludedUnsupported);
   }
 
   bool ok = d->startFolderSession(folderPath.toStdString(), files,
@@ -4785,29 +4836,8 @@ bool EngineController::startFolderSession(const QString &deckId,
             .arg(fs.tracks().size()),
         "Folder", folderPath,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)));
-    if (!excludedUnsupported.empty()) {
-      constexpr int kMaxPreviewNames = 5;
-      QStringList previewNames;
-      const int totalExcl = static_cast<int>(excludedUnsupported.size());
-      const int showCount = std::min(totalExcl, kMaxPreviewNames);
-      previewNames.reserve(showCount);
-      for (int k = 0; k < showCount; ++k) {
-        previewNames.append(excludedUnsupported[static_cast<size_t>(k)].fileName);
-      }
-      QString fileListStr = previewNames.join(QStringLiteral(", "));
-      if (totalExcl > kMaxPreviewNames) {
-        fileListStr += tr(" (+%1 more)").arg(totalExcl - kMaxPreviewNames);
-      }
-      const QString noticeMsg =
-          tr("Started folder session in Deck %1 with %2 track(s). %3 file(s) were not included (unsupported format): %4.")
-              .arg(deckId)
-              .arg(fs.tracks().size())
-              .arg(totalExcl)
-              .arg(fileListStr);
-      emit folderSessionNotice(deckId, folderPath,
-                               log::ErrorCode::FolderSessionEnumerationExcluded,
-                               noticeMsg);
-    }
+    emitFolderEnumerationNotice(deckId, folderPath, fs.tracks().size(),
+                                excludedUnsupported);
   } else {
     const bool locked = d->isLocked();
     const bool onlySymlinks = (files.empty() && skippedSymlinks > 0);
@@ -4929,8 +4959,12 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
     return false;
   }
 
+  const auto excludedUnsupported = collectExcludedUnsupportedAudio(folderPath);
+  logFolderEnumerationExcluded(deckId, folderPath, excludedUnsupported);
+
   bool ok = d->startFolderSessionFromCurrentTrack(m_deckManager->graphRate());
   if (ok) {
+    clearTrackLoadFailure();
     if (m_waveformExtractor && !d->trackInfo().path.empty()) {
       m_waveformExtractor->requestWaveform(d->trackInfo().path);
     }
@@ -4959,6 +4993,8 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
     det.insert(QStringLiteral("folder_path"), folderPath);
     det.insert(QStringLiteral("track_count"),
                static_cast<int>(fs.tracks().size()));
+    det.insert(QStringLiteral("excluded_unsupported_count"),
+               static_cast<int>(excludedUnsupported.size()));
     log::LogService::instance().log(
         "FolderSession", "StartFromDeck", "Success",
         QString(
@@ -4967,6 +5003,33 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
             .arg(fs.tracks().size()),
         "Folder", folderPath,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)));
+    emitFolderEnumerationNotice(deckId, folderPath, fs.tracks().size(),
+                                excludedUnsupported);
+  } else if (d->isOpen()) {
+    const QString decErr = QString::fromStdString(d->lastOpenError());
+    const int32_t errCode =
+        d->isLocked() ? log::ErrorCode::TrackLockedOrCorrupt
+                      : log::ErrorCode::TrackOpenFailed;
+    QJsonObject det;
+    det.insert(QStringLiteral("deck"), deckId);
+    det.insert(QStringLiteral("folder_path"), folderPath);
+    det.insert(QStringLiteral("excluded_unsupported_count"),
+               static_cast<int>(excludedUnsupported.size()));
+    if (!decErr.isEmpty()) {
+      det.insert(QStringLiteral("decoder_error"), decErr);
+    }
+    log::LogService::instance().log(
+        "FolderSession", "StartFromDeck", "Failed",
+        QString("Failed to start folder session from Deck %1 for %2")
+            .arg(deckId, folderPath),
+        "Folder", folderPath,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(), QString(), errCode, 0.0);
+    recordTrackLoadFailure(
+        deckId, folderPath, errCode,
+        tr("Failed to start folder session in Deck %1 for '%2' (Error %3).")
+            .arg(deckId, folderPath)
+            .arg(errCode));
   }
   return ok;
 }
@@ -8421,6 +8484,8 @@ QString EngineController::startAlbumRender(const QString &folderPath,
         "Folder", folderPath,
         QString::fromUtf8(QJsonDocument(qDet).toJson(QJsonDocument::Compact)));
     emit renderStateChanged();
+  } else {
+    emit renderStateChanged();
   }
   return taskId;
 }
@@ -8575,6 +8640,8 @@ QVariantMap EngineController::getRenderStatus() const {
   map["finalOutputDir"] = task.finalOutputDir;
   map["errorMessage"] = task.errorMessage;
   map["warningMessage"] = task.warningMessage;
+  map["excludedUnsupportedFiles"] = task.excludedUnsupportedFiles;
+  map["excludedUnsupportedCount"] = task.excludedUnsupportedFiles.size();
   map["queuedTasksCount"] = m_renderEngine.queuedTasksCount();
   map["trackResults"] = task.trackResults;
   map["renderedFiles"] = task.renderedFiles;

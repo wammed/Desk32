@@ -104,6 +104,7 @@ struct RenderTaskInfo {
     QString warningMessage;
     QVariantList trackResults;
     QStringList renderedFiles;
+    QStringList excludedUnsupportedFiles;
     bool rollbackPerformed = false;
     bool rollbackSucceeded = true;
 };
