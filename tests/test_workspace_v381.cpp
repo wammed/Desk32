@@ -1136,15 +1136,15 @@ void TestWorkspaceV381::
             QFile::exists(alacM4a));
   }
 
-  // Importing raw .aac hits the extension gate (Error 7016); AAC-in-.m4a passes extension gate and fails with Error 1006
+  // Importing genuine .aac / .wma / .dsf in single-file importFile() hits decoder codec
+  // policy (1006 / 1007 / 1008); non-audio (.txt) and unreadable 4-byte dummy stubs
+  // hit Error 7016; corrupt .wav hits decoder probe Error 1001.
   const auto aacImp = ws.importFile(adtsAac);
   QCOMPARE(aacImp.status, ImportResultStatus::Failed);
-  QVERIFY(aacImp.message.contains("7016"));
-  QVERIFY(aacImp.message.contains("Unsupported", Qt::CaseInsensitive));
+  QVERIFY(aacImp.message.contains(QString::number(ErrorCode::TrackAacCodecRejected)));
+  QVERIFY(aacImp.message.contains("AAC", Qt::CaseInsensitive));
   QVERIFY(!QFile::exists(wsDir + "/raw_stereo.aac"));
 
-  // Item 4: .wma / .dsf / .dff / .txt selected via All Files (*) must fail at extension gate (7016),
-  // even when FFmpeg could decode stereo .wma; corrupt .wav must fail at decoder probe (1001)
   const QString stereoWma = srcDir + "/stereo_track.wma";
   {
     QProcess ff;
@@ -1155,11 +1155,74 @@ void TestWorkspaceV381::
     QVERIFY(ff.waitForFinished(10000) && ff.exitCode() == 0 &&
             QFile::exists(stereoWma));
   }
-  const QString dummyDsf = srcDir + "/sample.dsf";
+  const QString realDsf = srcDir + "/real_dsd64.dsf";
   {
-    QFile f(dummyDsf);
+    constexpr uint32_t kBlockSize = 4096;
+    constexpr uint64_t kDataBytes = kBlockSize * 2ULL;
+    constexpr uint64_t kTotalSize = 28ULL + 52ULL + 12ULL + kDataBytes;
+    QByteArray buf;
+    auto appendU32 = [&](uint32_t v) {
+      for (int i = 0; i < 4; ++i) buf.append(static_cast<char>((v >> (8 * i)) & 0xFF));
+    };
+    auto appendU64 = [&](uint64_t v) {
+      for (int i = 0; i < 8; ++i) buf.append(static_cast<char>((v >> (8 * i)) & 0xFF));
+    };
+    buf.append("DSD ", 4);
+    appendU64(28);
+    appendU64(kTotalSize);
+    appendU64(0);
+    buf.append("fmt ", 4);
+    appendU64(52);
+    appendU32(1);
+    appendU32(0);
+    appendU32(2);
+    appendU32(2);
+    appendU32(2822400);
+    appendU32(1);
+    appendU64(static_cast<uint64_t>(kBlockSize) * 8ULL);
+    appendU32(kBlockSize);
+    appendU32(0);
+    buf.append("data", 4);
+    appendU64(12ULL + kDataBytes);
+    buf.append(static_cast<int>(kDataBytes), static_cast<char>(0x55));
+    QFile f(realDsf);
     QVERIFY(f.open(QIODevice::WriteOnly));
-    f.write("DSD ");
+    QCOMPARE(f.write(buf), buf.size());
+  }
+  const QString spoofWmaWav = srcDir + "/spoofed_wma.wav";
+  const QString spoofDsdM4a = srcDir + "/spoofed_dsd.m4a";
+  QVERIFY(QFile::copy(stereoWma, spoofWmaWav));
+  QVERIFY(QFile::copy(realDsf, spoofDsdM4a));
+
+  const auto wmaImp = ws.importFile(stereoWma);
+  QCOMPARE(wmaImp.status, ImportResultStatus::Failed);
+  QVERIFY(wmaImp.message.contains(QString::number(ErrorCode::TrackWmaCodecRejected)));
+  QVERIFY(wmaImp.message.contains("WMA", Qt::CaseInsensitive));
+  QVERIFY(wmaImp.message.contains("licensing policy", Qt::CaseInsensitive));
+  QVERIFY(!QFile::exists(wsDir + "/stereo_track.wma"));
+
+  const auto spoofWmaImp = ws.importFile(spoofWmaWav);
+  QCOMPARE(spoofWmaImp.status, ImportResultStatus::Failed);
+  QVERIFY(spoofWmaImp.message.contains(QString::number(ErrorCode::TrackWmaCodecRejected)));
+  QVERIFY(!QFile::exists(wsDir + "/spoofed_wma.wav"));
+
+  const auto dsfImp = ws.importFile(realDsf);
+  QCOMPARE(dsfImp.status, ImportResultStatus::Failed);
+  QVERIFY(dsfImp.message.contains(QString::number(ErrorCode::TrackDsdCodecRejected)));
+  QVERIFY(dsfImp.message.contains("DSD", Qt::CaseInsensitive));
+  QVERIFY(!dsfImp.message.contains("licensing policy", Qt::CaseInsensitive));
+  QVERIFY(!QFile::exists(wsDir + "/real_dsd64.dsf"));
+
+  const auto spoofDsdImp = ws.importFile(spoofDsdM4a);
+  QCOMPARE(spoofDsdImp.status, ImportResultStatus::Failed);
+  QVERIFY(spoofDsdImp.message.contains(QString::number(ErrorCode::TrackDsdCodecRejected)));
+  QVERIFY(!QFile::exists(wsDir + "/spoofed_dsd.m4a"));
+
+  const QString notesTxt = srcDir + "/notes.txt";
+  {
+    QFile f(notesTxt);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("NOT_AUDIO");
   }
   const QString dummyDff = srcDir + "/sample.dff";
   {
@@ -1174,7 +1237,7 @@ void TestWorkspaceV381::
     f.write("NOT_A_VALID_WAV_STREAM");
   }
 
-  for (const QString &unsupPath : {stereoWma, dummyDsf, dummyDff}) {
+  for (const QString &unsupPath : {notesTxt, dummyDff}) {
     const auto uRes = ws.importFile(unsupPath);
     QCOMPARE(uRes.status, ImportResultStatus::Failed);
     QVERIFY(uRes.message.contains(QString::number(ErrorCode::WorkspaceImportExcludedUnsupported)));
@@ -1191,14 +1254,26 @@ void TestWorkspaceV381::
   QVERIFY(aacM4aImp.message.contains("AAC", Qt::CaseInsensitive));
   QVERIFY(aacM4aImp.message.contains(QString::number(ErrorCode::TrackAacCodecRejected)));
 
-  // Externally placed AAC .m4a inside workspace must still be rejected by Deck load with Error 1006
+  // Externally placed AAC/WMA/DSD files inside workspace must still be rejected by Deck load
   const QString extAacM4a = wsDir + "/external_aac.m4a";
+  const QString extWma = wsDir + "/external_wma.wma";
+  const QString extDsf = wsDir + "/external_dsd.dsf";
   QVERIFY(QFile::copy(aacM4a, extAacM4a));
+  QVERIFY(QFile::copy(stereoWma, extWma));
+  QVERIFY(QFile::copy(realDsf, extDsf));
   QVERIFY(!ws.verifyWorkspaceIntegrity().isEmpty());
   QVERIFY(!ctrl.loadTrack("D", extAacM4a));
   QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackAacCodecRejected);
   QVERIFY(ctrl.lastTrackLoadError().contains("AAC", Qt::CaseInsensitive));
+  QVERIFY(!ctrl.loadTrack("D", extWma));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackWmaCodecRejected);
+  QVERIFY(ctrl.lastTrackLoadError().contains("WMA", Qt::CaseInsensitive));
+  QVERIFY(!ctrl.loadTrack("D", extDsf));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackDsdCodecRejected);
+  QVERIFY(ctrl.lastTrackLoadError().contains("DSD", Qt::CaseInsensitive));
   QVERIFY(ws.deleteWorkspaceFile("external_aac.m4a", err));
+  QVERIFY(ws.deleteWorkspaceFile("external_wma.wma", err));
+  QVERIFY(ws.deleteWorkspaceFile("external_dsd.dsf", err));
 
   // ALAC in .m4a must import and load normally
   const auto alacImp = ws.importFile(alacM4a);
@@ -1206,7 +1281,8 @@ void TestWorkspaceV381::
   QVERIFY(ctrl.loadTrack("D", alacImp.destPath));
   ctrl.stop("D");
 
-  // Verify AAC (1006), unsupported extension gate (7016), and corrupt decode probe (1001) rejections were logged
+  // Verify AAC (1006), WMA (1007), DSD (1008), unsupported extension gate (7016),
+  // and corrupt decode probe (1001) rejections were logged
   LogService::instance().flush();
   {
     desk32::core::log::LogFilter f;
@@ -1214,7 +1290,11 @@ void TestWorkspaceV381::
     const auto evs = LogService::instance().queryLogs(f);
     bool foundWsAac = false;
     bool foundDeckAac = false;
-    bool foundWsWmaGate = false;
+    bool foundWsWma = false;
+    bool foundDeckWma = false;
+    bool foundWsDsd = false;
+    bool foundDeckDsd = false;
+    bool foundWsTxtGate = false;
     bool foundWsCorruptProbe = false;
     for (const auto &ev : evs) {
       if (ev.errorCode == ErrorCode::TrackAacCodecRejected) {
@@ -1225,13 +1305,35 @@ void TestWorkspaceV381::
           foundDeckAac = true;
         }
       }
+      if (ev.errorCode == ErrorCode::TrackWmaCodecRejected) {
+        const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+        if (det.value("reason").toString() == "wma_codec_rejected") {
+          if (ev.category == "Workspace" && ev.operation == "ImportFile") {
+            foundWsWma = true;
+          }
+          if (ev.category == "Deck" && ev.operation == "LoadTrack") {
+            foundDeckWma = true;
+          }
+        }
+      }
+      if (ev.errorCode == ErrorCode::TrackDsdCodecRejected) {
+        const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+        if (det.value("reason").toString() == "dsd_codec_rejected") {
+          if (ev.category == "Workspace" && ev.operation == "ImportFile") {
+            foundWsDsd = true;
+          }
+          if (ev.category == "Deck" && ev.operation == "LoadTrack") {
+            foundDeckDsd = true;
+          }
+        }
+      }
       if (ev.category == "Workspace" && ev.operation == "ImportFile" &&
           ev.status == "Failed") {
         if (ev.errorCode == ErrorCode::WorkspaceImportExcludedUnsupported &&
-            ev.target.find("stereo_track.wma") != std::string::npos) {
+            ev.target.find("notes.txt") != std::string::npos) {
           const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
           if (det.value("reason").toString() == "unsupported_format") {
-            foundWsWmaGate = true;
+            foundWsTxtGate = true;
           }
         }
         if (ev.errorCode == ErrorCode::TrackOpenFailed &&
@@ -1246,7 +1348,11 @@ void TestWorkspaceV381::
     }
     QVERIFY(foundWsAac);
     QVERIFY(foundDeckAac);
-    QVERIFY(foundWsWmaGate);
+    QVERIFY(foundWsWma);
+    QVERIFY(foundDeckWma);
+    QVERIFY(foundWsDsd);
+    QVERIFY(foundDeckDsd);
+    QVERIFY(foundWsTxtGate);
     QVERIFY(foundWsCorruptProbe);
   }
 

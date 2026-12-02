@@ -2135,9 +2135,14 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
       return res;
     }
 
-    // Extension gate: enforce the same supported audio extensions as folder import
-    if (!isSupportedAudioFileName(sourceCanon)) {
-      const QString extLower = QFileInfo(sourceCanon).suffix().toLower();
+    // Extension gate + codec policy (A1: probe known unsupported audio extensions
+    // so genuine .aac/.wma/.dsf/.dff return 1006/1007/1008; non-audio or
+    // unreadable non-supported extensions fail with 7016).
+    const QString extLower = QFileInfo(sourceCanon).suffix().toLower();
+    const bool supportedExt = isSupportedAudioFileName(sourceCanon);
+    const bool knownUnsupAudioExt =
+        session::FolderSession::isKnownUnsupportedAudioExtension(extLower);
+    auto rejectUnsupportedExtension = [&]() -> ImportResult {
       const QString extLabel = extLower.isEmpty()
           ? QFileInfo(sourceCanon).fileName()
           : (QStringLiteral(".") + extLower);
@@ -2158,27 +2163,50 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
           "", "",
           core::log::ErrorCode::WorkspaceImportExcludedUnsupported, 0.0);
       return res;
+    };
+
+    if (!supportedExt && !knownUnsupAudioExt) {
+      return rejectUnsupportedExtension();
     }
 
-    // Codec policy, AUD-10 / §2.3, and fail-closed decoder probe:
-    // Reject AAC codec (1006), mono/multichannel audio (7014), and any file
-    // that fails to open in FFmpegAudioDecoder (1001).
+    // Codec policy (1006 AAC / 1007 WMA / 1008 DSD), AUD-10 / §2.3, and
+    // fail-closed decoder probe (1001).
     {
       decoder::FFmpegAudioDecoder probeDecoder;
       if (!probeDecoder.open(sourceCanon.toStdString())) {
         const std::string decErr = probeDecoder.lastError();
-        if (decErr.find("AAC_UNSUPPORTED") != std::string::npos ||
-            decErr.find("AAC audio codec is not supported") != std::string::npos) {
+        const auto rejCodec = decoder::detectRejectedCodecFromError(decErr);
+        if (rejCodec != decoder::RejectedAudioCodec::None) {
+          const int32_t rejCode = decoder::rejectedCodecErrorCode(
+              rejCodec, core::log::ErrorCode::TrackOpenFailed);
           res.status = ImportResultStatus::Failed;
-          res.message =
-              tr("AAC audio format is not supported due to licensing policy (Error %1).")
-                  .arg(core::log::ErrorCode::TrackAacCodecRejected);
+          if (rejCodec == decoder::RejectedAudioCodec::Wma) {
+            res.message =
+                tr("WMA audio format is not supported due to licensing policy (Error %1).")
+                    .arg(rejCode);
+          } else if (rejCodec == decoder::RejectedAudioCodec::Dsd) {
+            res.message =
+                tr("DSD audio format is not supported (Error %1).")
+                    .arg(rejCode);
+          } else {
+            res.message =
+                tr("AAC audio format is not supported due to licensing policy (Error %1).")
+                    .arg(rejCode);
+          }
           setLastError(res.message);
+          QJsonObject rejDet;
+          rejDet.insert(QStringLiteral("reason"),
+                        QString::fromLatin1(
+                            decoder::rejectedCodecLogReason(rejCodec)));
           core::log::LogService::instance().log(
               "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
-              sourceCanon, "{\"reason\":\"aac_codec_rejected\"}", "", "",
-              core::log::ErrorCode::TrackAacCodecRejected, 0.0);
+              sourceCanon,
+              QString::fromUtf8(QJsonDocument(rejDet).toJson(QJsonDocument::Compact)),
+              "", "", rejCode, 0.0);
           return res;
+        }
+        if (!supportedExt) {
+          return rejectUnsupportedExtension();
         }
         if (decErr.find("Non-stereo") != std::string::npos ||
             decErr.find("AUD-10") != std::string::npos) {

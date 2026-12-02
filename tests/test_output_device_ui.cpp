@@ -52,6 +52,7 @@ private slots:
   void testWorkspaceViewDeckSelectionLockAndFolderDiscard();
   void testWavPackFolderSessionAndWorkspaceFolderImport();
   void testFormatSupportAlignmentAndAacRejectionAllPaths();
+  void testWmaAndDsdCodecRejectionAllPaths();
   void testEnumerationExclusionAndEmptyFolderVisibility();
   void testStartFromDeckAndAlbumRenderEnumerationExclusion();
   void testMainQmlCompilesWithOutputDevicePanel();
@@ -882,6 +883,261 @@ void TestOutputDeviceUi::testFormatSupportAlignmentAndAacRejectionAllPaths() {
     const auto alacInfo = renderEng.currentTaskInfo();
     QCOMPARE(alacInfo.status, desk32::engine::render::RenderStatus::Completed);
     renderEng.stop();
+  }
+
+  ws.resetForTesting();
+}
+
+void TestOutputDeviceUi::testWmaAndDsdCodecRejectionAllPaths() {
+  namespace ErrorCode = desk32::core::log::ErrorCode;
+
+  const QString cfgPath =
+      m_tempDir->path() + QStringLiteral("/wma_dsd_ws_cfg.json");
+  const QString wsDir = m_tempDir->path() + QStringLiteral("/wma_dsd_ws");
+  const QString srcDir = m_tempDir->path() + QStringLiteral("/wma_dsd_src");
+  QVERIFY(QDir().mkpath(wsDir));
+  QVERIFY(QDir().mkpath(srcDir));
+
+  auto &ws = WorkspaceManager::instance();
+  ws.resetForTesting();
+  ws.setConfigFilePathForTesting(cfgPath);
+  QVERIFY(ws.registerAndOpenWorkspaceFromUi(wsDir));
+
+  auto runFfmpeg = [](const QStringList &args) -> bool {
+    QProcess ff;
+    ff.start(QStringLiteral("ffmpeg"), args);
+    return ff.waitForFinished(15000) && ff.exitCode() == 0;
+  };
+
+  auto writeDsf = [](const QString &path) -> bool {
+    constexpr uint32_t kBlockSize = 4096;
+    constexpr uint64_t kDataBytes = kBlockSize * 2ULL;
+    constexpr uint64_t kTotalSize = 28ULL + 52ULL + 12ULL + kDataBytes;
+    QByteArray buf;
+    auto appendU32 = [&](uint32_t v) {
+      for (int i = 0; i < 4; ++i)
+        buf.append(static_cast<char>((v >> (8 * i)) & 0xFF));
+    };
+    auto appendU64 = [&](uint64_t v) {
+      for (int i = 0; i < 8; ++i)
+        buf.append(static_cast<char>((v >> (8 * i)) & 0xFF));
+    };
+    buf.append("DSD ", 4);
+    appendU64(28);
+    appendU64(kTotalSize);
+    appendU64(0);
+    buf.append("fmt ", 4);
+    appendU64(52);
+    appendU32(1);
+    appendU32(0);
+    appendU32(2);
+    appendU32(2);
+    appendU32(2822400);
+    appendU32(1);
+    appendU64(static_cast<uint64_t>(kBlockSize) * 8ULL);
+    appendU32(kBlockSize);
+    appendU32(0);
+    buf.append("data", 4);
+    appendU64(12ULL + kDataBytes);
+    buf.append(static_cast<int>(kDataBytes), static_cast<char>(0x55));
+    QFile f(path);
+    return f.open(QIODevice::WriteOnly) && f.write(buf) == buf.size();
+  };
+
+  const QString wavTrack = srcDir + QStringLiteral("/base.wav");
+  const QString aiffTrack = srcDir + QStringLiteral("/ok.aiff");
+  const QString realWma = srcDir + QStringLiteral("/real_wma.wma");
+  const QString realDsf = srcDir + QStringLiteral("/real_dsd64.dsf");
+  const QString spoofWma = srcDir + QStringLiteral("/spoof_wma.wav");
+  const QString spoofDsd = srcDir + QStringLiteral("/spoof_dsd.wav");
+  QVERIFY(runFfmpeg(
+      {QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+       QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+       QStringLiteral("sine=frequency=440:sample_rate=48000:duration=0.3"),
+       QStringLiteral("-ac"), QStringLiteral("2"), QStringLiteral("-c:a"),
+       QStringLiteral("pcm_s16le"), wavTrack}));
+  QVERIFY(runFfmpeg(
+      {QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+       QStringLiteral("-i"), wavTrack, QStringLiteral("-c:a"),
+       QStringLiteral("pcm_s16be"), aiffTrack}));
+  QVERIFY(runFfmpeg(
+      {QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+       QStringLiteral("-i"), wavTrack, QStringLiteral("-c:a"),
+       QStringLiteral("wmav2"), realWma}));
+  QVERIFY(writeDsf(realDsf));
+  QVERIFY(QFile::copy(realWma, spoofWma));
+  QVERIFY(QFile::copy(realDsf, spoofDsd));
+
+  auto &ctrl = EngineController::instance();
+  QSignalSpy failSpy(&ctrl, &EngineController::deckLoadFailed);
+
+  // 1. Direct Deck Load via All Files (*) + extension-spoofed files -> 1007 / 1008
+  for (const QString &wmaPath : {realWma, spoofWma}) {
+    failSpy.clear();
+    QVERIFY(!ctrl.loadTrack(QStringLiteral("A"), wmaPath));
+    QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackWmaCodecRejected);
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("WMA")));
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("licensing policy"), Qt::CaseInsensitive));
+    QCOMPARE(failSpy.count(), 1);
+    QCOMPARE(failSpy.last().at(2).toInt(), ErrorCode::TrackWmaCodecRejected);
+  }
+  for (const QString &dsdPath : {realDsf, spoofDsd}) {
+    failSpy.clear();
+    QVERIFY(!ctrl.loadTrack(QStringLiteral("A"), dsdPath));
+    QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackDsdCodecRejected);
+    QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("DSD")));
+    QVERIFY(!ctrl.lastTrackLoadError().contains(QStringLiteral("licensing policy"), Qt::CaseInsensitive));
+    QCOMPARE(failSpy.count(), 1);
+    QCOMPARE(failSpy.last().at(2).toInt(), ErrorCode::TrackDsdCodecRejected);
+  }
+
+  // 2. Folder Session hitting extension-spoofed WMA/DSD mid-session stops without skipping
+  const QString midWmaDir = wsDir + QStringLiteral("/mid_wma_session");
+  QVERIFY(QDir().mkpath(midWmaDir));
+  QVERIFY(QFile::copy(aiffTrack, midWmaDir + QStringLiteral("/01_ok.aiff")));
+  QVERIFY(QFile::copy(spoofWma, midWmaDir + QStringLiteral("/02_spoof_wma.wav")));
+  QVERIFY(QFile::copy(aiffTrack, midWmaDir + QStringLiteral("/03_after.aiff")));
+
+  QVERIFY(ctrl.startFolderSession(QStringLiteral("B"), midWmaDir));
+  QVERIFY(!ctrl.advanceFolderNext(QStringLiteral("B")));
+  QCOMPARE(ctrl.getDeckState(QStringLiteral("B")).value(QStringLiteral("folderActive")).toBool(), false);
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackWmaCodecRejected);
+  QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("WMA")));
+  QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("02_spoof_wma.wav")));
+
+  const QString midDsdDir = wsDir + QStringLiteral("/mid_dsd_session");
+  QVERIFY(QDir().mkpath(midDsdDir));
+  QVERIFY(QFile::copy(aiffTrack, midDsdDir + QStringLiteral("/01_ok.aiff")));
+  QVERIFY(QFile::copy(spoofDsd, midDsdDir + QStringLiteral("/02_spoof_dsd.wav")));
+  QVERIFY(QFile::copy(aiffTrack, midDsdDir + QStringLiteral("/03_after.aiff")));
+
+  QVERIFY(ctrl.startFolderSession(QStringLiteral("B"), midDsdDir));
+  QVERIFY(!ctrl.advanceFolderNext(QStringLiteral("B")));
+  QCOMPARE(ctrl.getDeckState(QStringLiteral("B")).value(QStringLiteral("folderActive")).toBool(), false);
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackDsdCodecRejected);
+  QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("DSD")));
+  QVERIFY(!ctrl.lastTrackLoadError().contains(QStringLiteral("licensing policy"), Qt::CaseInsensitive));
+  QVERIFY(ctrl.lastTrackLoadError().contains(QStringLiteral("02_spoof_dsd.wav")));
+
+  // 3. Initial folder track spoofed WMA/DSD -> StartSession Failed 1007 / 1008
+  const QString initWmaDir = wsDir + QStringLiteral("/init_wma_session");
+  QVERIFY(QDir().mkpath(initWmaDir));
+  QVERIFY(QFile::copy(spoofWma, initWmaDir + QStringLiteral("/01_spoof_wma.wav")));
+  QVERIFY(!ctrl.startFolderSession(QStringLiteral("B"), initWmaDir));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackWmaCodecRejected);
+
+  const QString initDsdDir = wsDir + QStringLiteral("/init_dsd_session");
+  QVERIFY(QDir().mkpath(initDsdDir));
+  QVERIFY(QFile::copy(spoofDsd, initDsdDir + QStringLiteral("/01_spoof_dsd.wav")));
+  QVERIFY(!ctrl.startFolderSession(QStringLiteral("B"), initDsdDir));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(), ErrorCode::TrackDsdCodecRejected);
+
+  // 4. WS single-file import (1007 / 1008) & folder import (spoofed -> Failed 1007/1008; .wma/.dsf -> Excluded)
+  const auto impWma = ws.importFile(realWma);
+  QCOMPARE(impWma.status, desk32::engine::workspace::ImportResultStatus::Failed);
+  QVERIFY(impWma.message.contains(QString::number(ErrorCode::TrackWmaCodecRejected)));
+  const auto impDsf = ws.importFile(realDsf);
+  QCOMPARE(impDsf.status, desk32::engine::workspace::ImportResultStatus::Failed);
+  QVERIFY(impDsf.message.contains(QString::number(ErrorCode::TrackDsdCodecRejected)));
+
+  const QString wsImportDir = srcDir + QStringLiteral("/ws_spoof_folder");
+  QVERIFY(QDir().mkpath(wsImportDir));
+  QVERIFY(QFile::copy(aiffTrack, wsImportDir + QStringLiteral("/01_ok.aiff")));
+  QVERIFY(QFile::copy(spoofWma, wsImportDir + QStringLiteral("/02_spoof_wma.wav")));
+  QVERIFY(QFile::copy(spoofDsd, wsImportDir + QStringLiteral("/03_spoof_dsd.wav")));
+  QVERIFY(QFile::copy(realWma, wsImportDir + QStringLiteral("/04_raw.wma")));
+  QVERIFY(QFile::copy(realDsf, wsImportDir + QStringLiteral("/05_raw.dsf")));
+  const QVariantList folderImpRes = ws.importFolderFromUi(wsImportDir, QString());
+  QCOMPARE(folderImpRes.size(), 5);
+  using desk32::engine::workspace::ImportResultStatus;
+  int wsImported = 0, wsFailed = 0, wsExcl = 0;
+  for (const QVariant &v : folderImpRes) {
+    const int st = v.toMap().value(QStringLiteral("status")).toInt();
+    if (st == static_cast<int>(ImportResultStatus::Imported)) ++wsImported;
+    else if (st == static_cast<int>(ImportResultStatus::Failed)) ++wsFailed;
+    else if (st == static_cast<int>(ImportResultStatus::ExcludedUnsupported)) ++wsExcl;
+  }
+  QCOMPARE(wsImported, 1);
+  QCOMPARE(wsFailed, 2);
+  QCOMPARE(wsExcl, 2);
+
+  // 5. RenderEngine Preflight rejects Track & Album Render with WMA (1007) and DSD (1008)
+  {
+    RenderEngine renderEng;
+    renderEng.setDatabasePath(m_tempDir->path() + QStringLiteral("/render_wma_dsd.sqlite"));
+    renderEng.setWorkspacePath(wsDir);
+    desk32::engine::render::RenderSettings rs;
+    rs.outputFormat = desk32::engine::render::RenderOutputFormat::Wav;
+    rs.bitDepth = desk32::engine::render::RenderBitDepth::Int24;
+    rs.enableMasterDsp = false;
+
+    for (const QString &wmaIn : {realWma, spoofWma}) {
+      QVERIFY(!renderEng.enqueueTrackRender(wmaIn, rs).isEmpty());
+      QElapsedTimer t;
+      t.start();
+      while (!renderEng.isIdle() && t.elapsed() < 15000) QTest::qWait(10);
+      const auto info = renderEng.currentTaskInfo();
+      QCOMPARE(info.status, desk32::engine::render::RenderStatus::Failed);
+      QVERIFY(info.errorMessage.contains(QStringLiteral("WMA")));
+      QVERIFY(info.errorMessage.contains(QString::number(ErrorCode::TrackWmaCodecRejected)));
+    }
+    for (const QString &dsdIn : {realDsf, spoofDsd}) {
+      QVERIFY(!renderEng.enqueueTrackRender(dsdIn, rs).isEmpty());
+      QElapsedTimer t;
+      t.start();
+      while (!renderEng.isIdle() && t.elapsed() < 15000) QTest::qWait(10);
+      const auto info = renderEng.currentTaskInfo();
+      QCOMPARE(info.status, desk32::engine::render::RenderStatus::Failed);
+      QVERIFY(info.errorMessage.contains(QStringLiteral("DSD")));
+      QVERIFY(!info.errorMessage.contains(QStringLiteral("licensing policy"), Qt::CaseInsensitive));
+      QVERIFY(info.errorMessage.contains(QString::number(ErrorCode::TrackDsdCodecRejected)));
+    }
+
+    // Album Render hitting spoofed WMA / spoofed DSD fails at Preflight 1007 / 1008
+    QVERIFY(!renderEng.enqueueAlbumRender(midWmaDir, rs).isEmpty());
+    QElapsedTimer t;
+    t.start();
+    while (!renderEng.isIdle() && t.elapsed() < 15000) QTest::qWait(10);
+    QCOMPARE(renderEng.currentTaskInfo().status, desk32::engine::render::RenderStatus::Failed);
+    QVERIFY(renderEng.currentTaskInfo().errorMessage.contains(QString::number(ErrorCode::TrackWmaCodecRejected)));
+
+    QVERIFY(!renderEng.enqueueAlbumRender(midDsdDir, rs).isEmpty());
+    t.restart();
+    while (!renderEng.isIdle() && t.elapsed() < 15000) QTest::qWait(10);
+    QCOMPARE(renderEng.currentTaskInfo().status, desk32::engine::render::RenderStatus::Failed);
+    QVERIFY(renderEng.currentTaskInfo().errorMessage.contains(QString::number(ErrorCode::TrackDsdCodecRejected)));
+
+    renderEng.stop();
+  }
+
+  LogService::instance().flush();
+  {
+    desk32::core::log::LogFilter f;
+    f.limit = 300;
+    bool deckWmaLog = false, deckDsdLog = false;
+    bool wsWmaLog = false, wsDsdLog = false;
+    bool renderWmaLog = false, renderDsdLog = false;
+    for (const auto &ev : LogService::instance().queryLogs(f)) {
+      const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+      if (ev.errorCode == ErrorCode::TrackWmaCodecRejected &&
+          det.value(QStringLiteral("reason")).toString() == QStringLiteral("wma_codec_rejected")) {
+        if (ev.category == "Deck") deckWmaLog = true;
+        if (ev.category == "Workspace") wsWmaLog = true;
+        if (ev.category == "Render" && ev.operation == "Preflight") renderWmaLog = true;
+      }
+      if (ev.errorCode == ErrorCode::TrackDsdCodecRejected &&
+          det.value(QStringLiteral("reason")).toString() == QStringLiteral("dsd_codec_rejected")) {
+        if (ev.category == "Deck") deckDsdLog = true;
+        if (ev.category == "Workspace") wsDsdLog = true;
+        if (ev.category == "Render" && ev.operation == "Preflight") renderDsdLog = true;
+      }
+    }
+    QVERIFY(deckWmaLog);
+    QVERIFY(deckDsdLog);
+    QVERIFY(wsWmaLog);
+    QVERIFY(wsDsdLog);
+    QVERIFY(renderWmaLog);
+    QVERIFY(renderDsdLog);
   }
 
   ws.resetForTesting();

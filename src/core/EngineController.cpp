@@ -409,18 +409,33 @@ bool EngineController::initialize(bool offlineMode) {
                 QString::fromUtf8(
                     QJsonDocument(det).toJson(QJsonDocument::Compact)),
                 QString(), QString(), ev.errorCode, 0.0);
-            if (ev.errorCode == log::ErrorCode::TrackAacCodecRejected &&
+            if ((ev.errorCode == log::ErrorCode::TrackAacCodecRejected ||
+                 ev.errorCode == log::ErrorCode::TrackWmaCodecRejected ||
+                 ev.errorCode == log::ErrorCode::TrackDsdCodecRejected) &&
                 ev.reason != "open_initial_failed") {
               const QString trackName = trackPath.isEmpty()
                   ? QFileInfo(folderPath).fileName()
                   : QFileInfo(trackPath).fileName();
-              const QString uiMsg =
-                  tr("Folder session stopped in Deck %1: '%2' uses AAC audio format, which is not supported due to licensing policy (Error %3).")
-                      .arg(deckStr, trackName)
-                      .arg(log::ErrorCode::TrackAacCodecRejected);
+              QString uiMsg;
+              if (ev.errorCode == log::ErrorCode::TrackWmaCodecRejected) {
+                uiMsg =
+                    tr("Folder session stopped in Deck %1: '%2' uses WMA audio format, which is not supported due to licensing policy (Error %3).")
+                        .arg(deckStr, trackName)
+                        .arg(ev.errorCode);
+              } else if (ev.errorCode == log::ErrorCode::TrackDsdCodecRejected) {
+                uiMsg =
+                    tr("Folder session stopped in Deck %1: '%2' uses DSD audio format, which is not supported (Error %3).")
+                        .arg(deckStr, trackName)
+                        .arg(ev.errorCode);
+              } else {
+                uiMsg =
+                    tr("Folder session stopped in Deck %1: '%2' uses AAC audio format, which is not supported due to licensing policy (Error %3).")
+                        .arg(deckStr, trackName)
+                        .arg(ev.errorCode);
+              }
               recordTrackLoadFailure(deckStr,
                                      trackPath.isEmpty() ? folderPath : trackPath,
-                                     log::ErrorCode::TrackAacCodecRejected,
+                                     ev.errorCode,
                                      uiMsg);
             }
             emit folderSessionEnded(deckStr, reasonStr, folderPath,
@@ -869,14 +884,12 @@ bool EngineController::initialize(bool offlineMode) {
           det.insert(QStringLiteral("failure_reason"), rejectReasonStr);
           det.insert(QStringLiteral("reason"), rejectReasonStr);
           det.insert(QStringLiteral("tracks_played"), res.trackIndexFrom + 1);
-          const bool autoAdvAacErr =
-              !completed &&
-              (d->lastFolderSessionError().find("AAC_UNSUPPORTED") != std::string::npos ||
-               d->lastFolderSessionError().find("AAC audio codec is not supported") != std::string::npos);
           const int32_t autoAdvErrCode =
-              completed ? 0
-                        : (autoAdvAacErr ? log::ErrorCode::TrackAacCodecRejected
-                                         : rejectErrorCode(res.rejectReason));
+              completed
+                  ? 0
+                  : engine::decoder::rejectedCodecErrorCodeFromError(
+                        d->lastFolderSessionError(),
+                        rejectErrorCode(res.rejectReason));
           log::LogService::instance().log(
               QStringLiteral("FolderSession"), QStringLiteral("AutoAdvance"),
               completed ? QStringLiteral("Info") : QStringLiteral("Failed"),
@@ -4486,9 +4499,8 @@ bool EngineController::loadTrack(const QString &deckId,
     const QString decErr = QString::fromStdString(d->lastOpenError());
     const bool isSymErr =
         decErr.contains(QStringLiteral("Symbolic link"), Qt::CaseInsensitive);
-    const bool isAacErr =
-        decErr.contains(QStringLiteral("AAC_UNSUPPORTED"), Qt::CaseInsensitive) ||
-        decErr.contains(QStringLiteral("AAC audio codec is not supported"), Qt::CaseInsensitive);
+    const auto rejCodec =
+        engine::decoder::detectRejectedCodecFromError(d->lastOpenError());
     const bool isNonStereoErr =
         decErr.contains(QStringLiteral("Non-stereo"), Qt::CaseInsensitive) ||
         decErr.contains(QStringLiteral("AUD-10"), Qt::CaseInsensitive);
@@ -4518,14 +4530,28 @@ bool EngineController::loadTrack(const QString &deckId,
       uiMsg = tr("Cannot load '%1' into Deck %2: symbolic links are not allowed (Error %3).")
                   .arg(fileName, deckId)
                   .arg(errCode);
-    } else if (isAacErr) {
-      errCode = log::ErrorCode::TrackAacCodecRejected;
+    } else if (rejCodec != engine::decoder::RejectedAudioCodec::None) {
+      errCode = engine::decoder::rejectedCodecErrorCode(
+          rejCodec, log::ErrorCode::TrackOpenFailed);
       stage = QStringLiteral("codec_check");
-      reason = QStringLiteral("aac_codec_rejected");
-      summaryParen = QStringLiteral("AAC codec unsupported");
-      uiMsg = tr("Cannot load '%1' into Deck %2: AAC audio format is not supported due to licensing policy (Error %3).")
-                  .arg(fileName, deckId)
-                  .arg(errCode);
+      reason = QString::fromLatin1(
+          engine::decoder::rejectedCodecLogReason(rejCodec));
+      if (rejCodec == engine::decoder::RejectedAudioCodec::Wma) {
+        summaryParen = QStringLiteral("WMA codec unsupported");
+        uiMsg = tr("Cannot load '%1' into Deck %2: WMA audio format is not supported due to licensing policy (Error %3).")
+                    .arg(fileName, deckId)
+                    .arg(errCode);
+      } else if (rejCodec == engine::decoder::RejectedAudioCodec::Dsd) {
+        summaryParen = QStringLiteral("DSD codec unsupported");
+        uiMsg = tr("Cannot load '%1' into Deck %2: DSD audio format is not supported (Error %3).")
+                    .arg(fileName, deckId)
+                    .arg(errCode);
+      } else {
+        summaryParen = QStringLiteral("AAC codec unsupported");
+        uiMsg = tr("Cannot load '%1' into Deck %2: AAC audio format is not supported due to licensing policy (Error %3).")
+                    .arg(fileName, deckId)
+                    .arg(errCode);
+      }
     } else if (isNonStereoErr) {
       errCode = log::ErrorCode::TrackNonStereoRejected;
       stage = QStringLiteral("format_check");
@@ -4843,9 +4869,8 @@ bool EngineController::startFolderSession(const QString &deckId,
     const bool onlySymlinks = (files.empty() && skippedSymlinks > 0);
     const bool noSupportedFiles = (files.empty() && skippedSymlinks == 0);
     const QString decErr = QString::fromStdString(d->lastOpenError());
-    const bool isAacErr =
-        decErr.contains(QStringLiteral("AAC_UNSUPPORTED"), Qt::CaseInsensitive) ||
-        decErr.contains(QStringLiteral("AAC audio codec is not supported"), Qt::CaseInsensitive);
+    const auto rejCodec =
+        engine::decoder::detectRejectedCodecFromError(d->lastOpenError());
     const bool isNonStereoErr =
         decErr.contains(QStringLiteral("Non-stereo"), Qt::CaseInsensitive) ||
         decErr.contains(QStringLiteral("AUD-10"), Qt::CaseInsensitive);
@@ -4898,15 +4923,31 @@ bool EngineController::startFolderSession(const QString &deckId,
                     .arg(deckId, folderName)
                     .arg(errCode);
       }
-    } else if (isAacErr) {
-      errCode = log::ErrorCode::TrackAacCodecRejected;
+    } else if (rejCodec != engine::decoder::RejectedAudioCodec::None) {
+      errCode = engine::decoder::rejectedCodecErrorCode(
+          rejCodec, log::ErrorCode::TrackOpenFailed);
       stage = QStringLiteral("codec_check");
-      reason = QStringLiteral("aac_codec_rejected");
-      logMsg = QString("Rejected folder session in Deck %1 for %2 (AAC codec unsupported)")
-                   .arg(deckId, folderPath);
-      uiMsg = tr("Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).")
-                  .arg(deckId)
-                  .arg(errCode);
+      reason = QString::fromLatin1(
+          engine::decoder::rejectedCodecLogReason(rejCodec));
+      if (rejCodec == engine::decoder::RejectedAudioCodec::Wma) {
+        logMsg = QString("Rejected folder session in Deck %1 for %2 (WMA codec unsupported)")
+                     .arg(deckId, folderPath);
+        uiMsg = tr("Cannot start folder session in Deck %1: WMA audio format is not supported due to licensing policy (Error %2).")
+                    .arg(deckId)
+                    .arg(errCode);
+      } else if (rejCodec == engine::decoder::RejectedAudioCodec::Dsd) {
+        logMsg = QString("Rejected folder session in Deck %1 for %2 (DSD codec unsupported)")
+                     .arg(deckId, folderPath);
+        uiMsg = tr("Cannot start folder session in Deck %1: DSD audio format is not supported (Error %2).")
+                    .arg(deckId)
+                    .arg(errCode);
+      } else {
+        logMsg = QString("Rejected folder session in Deck %1 for %2 (AAC codec unsupported)")
+                     .arg(deckId, folderPath);
+        uiMsg = tr("Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).")
+                    .arg(deckId)
+                    .arg(errCode);
+      }
     } else if (isNonStereoErr) {
       errCode = log::ErrorCode::TrackNonStereoRejected;
       stage = QStringLiteral("format_check");
@@ -5008,8 +5049,10 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
   } else if (d->isOpen()) {
     const QString decErr = QString::fromStdString(d->lastOpenError());
     const int32_t errCode =
-        d->isLocked() ? log::ErrorCode::TrackLockedOrCorrupt
-                      : log::ErrorCode::TrackOpenFailed;
+        d->isLocked()
+            ? log::ErrorCode::TrackLockedOrCorrupt
+            : engine::decoder::rejectedCodecErrorCodeFromError(
+                  d->lastOpenError(), log::ErrorCode::TrackOpenFailed);
     QJsonObject det;
     det.insert(QStringLiteral("deck"), deckId);
     det.insert(QStringLiteral("folder_path"), folderPath);

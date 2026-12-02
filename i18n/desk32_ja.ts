@@ -4469,8 +4469,24 @@ PRESERVE</source>
         <translation>デッキ %2 に &apos;%1&apos; を読み込めません: AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %3）。</translation>
     </message>
     <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: WMA audio format is not supported due to licensing policy (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: WMA 形式の音声には対応していません（ライセンス方針のため）（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: DSD audio format is not supported (Error %3).</source>
+        <translation>デッキ %2 に &apos;%1&apos; を読み込めません: DSD 形式の音声には対応していません（エラー %3）。</translation>
+    </message>
+    <message>
         <source>Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).</source>
         <translation>デッキ %1 でフォルダセッションを開始できません: AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: WMA audio format is not supported due to licensing policy (Error %2).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: WMA 形式の音声には対応していません（ライセンス方針のため）（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: DSD audio format is not supported (Error %2).</source>
+        <translation>デッキ %1 でフォルダセッションを開始できません: DSD 形式の音声には対応していません（エラー %2）。</translation>
     </message>
     <message>
         <source>Cannot start folder session in Deck %1: only 2-channel stereo audio is supported (Error %2).</source>
@@ -4479,6 +4495,14 @@ PRESERVE</source>
     <message>
         <source>Folder session stopped in Deck %1: &apos;%2&apos; uses AAC audio format, which is not supported due to licensing policy (Error %3).</source>
         <translation>デッキ %1 のフォルダセッションを停止しました: &apos;%2&apos; は AAC 形式の音声のため対応していません（ライセンス方針のため）（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Folder session stopped in Deck %1: &apos;%2&apos; uses WMA audio format, which is not supported due to licensing policy (Error %3).</source>
+        <translation>デッキ %1 のフォルダセッションを停止しました: &apos;%2&apos; は WMA 形式の音声のため対応していません（ライセンス方針のため）（エラー %3）。</translation>
+    </message>
+    <message>
+        <source>Folder session stopped in Deck %1: &apos;%2&apos; uses DSD audio format, which is not supported (Error %3).</source>
+        <translation>デッキ %1 のフォルダセッションを停止しました: &apos;%2&apos; は DSD 形式の音声のため対応していません（エラー %3）。</translation>
     </message>
     <message>
         <source> (+%1 more)</source>
@@ -4508,6 +4532,14 @@ PRESERVE</source>
         <translation>AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %1）。</translation>
     </message>
     <message>
+        <source>WMA audio format is not supported due to licensing policy (Error %1).</source>
+        <translation>WMA 形式の音声には対応していません（ライセンス方針のため）（エラー %1）。</translation>
+    </message>
+    <message>
+        <source>DSD audio format is not supported (Error %1).</source>
+        <translation>DSD 形式の音声には対応していません（エラー %1）。</translation>
+    </message>
+    <message>
         <source>Source folder does not exist: %1</source>
         <translation>取込元フォルダが存在しません: %1</translation>
     </message>
@@ -4531,8 +4563,24 @@ PRESERVE</source>
         <translation>&apos;%1&apos; をレンダーできません: AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %2）。</translation>
     </message>
     <message>
+        <source>Cannot render &apos;%1&apos;: WMA audio format is not supported due to licensing policy (Error %2).</source>
+        <translation>&apos;%1&apos; をレンダーできません: WMA 形式の音声には対応していません（ライセンス方針のため）（エラー %2）。</translation>
+    </message>
+    <message>
+        <source>Cannot render &apos;%1&apos;: DSD audio format is not supported (Error %2).</source>
+        <translation>&apos;%1&apos; をレンダーできません: DSD 形式の音声には対応していません（エラー %2）。</translation>
+    </message>
+    <message>
         <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
         <translation>AAC 形式の音声には対応していません（ライセンス方針のため）（エラー %1）。</translation>
+    </message>
+    <message>
+        <source>WMA audio format is not supported due to licensing policy (Error %1).</source>
+        <translation>WMA 形式の音声には対応していません（ライセンス方針のため）（エラー %1）。</translation>
+    </message>
+    <message>
+        <source>DSD audio format is not supported (Error %1).</source>
+        <translation>DSD 形式の音声には対応していません（エラー %1）。</translation>
     </message>
     <message>
         <source> (+%1 more)</source>

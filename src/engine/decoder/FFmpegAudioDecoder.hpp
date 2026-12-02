@@ -1,9 +1,10 @@
 #pragma once
 
 #include "AudioDecoder.hpp"
-#include <vector>
+#include "core/log/LogErrorCodes.hpp"
 #include <array>
 #include <memory>
+#include <vector>
 
 // Forward declare FFmpeg opaque structs to keep header C++ clean
 struct AVFormatContext;
@@ -14,8 +15,67 @@ struct SwrContext;
 
 namespace desk32::engine::decoder {
 
+enum class RejectedAudioCodec {
+    None = 0,
+    Aac,
+    Wma,
+    Dsd
+};
+
+[[nodiscard]] inline RejectedAudioCodec detectRejectedCodecFromError(const std::string& msg) noexcept {
+    if (msg.find("AAC_UNSUPPORTED") != std::string::npos ||
+        msg.find("AAC audio codec is not supported") != std::string::npos ||
+        msg.find("AAC audio format is not supported") != std::string::npos) {
+        return RejectedAudioCodec::Aac;
+    }
+    if (msg.find("WMA_UNSUPPORTED") != std::string::npos ||
+        msg.find("WMA audio codec is not supported") != std::string::npos ||
+        msg.find("WMA audio format is not supported") != std::string::npos) {
+        return RejectedAudioCodec::Wma;
+    }
+    if (msg.find("DSD_UNSUPPORTED") != std::string::npos ||
+        msg.find("DSD audio codec is not supported") != std::string::npos ||
+        msg.find("DSD audio format is not supported") != std::string::npos) {
+        return RejectedAudioCodec::Dsd;
+    }
+    return RejectedAudioCodec::None;
+}
+
+[[nodiscard]] inline int32_t rejectedCodecErrorCode(RejectedAudioCodec codec, int32_t fallbackCode) noexcept {
+    switch (codec) {
+    case RejectedAudioCodec::Aac:
+        return core::log::ErrorCode::TrackAacCodecRejected;
+    case RejectedAudioCodec::Wma:
+        return core::log::ErrorCode::TrackWmaCodecRejected;
+    case RejectedAudioCodec::Dsd:
+        return core::log::ErrorCode::TrackDsdCodecRejected;
+    case RejectedAudioCodec::None:
+        break;
+    }
+    return fallbackCode;
+}
+
+[[nodiscard]] inline int32_t rejectedCodecErrorCodeFromError(const std::string& msg, int32_t fallbackCode) noexcept {
+    return rejectedCodecErrorCode(detectRejectedCodecFromError(msg), fallbackCode);
+}
+
+[[nodiscard]] inline const char* rejectedCodecLogReason(RejectedAudioCodec codec) noexcept {
+    switch (codec) {
+    case RejectedAudioCodec::Aac:
+        return "aac_codec_rejected";
+    case RejectedAudioCodec::Wma:
+        return "wma_codec_rejected";
+    case RejectedAudioCodec::Dsd:
+        return "dsd_codec_rejected";
+    case RejectedAudioCodec::None:
+        break;
+    }
+    return "open_failed";
+}
+
 /// Unified high-performance audio decoder based on FFmpeg (libavcodec / libavformat)
-/// Handles supported formats (FLAC, WAV/RF64, AIFF, ALAC, WavPack, MP3, Vorbis, Opus); explicitly rejects AAC.
+/// Handles supported formats (FLAC, WAV/RF64, AIFF, ALAC, WavPack, MP3, Vorbis, Opus);
+/// explicitly rejects AAC, WMA, and DSD/DST codec families.
 /// Enforces Section 2.5: Zero extraction, zero decoding, zero caching of Artwork.
 class FFmpegAudioDecoder : public AudioDecoder {
 public:

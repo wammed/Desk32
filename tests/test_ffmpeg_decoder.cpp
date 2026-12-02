@@ -32,6 +32,7 @@ private slots:
     void testNonStereoAudioRejectionAud10();
     void testSymlinkRejection();
     void testAacCodecRejectionAndAlacAiffSupport();
+    void testWmaAndDsdCodecRejectionAndSpoofedExtensions();
     void testLargeFrameWavPackDecodeAndSeek();
     void testOversizedFrameExceedingFifoCapacity();
     void cleanupTestCase();
@@ -338,6 +339,93 @@ void TestFFmpegDecoder::testAacCodecRejectionAndAlacAiffSupport()
         std::vector<double> bL(512, 0.0), bR(512, 0.0);
         QVERIFY(decoder.readFrames(bL.data(), bR.data(), 512) > 0);
         decoder.close();
+    }
+}
+
+void TestFFmpegDecoder::testWmaAndDsdCodecRejectionAndSpoofedExtensions()
+{
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(15000) && ff.exitCode() == 0;
+    };
+
+    auto writeDsf = [](const QString& path, uint32_t bitsPerSample) -> bool {
+        constexpr uint32_t kBlockSize = 4096;
+        constexpr uint64_t kDataBytes = kBlockSize * 2ULL;
+        constexpr uint64_t kTotalSize = 28ULL + 52ULL + 12ULL + kDataBytes;
+        QByteArray buf;
+        buf.reserve(static_cast<int>(kTotalSize));
+        auto appendU32 = [&](uint32_t v) {
+            for (int i = 0; i < 4; ++i) buf.append(static_cast<char>((v >> (8 * i)) & 0xFF));
+        };
+        auto appendU64 = [&](uint64_t v) {
+            for (int i = 0; i < 8; ++i) buf.append(static_cast<char>((v >> (8 * i)) & 0xFF));
+        };
+        buf.append("DSD ", 4);
+        appendU64(28);
+        appendU64(kTotalSize);
+        appendU64(0);
+        buf.append("fmt ", 4);
+        appendU64(52);
+        appendU32(1);
+        appendU32(0);
+        appendU32(2);
+        appendU32(2);
+        appendU32(2822400);
+        appendU32(bitsPerSample);
+        appendU64(static_cast<uint64_t>(kBlockSize) * 8ULL);
+        appendU32(kBlockSize);
+        appendU32(0);
+        buf.append("data", 4);
+        appendU64(12ULL + kDataBytes);
+        buf.append(static_cast<int>(kDataBytes), static_cast<char>(0x55));
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(buf) == buf.size();
+    };
+
+    const QString wmav1 = tmpDir.filePath(QStringLiteral("test_wmav1.wma"));
+    const QString wmav2 = tmpDir.filePath(QStringLiteral("test_wmav2.wma"));
+    const QString spoofWmaWav = tmpDir.filePath(QStringLiteral("spoof_wma.wav"));
+    const QString spoofWmaFlac = tmpDir.filePath(QStringLiteral("spoof_wma.flac"));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), m_testWavPath,
+                       QStringLiteral("-c:a"), QStringLiteral("wmav1"), wmav1}));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), m_testWavPath,
+                       QStringLiteral("-c:a"), QStringLiteral("wmav2"), wmav2}));
+    QVERIFY(QFile::copy(wmav2, spoofWmaWav));
+    QVERIFY(QFile::copy(wmav1, spoofWmaFlac));
+
+    const QString dsfLsbf = tmpDir.filePath(QStringLiteral("test_dsd64_lsbf.dsf"));
+    const QString dsfMsbf = tmpDir.filePath(QStringLiteral("test_dsd64_msbf.dsf"));
+    const QString spoofDsdWav = tmpDir.filePath(QStringLiteral("spoof_dsd.wav"));
+    const QString spoofDsdFlac = tmpDir.filePath(QStringLiteral("spoof_dsd.flac"));
+    QVERIFY(writeDsf(dsfLsbf, 1));
+    QVERIFY(writeDsf(dsfMsbf, 8));
+    QVERIFY(QFile::copy(dsfLsbf, spoofDsdWav));
+    QVERIFY(QFile::copy(dsfMsbf, spoofDsdFlac));
+
+    FFmpegAudioDecoder decoder;
+    for (const QString& path : {wmav1, wmav2, spoofWmaWav, spoofWmaFlac}) {
+        QVERIFY2(!decoder.open(path.toStdString()), qPrintable("WMA should be rejected: " + path));
+        QVERIFY(!decoder.isOpen());
+        QVERIFY2(decoder.lastError().find("WMA_UNSUPPORTED") != std::string::npos,
+                 qPrintable(QString("Unexpected WMA error for %1: %2")
+                                .arg(path, QString::fromStdString(decoder.lastError()))));
+        QCOMPARE(detectRejectedCodecFromError(decoder.lastError()), RejectedAudioCodec::Wma);
+    }
+
+    for (const QString& path : {dsfLsbf, dsfMsbf, spoofDsdWav, spoofDsdFlac}) {
+        QVERIFY2(!decoder.open(path.toStdString()), qPrintable("DSD should be rejected: " + path));
+        QVERIFY(!decoder.isOpen());
+        QVERIFY2(decoder.lastError().find("DSD_UNSUPPORTED") != std::string::npos,
+                 qPrintable(QString("Unexpected DSD error for %1: %2")
+                                .arg(path, QString::fromStdString(decoder.lastError()))));
+        QCOMPARE(detectRejectedCodecFromError(decoder.lastError()), RejectedAudioCodec::Dsd);
     }
 }
 

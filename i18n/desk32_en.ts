@@ -4401,8 +4401,24 @@ PRESERVE</source>
         <translation>Cannot load &apos;%1&apos; into Deck %2: AAC audio format is not supported due to licensing policy (Error %3).</translation>
     </message>
     <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: WMA audio format is not supported due to licensing policy (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: WMA audio format is not supported due to licensing policy (Error %3).</translation>
+    </message>
+    <message>
+        <source>Cannot load &apos;%1&apos; into Deck %2: DSD audio format is not supported (Error %3).</source>
+        <translation>Cannot load &apos;%1&apos; into Deck %2: DSD audio format is not supported (Error %3).</translation>
+    </message>
+    <message>
         <source>Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).</source>
         <translation>Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: WMA audio format is not supported due to licensing policy (Error %2).</source>
+        <translation>Cannot start folder session in Deck %1: WMA audio format is not supported due to licensing policy (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot start folder session in Deck %1: DSD audio format is not supported (Error %2).</source>
+        <translation>Cannot start folder session in Deck %1: DSD audio format is not supported (Error %2).</translation>
     </message>
     <message>
         <source>Cannot start folder session in Deck %1: only 2-channel stereo audio is supported (Error %2).</source>
@@ -4411,6 +4427,14 @@ PRESERVE</source>
     <message>
         <source>Folder session stopped in Deck %1: &apos;%2&apos; uses AAC audio format, which is not supported due to licensing policy (Error %3).</source>
         <translation>Folder session stopped in Deck %1: &apos;%2&apos; uses AAC audio format, which is not supported due to licensing policy (Error %3).</translation>
+    </message>
+    <message>
+        <source>Folder session stopped in Deck %1: &apos;%2&apos; uses WMA audio format, which is not supported due to licensing policy (Error %3).</source>
+        <translation>Folder session stopped in Deck %1: &apos;%2&apos; uses WMA audio format, which is not supported due to licensing policy (Error %3).</translation>
+    </message>
+    <message>
+        <source>Folder session stopped in Deck %1: &apos;%2&apos; uses DSD audio format, which is not supported (Error %3).</source>
+        <translation>Folder session stopped in Deck %1: &apos;%2&apos; uses DSD audio format, which is not supported (Error %3).</translation>
     </message>
     <message>
         <source> (+%1 more)</source>
@@ -4440,6 +4464,14 @@ PRESERVE</source>
         <translation>AAC audio format is not supported due to licensing policy (Error %1).</translation>
     </message>
     <message>
+        <source>WMA audio format is not supported due to licensing policy (Error %1).</source>
+        <translation>WMA audio format is not supported due to licensing policy (Error %1).</translation>
+    </message>
+    <message>
+        <source>DSD audio format is not supported (Error %1).</source>
+        <translation>DSD audio format is not supported (Error %1).</translation>
+    </message>
+    <message>
         <source>Source folder does not exist: %1</source>
         <translation>Source folder does not exist: %1</translation>
     </message>
@@ -4463,8 +4495,24 @@ PRESERVE</source>
         <translation>Cannot render &apos;%1&apos;: AAC audio format is not supported due to licensing policy (Error %2).</translation>
     </message>
     <message>
+        <source>Cannot render &apos;%1&apos;: WMA audio format is not supported due to licensing policy (Error %2).</source>
+        <translation>Cannot render &apos;%1&apos;: WMA audio format is not supported due to licensing policy (Error %2).</translation>
+    </message>
+    <message>
+        <source>Cannot render &apos;%1&apos;: DSD audio format is not supported (Error %2).</source>
+        <translation>Cannot render &apos;%1&apos;: DSD audio format is not supported (Error %2).</translation>
+    </message>
+    <message>
         <source>AAC audio format is not supported due to licensing policy (Error %1).</source>
         <translation>AAC audio format is not supported due to licensing policy (Error %1).</translation>
+    </message>
+    <message>
+        <source>WMA audio format is not supported due to licensing policy (Error %1).</source>
+        <translation>WMA audio format is not supported due to licensing policy (Error %1).</translation>
+    </message>
+    <message>
+        <source>DSD audio format is not supported (Error %1).</source>
+        <translation>DSD audio format is not supported (Error %1).</translation>
     </message>
     <message>
         <source> (+%1 more)</source>

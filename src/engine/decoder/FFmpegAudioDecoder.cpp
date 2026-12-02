@@ -116,13 +116,34 @@ bool FFmpegAudioDecoder::open(const std::string& filePath)
 
     AVStream* audioStream = m_formatCtx->streams[m_audioStreamIndex];
 
-    // 3.5. Licensing policy: reject AAC codec family (LC-AAC, HE-AAC, HE-AAC v2, xHE-AAC, LATM)
-    // regardless of container or file extension (including .m4a). ALAC remains supported.
+    // 3.5. Codec policy: reject AAC (licensing policy), WMA (licensing policy), and DSD/DST
+    // regardless of container or file extension (including spoofed extensions and .m4a).
+    // ALAC remains supported.
     const AVCodecID codecId = audioStream->codecpar->codec_id;
-    if (codecId == AV_CODEC_ID_AAC || codecId == AV_CODEC_ID_AAC_LATM) {
+    switch (codecId) {
+    case AV_CODEC_ID_AAC:
+    case AV_CODEC_ID_AAC_LATM:
         m_lastError = "AAC audio codec is not supported due to licensing policy (AAC_UNSUPPORTED).";
         cleanup();
         return false;
+    case AV_CODEC_ID_WMAV1:
+    case AV_CODEC_ID_WMAV2:
+    case AV_CODEC_ID_WMAPRO:
+    case AV_CODEC_ID_WMAVOICE:
+    case AV_CODEC_ID_WMALOSSLESS:
+        m_lastError = "WMA audio codec is not supported due to licensing policy (WMA_UNSUPPORTED).";
+        cleanup();
+        return false;
+    case AV_CODEC_ID_DSD_LSBF:
+    case AV_CODEC_ID_DSD_MSBF:
+    case AV_CODEC_ID_DSD_LSBF_PLANAR:
+    case AV_CODEC_ID_DSD_MSBF_PLANAR:
+    case AV_CODEC_ID_DST:
+        m_lastError = "DSD audio codec is not supported (DSD_UNSUPPORTED).";
+        cleanup();
+        return false;
+    default:
+        break;
     }
 
     // 4. Find and initialize codec

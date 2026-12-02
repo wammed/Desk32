@@ -340,7 +340,8 @@ ApplicationWindow {
             }
         }
         function onDeckLoadFailed(deckId, path, errorCode, message) {
-            if (errorCode === 1006 && message && message.length > 0 && !importErrorPopup.opened) {
+            if ((errorCode === 1006 || errorCode === 1007 || errorCode === 1008) &&
+                    message && message.length > 0 && !importErrorPopup.opened) {
                 importErrorPopup.isWarningNotice = false
                 importErrorPopup.msg = message
                 importErrorPopup.open()
