@@ -492,7 +492,36 @@ QString RenderEngine::enqueueTrackRenderForTesting(const QString& trackPath, con
     return task.taskId;
 }
 
-QString RenderEngine::enqueueAlbumRender(const QString& folderPath, const RenderSettings& settings) {
+QJsonArray RenderEngine::buildExcludedUnsupportedJson(const QStringList& excludedFiles) {
+    QJsonArray arr;
+    for (const QString& fn : excludedFiles) {
+        QJsonObject item;
+        item.insert(QStringLiteral("file_name"), fn);
+        item.insert(QStringLiteral("extension"), QFileInfo(fn).suffix().toLower());
+        arr.append(item);
+    }
+    return arr;
+}
+
+namespace {
+void appendAlbumExclusionDetails(QJsonObject& det, const RenderTaskInfo& task,
+                                 const QJsonArray& excludedJsonArr) {
+    if (task.type != RenderType::Album) {
+        return;
+    }
+    det.insert(QStringLiteral("excluded_unsupported_count"),
+               task.excludedUnsupportedFiles.size());
+    if (!excludedJsonArr.isEmpty()) {
+        det.insert(QStringLiteral("excluded_unsupported_files"), excludedJsonArr);
+    }
+}
+} // namespace
+
+QString RenderEngine::enqueueAlbumRender(const QString& folderPath, const RenderSettings& settings,
+                                         QStringList* outExcludedUnsupported) {
+    if (outExcludedUnsupported) {
+        outExcludedUnsupported->clear();
+    }
     QFileInfo folderInfo(folderPath);
     QDir dir(folderPath);
     if (!dir.exists() || folderInfo.isSymLink() || folderInfo.fileName().startsWith(QStringLiteral(".desk32"))) {
@@ -528,15 +557,13 @@ QString RenderEngine::enqueueAlbumRender(const QString& folderPath, const Render
 
     QStringList excludedList;
     excludedList.reserve(static_cast<int>(excludedNames.size()));
-    QJsonArray excludedJsonArr;
     for (const auto& name : excludedNames) {
-        const QString qName = QString::fromStdString(name);
-        excludedList.append(qName);
-        QJsonObject item;
-        item.insert(QStringLiteral("file_name"), qName);
-        item.insert(QStringLiteral("extension"), QFileInfo(qName).suffix().toLower());
-        excludedJsonArr.append(item);
+        excludedList.append(QString::fromStdString(name));
     }
+    if (outExcludedUnsupported) {
+        *outExcludedUnsupported = excludedList;
+    }
+    const QJsonArray excludedJsonArr = buildExcludedUnsupportedJson(excludedList);
 
     QString exclusionSummary;
     if (!excludedList.isEmpty()) {
@@ -812,14 +839,38 @@ void RenderEngine::workerLoop() {
 
 bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqMgr) {
     const QString parentOpId = QString("RENDER_%1").arg(task.taskId);
+    const QJsonArray excludedJsonArr =
+        (task.type == RenderType::Album)
+            ? buildExcludedUnsupportedJson(task.excludedUnsupportedFiles)
+            : QJsonArray();
+
+    if (task.type == RenderType::Album && !task.excludedUnsupportedFiles.isEmpty()) {
+        QJsonObject exclDet;
+        exclDet.insert(QStringLiteral("folder_path"), task.sourceFolder);
+        exclDet.insert(QStringLiteral("excluded_count"), task.excludedUnsupportedFiles.size());
+        exclDet.insert(QStringLiteral("excluded_files"), excludedJsonArr);
+        exclDet.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
+        core::log::LogService::instance().log(
+            "Render", "AlbumEnumerationExcluded", "Warning",
+            QString("Excluded %1 unsupported audio file(s) from album render (%2): %3 (reason: unsupported format)")
+                .arg(task.excludedUnsupportedFiles.size())
+                .arg(task.sourceFolder, task.excludedUnsupportedFiles.join(QStringLiteral(", "))),
+            "Folder", task.sourceFolder,
+            QString::fromUtf8(QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
+            parentOpId, "",
+            core::log::ErrorCode::RenderAlbumEnumerationExcluded, 0.0);
+    }
 
     // 0. Validate output format & bit-depth compatibility upfront
     if (!RenderFormatConverter::isBitDepthSupported(task.settings.outputFormat, task.settings.bitDepth)) {
         task.status = RenderStatus::Failed;
         task.errorMessage = QStringLiteral("Selected bit depth is not supported for target output format (%1).")
                                 .arg(RenderFormatConverter::extensionForFormat(task.settings.outputFormat).toUpper());
+        QJsonObject preDet;
+        appendAlbumExclusionDetails(preDet, task, excludedJsonArr);
         core::log::LogService::instance().log(
-            "Render", "Preflight", "Failed", task.errorMessage, "RenderEngine", task.sourcePath, "{}",
+            "Render", "Preflight", "Failed", task.errorMessage, "RenderEngine", task.sourcePath,
+            QString::fromUtf8(QJsonDocument(preDet).toJson(QJsonDocument::Compact)),
             parentOpId, ""
         );
         return false;
@@ -857,9 +908,13 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                 task.errorMessage = tr("Cannot render '%1': AAC audio format is not supported due to licensing policy (Error %2).")
                                         .arg(f)
                                         .arg(core::log::ErrorCode::TrackAacCodecRejected);
+                QJsonObject aacDet;
+                aacDet.insert(QStringLiteral("reason"), QStringLiteral("aac_codec_rejected"));
+                appendAlbumExclusionDetails(aacDet, task, excludedJsonArr);
                 core::log::LogService::instance().log(
                     "Render", "Preflight", "Failed", task.errorMessage, "AudioFile", inputPath,
-                    "{\"reason\":\"aac_codec_rejected\"}", parentOpId, "",
+                    QString::fromUtf8(QJsonDocument(aacDet).toJson(QJsonDocument::Compact)),
+                    parentOpId, "",
                     core::log::ErrorCode::TrackAacCodecRejected, 0.0
                 );
                 return false;
@@ -901,6 +956,9 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
     if (!validatePreflight(targetRoot, estimatedBytes, preflightError)) {
         task.status = RenderStatus::Failed;
         task.errorMessage = preflightError;
+        QJsonObject failDet;
+        failDet.insert(QStringLiteral("error"), preflightError);
+        appendAlbumExclusionDetails(failDet, task, excludedJsonArr);
         core::log::LogService::instance().log(
             "Render",
             task.type == RenderType::Album ? "AlbumRender" : "TrackRender",
@@ -908,7 +966,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             QString("Pre-flight check failed: %1").arg(preflightError),
             "FileSystem",
             targetRoot,
-            QString("{\"error\":\"%1\"}").arg(preflightError),
+            QString::fromUtf8(QJsonDocument(failDet).toJson(QJsonDocument::Compact)),
             parentOpId, ""
         );
         return false;
@@ -925,8 +983,12 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                 task.errorMessage = QString("Duplicate output track base name detected in album: '%1'. "
                                             "Render aborted to prevent data overwrite.")
                                         .arg(outName);
+                QJsonObject dupDet;
+                dupDet.insert(QStringLiteral("duplicate_output_file"), outName);
+                appendAlbumExclusionDetails(dupDet, task, excludedJsonArr);
                 core::log::LogService::instance().log(
-                    "Render", "AlbumRender", "Failed", task.errorMessage, "AudioFile", task.sourceFolder, "{}",
+                    "Render", "AlbumRender", "Failed", task.errorMessage, "AudioFile", task.sourceFolder,
+                    QString::fromUtf8(QJsonDocument(dupDet).toJson(QJsonDocument::Compact)),
                     parentOpId, ""
                 );
                 return false;
@@ -1013,15 +1075,6 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
     }
 
     const auto renderJobStart = std::chrono::steady_clock::now();
-    QJsonArray excludedJsonArr;
-    if (task.type == RenderType::Album && !task.excludedUnsupportedFiles.isEmpty()) {
-        for (const QString& fn : task.excludedUnsupportedFiles) {
-            QJsonObject item;
-            item.insert(QStringLiteral("file_name"), fn);
-            item.insert(QStringLiteral("extension"), QFileInfo(fn).suffix().toLower());
-            excludedJsonArr.append(item);
-        }
-    }
     {
         QJsonObject jobDet;
         jobDet.insert(QStringLiteral("input_path"), task.sourceFolder);
@@ -1029,12 +1082,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         jobDet.insert(QStringLiteral("staging_dir"), task.stagingDir);
         jobDet.insert(QStringLiteral("serial"), task.serial);
         jobDet.insert(QStringLiteral("total_tracks"), task.totalTracks);
-        if (task.type == RenderType::Album) {
-            jobDet.insert(QStringLiteral("excluded_unsupported_count"), task.excludedUnsupportedFiles.size());
-            if (!excludedJsonArr.isEmpty()) {
-                jobDet.insert(QStringLiteral("excluded_unsupported_files"), excludedJsonArr);
-            }
-        }
+        appendAlbumExclusionDetails(jobDet, task, excludedJsonArr);
         jobDet.insert(QStringLiteral("enable_master_dsp"), task.settings.enableMasterDsp);
         jobDet.insert(QStringLiteral("include_peq"), task.settings.includePeq);
         jobDet.insert(QStringLiteral("dsp_snapshot_enabled"), task.settings.enableMasterDsp && task.dspSnapshot.enabled);
@@ -1063,22 +1111,6 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             QString::fromUtf8(QJsonDocument(jobDet).toJson(QJsonDocument::Compact)),
             parentOpId, ""
         );
-        if (task.type == RenderType::Album && !task.excludedUnsupportedFiles.isEmpty()) {
-            QJsonObject exclDet;
-            exclDet.insert(QStringLiteral("folder_path"), task.sourceFolder);
-            exclDet.insert(QStringLiteral("excluded_count"), task.excludedUnsupportedFiles.size());
-            exclDet.insert(QStringLiteral("excluded_files"), excludedJsonArr);
-            exclDet.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
-            core::log::LogService::instance().log(
-                "Render", "AlbumEnumerationExcluded", "Warning",
-                QString("Excluded %1 unsupported audio file(s) from album render (%2): %3 (reason: unsupported format)")
-                    .arg(task.excludedUnsupportedFiles.size())
-                    .arg(task.sourceFolder, task.excludedUnsupportedFiles.join(QStringLiteral(", "))),
-                "Folder", task.sourceFolder,
-                QString::fromUtf8(QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
-                parentOpId, "",
-                core::log::ErrorCode::RenderAlbumEnumerationExcluded, 0.0);
-        }
         if (task.dspSnapshot.externalInsertWasActiveInLive) {
             const QString insertLabel = task.dspSnapshot.externalInsertNodeName.empty()
                                             ? QStringLiteral("ExternalInsert")
@@ -1467,6 +1499,8 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                 );
             }
         }
+        QJsonObject failEndDet;
+        appendAlbumExclusionDetails(failEndDet, task, excludedJsonArr);
         core::log::LogService::instance().log(
             "Render",
             task.type == RenderType::Album ? "AlbumRender" : "TrackRender",
@@ -1474,7 +1508,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             task.errorMessage,
             "RenderEngine",
             task.finalOutputDir,
-            "{}",
+            QString::fromUtf8(QJsonDocument(failEndDet).toJson(QJsonDocument::Compact)),
             parentOpId, ""
         );
         return false;
@@ -1533,12 +1567,7 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         jobDet.insert(QStringLiteral("serial"), task.serial);
         jobDet.insert(QStringLiteral("total_tracks"), task.totalTracks);
         jobDet.insert(QStringLiteral("rendered_count"), static_cast<int>(task.renderedFiles.size()));
-        if (task.type == RenderType::Album) {
-            jobDet.insert(QStringLiteral("excluded_unsupported_count"), task.excludedUnsupportedFiles.size());
-            if (!excludedJsonArr.isEmpty()) {
-                jobDet.insert(QStringLiteral("excluded_unsupported_files"), excludedJsonArr);
-            }
-        }
+        appendAlbumExclusionDetails(jobDet, task, excludedJsonArr);
         core::log::LogService::instance().log(
             "Render",
             task.type == RenderType::Album ? "AlbumRender" : "TrackRender",

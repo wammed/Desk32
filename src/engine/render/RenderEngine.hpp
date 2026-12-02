@@ -175,11 +175,15 @@ public:
     [[nodiscard]] static QJsonObject buildPeqDigest(const RenderDspSnapshot& snap);
     [[nodiscard]] static QJsonObject buildPeqDigest(const ParametricEQ& peq, bool effectiveEnabled);
 
+    /// Structured excluded unsupported file entries for logging
+    [[nodiscard]] static QJsonArray buildExcludedUnsupportedJson(const QStringList& excludedFiles);
+
     /// Queue a single track render task (output folder is automatically created inside source folder)
     QString enqueueTrackRender(const QString& trackPath, const RenderSettings& settings = RenderSettings());
 
     /// Queue an album render task (all audio files in folder in natural sort order)
-    QString enqueueAlbumRender(const QString& folderPath, const RenderSettings& settings = RenderSettings());
+    QString enqueueAlbumRender(const QString& folderPath, const RenderSettings& settings = RenderSettings(),
+                               QStringList* outExcludedUnsupported = nullptr);
 
     /// Request cancellation of currently active render task
     void cancelCurrentRender();

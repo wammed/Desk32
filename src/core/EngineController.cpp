@@ -8455,7 +8455,8 @@ QString EngineController::startAlbumRender(const QString &folderPath,
       m_renderIncludeLimiter.load(std::memory_order_relaxed);
 
   const auto postSyncSnap = m_renderEngine.captureTemplateSnapshot();
-  QString taskId = m_renderEngine.enqueueAlbumRender(folderPath, settings);
+  QStringList excludedFiles;
+  QString taskId = m_renderEngine.enqueueAlbumRender(folderPath, settings, &excludedFiles);
 
   if (!taskId.isEmpty()) {
     const bool peqEffOn = !m_peqBypassed.load(std::memory_order_relaxed) &&
@@ -8477,6 +8478,12 @@ QString EngineController::startAlbumRender(const QString &folderPath,
                 engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
     qDet.insert(QStringLiteral("template_peq"),
                 engine::render::RenderEngine::buildPeqDigest(postSyncSnap));
+    qDet.insert(QStringLiteral("excluded_unsupported_count"), excludedFiles.size());
+    if (!excludedFiles.isEmpty()) {
+      qDet.insert(
+          QStringLiteral("excluded_unsupported_files"),
+          engine::render::RenderEngine::buildExcludedUnsupportedJson(excludedFiles));
+    }
     log::LogService::instance().log(
         "Render", "QueueAlbumRender", "Success",
         QString("Enqueued Album Render for %1 [Task: %2]")

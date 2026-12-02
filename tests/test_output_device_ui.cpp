@@ -1549,30 +1549,100 @@ void TestOutputDeviceUi::testStartFromDeckAndAlbumRenderEnumerationExclusion() {
   QVERIFY(ctrl.renderErrorMessage().contains(
       QString::number(ErrorCode::RenderAlbumNoSupportedAudioFiles)));
 
+  // 3d. Mixed folder containing AAC .m4a + .aac/.wma/.dsf:
+  // Preflight fails on AAC (1006), while QueueAlbumRender details, Warning 4006,
+  // Preflight Failed details, and RESULT warning note are ALL still emitted.
+  const QString albumMixedAacDir =
+      m_tempDir->path() + QStringLiteral("/album_mixed_aac_dir");
+  QVERIFY(QDir().mkpath(albumMixedAacDir));
+  QVERIFY(QFile::copy(d1, albumMixedAacDir + QStringLiteral("/01_ok.wav")));
+  QVERIFY(runFfmpeg(
+      {QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+       QStringLiteral("-i"), d1, QStringLiteral("-c:a"), QStringLiteral("aac"),
+       albumMixedAacDir + QStringLiteral("/09_aac.m4a")}));
+  for (const QString &extra :
+       {albumMixedAacDir + QStringLiteral("/10_excl.aac"),
+        albumMixedAacDir + QStringLiteral("/11_excl.WMA"),
+        albumMixedAacDir + QStringLiteral("/12_excl.dsf")}) {
+    QFile f(extra);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("EXCL");
+  }
+
+  ctrl.resetRenderStatus();
+  const QString aacMixedTask = ctrl.startAlbumRender(
+      albumMixedAacDir, 1, 0, 48000.0, false, false, 0);
+  QVERIFY(!aacMixedTask.isEmpty());
+  timer.restart();
+  while (!ctrl.renderEngine().isIdle() && timer.elapsed() < 20000) {
+    QTest::qWait(20);
+  }
+  QTest::qWait(50);
+
+  QCOMPARE(ctrl.renderStatus(), 3); // Failed on AAC preflight
+  QVERIFY(renderPanel->property("terminal").toBool());
+  QVERIFY(ctrl.renderErrorMessage().contains(
+      QString::number(ErrorCode::TrackAacCodecRejected)));
+  QVERIFY(ctrl.renderWarningMessage().contains(QStringLiteral("3")));
+  QVERIFY(ctrl.renderWarningMessage().contains(QStringLiteral("10_excl.aac")));
+  QVERIFY(ctrl.renderWarningMessage().contains(QStringLiteral("11_excl.WMA")));
+  QVERIFY(ctrl.renderWarningMessage().contains(QStringLiteral("12_excl.dsf")));
+
   LogService::instance().flush();
   {
     desk32::core::log::LogFilter f;
     f.category = "Render";
-    f.limit = 100;
+    f.limit = 150;
+    bool foundMixedQueue = false;
     bool foundMixedEnumExcl = false;
     bool foundMixedInfo = false;
     bool foundMixedSuccess = false;
     bool foundUnsupEnumExcl = false;
     bool foundUnsupFail = false;
     bool foundEmptyFail = false;
+    bool foundMixedAacQueue = false;
+    bool foundMixedAacEnumExcl = false;
+    bool foundMixedAacPreflight = false;
     for (const auto &ev : LogService::instance().queryLogs(f)) {
       const QJsonObject det =
           QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson))
               .object();
+      if (ev.operation == "QueueAlbumRender" && ev.status == "Success") {
+        if (ev.target == albumMixedDir.toStdString() &&
+            det.value(QStringLiteral("excluded_unsupported_count")).toInt() == 2 &&
+            det.value(QStringLiteral("excluded_unsupported_files")).toArray().size() == 2) {
+          foundMixedQueue = true;
+        }
+        if (ev.target == albumMixedAacDir.toStdString() &&
+            det.value(QStringLiteral("excluded_unsupported_count")).toInt() == 3 &&
+            det.value(QStringLiteral("excluded_unsupported_files")).toArray().size() == 3) {
+          foundMixedAacQueue = true;
+        }
+      }
       if (ev.operation == "AlbumEnumerationExcluded" && ev.status == "Warning" &&
           ev.errorCode == ErrorCode::RenderAlbumEnumerationExcluded) {
         QCOMPARE(det.value(QStringLiteral("reason")).toString(),
                  QStringLiteral("unsupported_format"));
-        QCOMPARE(det.value(QStringLiteral("excluded_count")).toInt(), 2);
         if (ev.target == albumMixedDir.toStdString()) {
+          QCOMPARE(det.value(QStringLiteral("excluded_count")).toInt(), 2);
           foundMixedEnumExcl = true;
         } else if (ev.target == albumUnsupDir.toStdString()) {
+          QCOMPARE(det.value(QStringLiteral("excluded_count")).toInt(), 2);
           foundUnsupEnumExcl = true;
+        } else if (ev.target == albumMixedAacDir.toStdString()) {
+          QCOMPARE(det.value(QStringLiteral("excluded_count")).toInt(), 3);
+          QCOMPARE(det.value(QStringLiteral("excluded_files")).toArray().size(), 3);
+          foundMixedAacEnumExcl = true;
+        }
+      }
+      if (ev.operation == "Preflight" && ev.status == "Failed" &&
+          ev.errorCode == ErrorCode::TrackAacCodecRejected &&
+          ev.target == (albumMixedAacDir + QStringLiteral("/09_aac.m4a")).toStdString()) {
+        QCOMPARE(det.value(QStringLiteral("reason")).toString(),
+                 QStringLiteral("aac_codec_rejected"));
+        if (det.value(QStringLiteral("excluded_unsupported_count")).toInt() == 3 &&
+            det.value(QStringLiteral("excluded_unsupported_files")).toArray().size() == 3) {
+          foundMixedAacPreflight = true;
         }
       }
       if (ev.operation == "AlbumRender" && ev.target == mixedOutDir.toStdString()) {
@@ -1604,12 +1674,16 @@ void TestOutputDeviceUi::testStartFromDeckAndAlbumRenderEnumerationExclusion() {
         }
       }
     }
+    QVERIFY(foundMixedQueue);
     QVERIFY(foundMixedEnumExcl);
     QVERIFY(foundMixedInfo);
     QVERIFY(foundMixedSuccess);
     QVERIFY(foundUnsupEnumExcl);
     QVERIFY(foundUnsupFail);
     QVERIFY(foundEmptyFail);
+    QVERIFY(foundMixedAacQueue);
+    QVERIFY(foundMixedAacEnumExcl);
+    QVERIFY(foundMixedAacPreflight);
   }
 
   ctrl.resetRenderStatus();
