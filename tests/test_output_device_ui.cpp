@@ -2068,6 +2068,17 @@ void TestOutputDeviceUi::testBacklightGlowLayerCompliance() {
   QCOMPARE(consoleObj->property("isTrimBypassState").toBool(), true);
 
   ctrl.setDirectModeEnabled(false);
+
+  // 5. Verify Render Monitor switch turns clean cyan when selected (outputRoutingMode == 1)
+  auto *renderMonBtn =
+      consoleObj->findChild<QObject *>(QStringLiteral("renderMonitorRouteBtn"));
+  QVERIFY(renderMonBtn != nullptr);
+  const int prevRoute = ctrl.outputRoutingMode();
+  ctrl.setOutputRoutingMode(1);
+  QCOMPARE(renderMonBtn->property("highlighted").toBool(), true);
+  QCOMPARE(renderMonBtn->property("glowState").toString(), QStringLiteral("on"));
+  QCOMPARE(renderMonBtn->property("accentColor").value<QColor>(), QColor("#00E5FF"));
+  ctrl.setOutputRoutingMode(prevRoute);
 }
 
 QTEST_MAIN(TestOutputDeviceUi)

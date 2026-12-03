@@ -145,6 +145,7 @@ Button {
 
         // 3. Raised Sculpted Keycap Top Face (shifts down 1px when pressed)
         Rectangle {
+            id: keycapFace
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -155,11 +156,16 @@ Button {
             anchors.bottomMargin: btnRoot.down ? 1.5 : 3.5
             radius: Math.max(2, btnRoot.cornerRadius - 1)
             border.color: !btnRoot.enabled
-                          ? "#28303B"
+                          ? (btnRoot.glowEnabled && btnRoot.glowState === "bypass" ? "#66282E" : "#28303B")
                           : (btnRoot.anodizedFill
                              ? "#30ffffff"
-                             : (btnRoot.isActiveState ? Qt.rgba(btnRoot.accentColor.r, btnRoot.accentColor.g, btnRoot.accentColor.b, 0.55) : "#485464"))
+                             : (btnRoot.glowEnabled && btnRoot.glowState === "bypass"
+                                ? Qt.rgba(themeGlow.bypassCoreColor.r, themeGlow.bypassCoreColor.g, themeGlow.bypassCoreColor.b, 0.72)
+                                : (btnRoot.isActiveState ? Qt.rgba(btnRoot.accentColor.r, btnRoot.accentColor.g, btnRoot.accentColor.b, 0.55) : "#485464")))
             border.width: 1
+
+            readonly property color resolvedActiveTop: (btnRoot.glowEnabled && btnRoot.glowState === "bypass") ? "#3B191D" : btnRoot.activeTopColor
+            readonly property color resolvedActiveBottom: (btnRoot.glowEnabled && btnRoot.glowState === "bypass") ? "#1D0B0E" : btnRoot.activeBottomColor
 
             gradient: Gradient {
                 GradientStop {
@@ -171,7 +177,7 @@ Button {
                               : (btnRoot.anodizedFill
                                  ? (btnRoot.hovered ? Qt.lighter(btnRoot.anodizedTop, 1.10) : btnRoot.anodizedTop)
                                  : (btnRoot.isActiveState
-                                    ? btnRoot.activeTopColor
+                                    ? keycapFace.resolvedActiveTop
                                     : (btnRoot.hovered ? btnRoot.hoverBgColor : btnRoot.normalTopColor))))
                 }
                 GradientStop {
@@ -183,7 +189,7 @@ Button {
                               : (btnRoot.anodizedFill
                                  ? Qt.darker(btnRoot.anodizedTop, 1.08)
                                  : (btnRoot.isActiveState
-                                    ? Qt.darker(btnRoot.activeTopColor, 1.12)
+                                    ? Qt.darker(keycapFace.resolvedActiveTop, 1.12)
                                     : (btnRoot.hovered ? "#38414E" : "#2D3440"))))
                 }
                 GradientStop {
@@ -195,7 +201,7 @@ Button {
                               : (btnRoot.anodizedFill
                                  ? btnRoot.anodizedBottom
                                  : (btnRoot.isActiveState
-                                    ? btnRoot.activeBottomColor
+                                    ? keycapFace.resolvedActiveBottom
                                     : btnRoot.normalBottomColor)))
                 }
                 GradientStop {

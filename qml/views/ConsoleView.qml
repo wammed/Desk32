@@ -1672,21 +1672,28 @@ Item {
                             implicitHeight: 44
                             text: qsTr("Listening")
                             fontSize: 14
+                            accentColor: "#00E5FF"
                             highlighted: EngineController.outputRoutingMode === 0
+                            glowState: EngineController.outputRoutingMode === 0 ? "on" : "off"
+                            isEmphasized: EngineController.outputRoutingMode === 0 || down
                             activeTopColor: "#273A4A"
                             activeBottomColor: "#14222D"
                             onClicked: EngineController.setOutputRoutingMode(0)
                         }
 
                         ConsoleButton {
+                            id: renderMonitorRouteBtn
+                            objectName: "renderMonitorRouteBtn"
                             Layout.fillWidth: true
                             implicitHeight: 44
                             text: qsTr("Render Monitor")
                             fontSize: 14
-                            accentColor: "#F5B841"
+                            accentColor: "#00E5FF"
                             highlighted: EngineController.outputRoutingMode === 1
-                            activeTopColor: "#3D311B"
-                            activeBottomColor: "#211A0E"
+                            glowState: EngineController.outputRoutingMode === 1 ? "on" : "off"
+                            isEmphasized: EngineController.outputRoutingMode === 1 || down
+                            activeTopColor: "#273A4A"
+                            activeBottomColor: "#14222D"
                             onClicked: EngineController.setOutputRoutingMode(1)
                         }
 
