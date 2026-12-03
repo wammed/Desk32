@@ -1717,19 +1717,24 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
         preDspR.assign(bufR, bufR + nFrames);
         chain.process(bufL, bufR, nFrames);
         outExecStats->framesProcessed += nFrames;
+        auto trackSample = [&](double postVal, double preVal) {
+            if (postVal == preVal) {
+                return;
+            }
+            // All final render formats (Int16, Int24, WAV Float32, WavPack Float32) clamp output to [-1.0, 1.0].
+            // Compare against the clamped output range so dsp_max_abs_diff and dsp_rms_diff_dbfs
+            // reflect the actually written audio rather than unclamped intermediate headroom.
+            const double clampedPost = std::isfinite(postVal) ? std::clamp(postVal, -1.0, 1.0) : 0.0;
+            const double d = std::abs(clampedPost - preVal);
+            if (d > 0.0) {
+                ++outExecStats->dspSamplesModified;
+                if (d > outExecStats->dspMaxAbsDiff) outExecStats->dspMaxAbsDiff = d;
+                outExecStats->dspDiffSumSq += d * d;
+            }
+        };
         for (size_t k = 0; k < nFrames; ++k) {
-            const double dL = std::abs(bufL[k] - preDspL[k]);
-            if (dL > 0.0) {
-                ++outExecStats->dspSamplesModified;
-                if (dL > outExecStats->dspMaxAbsDiff) outExecStats->dspMaxAbsDiff = dL;
-                outExecStats->dspDiffSumSq += dL * dL;
-            }
-            const double dR = std::abs(bufR[k] - preDspR[k]);
-            if (dR > 0.0) {
-                ++outExecStats->dspSamplesModified;
-                if (dR > outExecStats->dspMaxAbsDiff) outExecStats->dspMaxAbsDiff = dR;
-                outExecStats->dspDiffSumSq += dR * dR;
-            }
+            trackSample(bufL[k], preDspL[k]);
+            trackSample(bufR[k], preDspR[k]);
         }
     };
 

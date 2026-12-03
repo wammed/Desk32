@@ -347,6 +347,7 @@ private slots:
     void testSyncOffSemanticsAndSetterTemplateSync();
     void testQmlRenderPanelEndToEndAllFormatsWithPeq();
     void testSection3ExactReproAndDitherAndDigestLogs();
+    void testDspDiffStatsMatchWrittenAudioAcrossClampedOutputs();
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -2192,6 +2193,161 @@ void TestRenderFormatConversion::testSection3ExactReproAndDitherAndDigestLogs() 
     QVERIFY2(verifiedQueuePostSyncDigest, "Missing QueueTrackRender post-sync PEQ digest in log");
     QVERIFY2(verifiedJobStartSnapshotDigest, "Missing TrackRender job-start snapshot PEQ digest in log");
     QVERIFY2(verifiedTrackExecStats, "Missing RenderTrack execution stats + chain_peq digest in log");
+
+    QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
+    wsMgr.closeWorkspaceForShutdown();
+}
+
+void TestRenderFormatConversion::testDspDiffStatsMatchWrittenAudioAcrossClampedOutputs() {
+    const QString wsDir = m_tempDir->filePath("dsp_stats_ws");
+    const QString srcDir = m_tempDir->filePath("dsp_stats_src");
+    QVERIFY(QDir().mkpath(wsDir));
+    QVERIFY(QDir().mkpath(srcDir));
+
+    const QString origTrack = srcDir + "/pink_96k_24bit.wav";
+    QVERIFY(writePinkNoise96k24BitWav(origTrack, 48000));
+
+    DecodedRawAudio origDec;
+    QString decErr;
+    QVERIFY2(decodeRawWithFFmpeg(origTrack, origDec, decErr), qPrintable(decErr));
+    QCOMPARE(origDec.sampleRate, 96000);
+    QCOMPARE(origDec.s24Interleaved.size(), static_cast<size_t>(48000 * 2));
+
+    auto origToDouble = [](int32_t s24) -> double {
+        return static_cast<double>(s24) / 8388608.0;
+    };
+
+    auto& wsMgr = WorkspaceManager::instance();
+    wsMgr.simulateAppRestartForTesting();
+    QString wsErr;
+    QVERIFY2(wsMgr.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+
+    auto& ctrl = EngineController::instance();
+    QVERIFY(ctrl.initialize(/*offlineMode=*/true));
+    QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
+    QVERIFY(ctrl.loadTrack("A", origTrack));
+
+    auto findRenderTrackStats = [](const QString& taskId, QJsonObject& outDet) -> bool {
+        desk32::core::log::LogService::instance().flush();
+        const auto events = desk32::core::log::LogService::instance().queryLogs();
+        const std::string parentOp = ("RENDER_" + taskId).toStdString();
+        for (const auto& ev : events) {
+            if (ev.operation == "RenderTrack" && ev.status == "Success" &&
+                ev.parentOperationId == parentOp) {
+                outDet = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    struct DiffMetrics {
+        uint64_t diffCount = 0;
+        double maxAbs = 0.0;
+        double rmsDbfs = -999.0;
+    };
+    auto measureDecodedDiff = [&](const DecodedRawAudio& dec) -> DiffMetrics {
+        DiffMetrics m;
+        const size_t n = origDec.s24Interleaved.size();
+        double sumSq = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            const double refVal = origToDouble(origDec.s24Interleaved[i]);
+            const double outVal = !dec.fltInterleaved.empty()
+                                      ? static_cast<double>(dec.fltInterleaved[i])
+                                      : origToDouble(dec.s24Interleaved[i]);
+            const double d = std::abs(outVal - refVal);
+            if (d > 0.0) {
+                ++m.diffCount;
+                if (d > m.maxAbs) m.maxAbs = d;
+                sumSq += d * d;
+            }
+        }
+        const double rms = (n > 0 && sumSq > 0.0) ? std::sqrt(sumSq / static_cast<double>(n)) : 0.0;
+        m.rmsDbfs = (rms > 0.0) ? (20.0 * std::log10(rms)) : -999.0;
+        return m;
+    };
+
+    // 1. Dry render + dither ON must still log zero DSP modification stats
+    {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), 1 /*Int24*/, 0 /*Original*/,
+                                                  48000.0, true /*apply_dither=true*/, true /*enableDsp*/, 0 /*WAV*/);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        QJsonObject det;
+        QVERIFY(findRenderTrackStats(tid, det));
+        QCOMPARE(det.value("dsp_samples_modified").toInteger(), static_cast<qint64>(0));
+        QCOMPARE(det.value("dsp_max_abs_diff").toDouble(), 0.0);
+        QCOMPARE(det.value("dsp_rms_diff_dbfs").toDouble(), -999.0);
+    }
+
+    // 2. High-boost PEQ (BASS CUT & TREBLE BOOST) where unclamped RenderChain output exceeds [-1.0, 1.0].
+    //    Verify 24-bit WAV/FLAC/ALAC/WavPack AND Float32 WAV log stats matching the actual clamped output files.
+    const QString presetPath = writeBassCutTrebleBoostPresetJson(m_tempDir->filePath("BASS_CUT_TREBLE_BOOST_STATS.json"));
+    QVERIFY(!presetPath.isEmpty());
+    QVERIFY(ctrl.applyDspPresetFromFile(presetPath));
+    ctrl.setDspNodeBypass(QStringLiteral("PEQ"), false);
+
+    struct TargetCase {
+        int fmt;
+        int bitDepth;
+    };
+    const std::vector<TargetCase> cases = {
+        {0, 1}, // WAV 24-bit
+        {1, 1}, // FLAC 24-bit
+        {2, 1}, // ALAC 24-bit
+        {3, 1}, // WavPack 24-bit
+        {0, 2}, // WAV Float32
+    };
+
+    double baselineMaxAbs = -1.0;
+    double baselineRmsDbfs = 0.0;
+    qint64 baselineModified = -1;
+
+    for (const auto& tc : cases) {
+        const QString tid = ctrl.startTrackRender(QStringLiteral("A"), tc.bitDepth, 0 /*Original*/,
+                                                  48000.0, false /*dither*/, true /*enableDsp*/, tc.fmt);
+        QVERIFY(!tid.isEmpty());
+        QVERIFY(waitForRenderIdle(ctrl.renderEngine()));
+        QCOMPARE(ctrl.renderStatus(), static_cast<int>(RenderStatus::Completed));
+
+        QJsonObject det;
+        QVERIFY(findRenderTrackStats(tid, det));
+        const qint64 loggedModified = det.value("dsp_samples_modified").toInteger();
+        const double loggedMaxAbs = det.value("dsp_max_abs_diff").toDouble();
+        const double loggedRmsDbfs = det.value("dsp_rms_diff_dbfs").toDouble();
+
+        // Clamped output against [-0.45, 0.45] input must have max diff <= 1.45 (not ~4.9 unclamped)
+        QVERIFY2(loggedMaxAbs > 0.5 && loggedMaxAbs <= 1.45,
+                 qPrintable(QString("Unexpected unclamped dsp_max_abs_diff=%1").arg(loggedMaxAbs)));
+        QVERIFY2(loggedRmsDbfs < 0.0 && loggedRmsDbfs > -10.0,
+                 qPrintable(QString("Unexpected unclamped dsp_rms_diff_dbfs=%1").arg(loggedRmsDbfs)));
+
+        if (baselineModified < 0) {
+            baselineModified = loggedModified;
+            baselineMaxAbs = loggedMaxAbs;
+            baselineRmsDbfs = loggedRmsDbfs;
+        } else {
+            QCOMPARE(loggedModified, baselineModified);
+            QCOMPARE(loggedMaxAbs, baselineMaxAbs);
+            QCOMPARE(loggedRmsDbfs, baselineRmsDbfs);
+        }
+
+        DecodedRawAudio dec;
+        QVERIFY2(decodeRawWithFFmpeg(ctrl.renderOutputFiles().first(), dec, decErr), qPrintable(decErr));
+        const DiffMetrics actual = measureDecodedDiff(dec);
+
+        // Max abs diff and RMS diff must match actual written audio within quantization/float32 precision
+        QVERIFY2(std::abs(loggedMaxAbs - actual.maxAbs) < 1e-6,
+                 qPrintable(QString("fmt=%1 depth=%2 loggedMaxAbs=%3 actual=%4")
+                                .arg(tc.fmt).arg(tc.bitDepth).arg(loggedMaxAbs, 0, 'g', 12).arg(actual.maxAbs, 0, 'g', 12)));
+        QVERIFY2(std::abs(loggedRmsDbfs - actual.rmsDbfs) < 1e-4,
+                 qPrintable(QString("fmt=%1 depth=%2 loggedRms=%3 actual=%4")
+                                .arg(tc.fmt).arg(tc.bitDepth).arg(loggedRmsDbfs, 0, 'g', 12).arg(actual.rmsDbfs, 0, 'g', 12)));
+
+        if (tc.bitDepth == 2) {
+            QCOMPARE(static_cast<uint64_t>(loggedModified), actual.diffCount);
+        }
+    }
 
     QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
     wsMgr.closeWorkspaceForShutdown();
