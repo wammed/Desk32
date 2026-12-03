@@ -82,6 +82,47 @@ bool isSupportedAudioFileName(const QString &fileName) {
       QFileInfo(fileName).suffix().toLower());
 }
 
+QString displayNameForProbedCodec(const std::string &codecName) {
+  const QString raw = QString::fromStdString(codecName).trimmed();
+  const QString lower = raw.toLower();
+  if (lower == QStringLiteral("pcm_s16le") ||
+      lower == QStringLiteral("pcm_s24le") ||
+      lower == QStringLiteral("pcm_s32le") ||
+      lower == QStringLiteral("pcm_f32le") ||
+      lower == QStringLiteral("pcm_f64le") ||
+      lower == QStringLiteral("pcm_u8") ||
+      lower == QStringLiteral("pcm_s8")) {
+    return QStringLiteral("WAV");
+  }
+  if (lower.startsWith(QStringLiteral("pcm_"))) {
+    return QStringLiteral("PCM");
+  }
+  if (lower == QStringLiteral("flac")) {
+    return QStringLiteral("FLAC");
+  }
+  if (lower == QStringLiteral("alac")) {
+    return QStringLiteral("ALAC");
+  }
+  if (lower == QStringLiteral("wavpack")) {
+    return QStringLiteral("WavPack");
+  }
+  if (lower == QStringLiteral("mp3") || lower == QStringLiteral("mp3float") ||
+      lower == QStringLiteral("mp3adu") ||
+      lower == QStringLiteral("mp3adufloat") ||
+      lower == QStringLiteral("mp3on4") ||
+      lower == QStringLiteral("mp3on4float")) {
+    return QStringLiteral("MP3");
+  }
+  if (lower == QStringLiteral("vorbis") ||
+      lower == QStringLiteral("libvorbis")) {
+    return QStringLiteral("Vorbis");
+  }
+  if (lower == QStringLiteral("opus") || lower == QStringLiteral("libopus")) {
+    return QStringLiteral("Opus");
+  }
+  return raw.isEmpty() ? QStringLiteral("unknown") : raw;
+}
+
 QString trackOriginToText(TrackOrigin origin) {
   switch (origin) {
   case TrackOrigin::WorkspaceAppCopied:
@@ -2250,6 +2291,36 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
             "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
             sourceCanon, "{}", "", "",
             core::log::ErrorCode::WorkspaceNonStereoRejected, 0.0);
+        return res;
+      }
+
+      if (knownUnsupAudioExt) {
+        const QString fileName = QFileInfo(sourceCanon).fileName();
+        const QString extLabel = QStringLiteral(".") + extLower;
+        const std::string detectedCodec = probeDecoder.formatInfo().codecName;
+        const QString detectedLabel = displayNameForProbedCodec(detectedCodec);
+        res.status = ImportResultStatus::Failed;
+        res.message =
+            tr("Cannot import '%1': the file contains %2 audio but uses the "
+               "unsupported '%3' extension. Rename the file to match its "
+               "actual format (Error %4).")
+                .arg(fileName, detectedLabel, extLabel,
+                     QString::number(
+                         core::log::ErrorCode::WorkspaceImportExcludedUnsupported));
+        setLastError(res.message);
+        QJsonObject det;
+        det.insert(QStringLiteral("source_path"), sourceCanon);
+        det.insert(QStringLiteral("extension"), extLower);
+        det.insert(QStringLiteral("detected_codec"),
+                   QString::fromStdString(detectedCodec));
+        det.insert(QStringLiteral("reason"),
+                   QStringLiteral("extension_content_mismatch"));
+        core::log::LogService::instance().log(
+            "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
+            sourceCanon,
+            QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+            "", "",
+            core::log::ErrorCode::WorkspaceImportExcludedUnsupported, 0.0);
         return res;
       }
     }

@@ -4555,6 +4555,10 @@ PRESERVE</source>
         <source>Cannot import &apos;%1&apos;: audio file could not be opened by decoder (%2) (Error %3).</source>
         <translation>&apos;%1&apos; を取り込めません: デコーダで音声ファイルを開けませんでした（%2）（エラー %3）。</translation>
     </message>
+    <message>
+        <source>Cannot import &apos;%1&apos;: the file contains %2 audio but uses the unsupported &apos;%3&apos; extension. Rename the file to match its actual format (Error %4).</source>
+        <translation>&apos;%1&apos; を取り込めません: 中身は %2 音声ですが、未対応の拡張子 &apos;%3&apos; が付いています。実際の形式に合わせてファイル名を変更してください（エラー %4）。</translation>
+    </message>
 </context>
 <context>
     <name>desk32::engine::render::RenderEngine</name>

@@ -1254,6 +1254,42 @@ void TestWorkspaceV381::
   QVERIFY(aacM4aImp.message.contains("AAC", Qt::CaseInsensitive));
   QVERIFY(aacM4aImp.message.contains(QString::number(ErrorCode::TrackAacCodecRejected)));
 
+  // Extension/content mismatch with playable audio behind a known unsupported extension
+  // (.wma/.dsf) must fail after probe with Error 7016 and reason=extension_content_mismatch
+  // (never reaching TagLib provenance embedding), whereas AAC content with .wma must still
+  // fail at the probe stage with Error 1006.
+  const QString wavAsWma = srcDir + "/wav_as_wma.wma";
+  const QString wavAsDsf = srcDir + "/wav_as_dsf.dsf";
+  const QString aacAsWma = srcDir + "/aac_as_wma.wma";
+  QVERIFY(QFile::copy(stereoWav, wavAsWma));
+  QVERIFY(QFile::copy(stereoWav, wavAsDsf));
+  QVERIFY(QFile::copy(aacM4a, aacAsWma));
+
+  const auto wavAsWmaImp = ws.importFile(wavAsWma);
+  QCOMPARE(wavAsWmaImp.status, ImportResultStatus::Failed);
+  QCOMPARE(wavAsWmaImp.message,
+           QStringLiteral(
+               "Cannot import 'wav_as_wma.wma': the file contains WAV audio "
+               "but uses the unsupported '.wma' extension. Rename the file to "
+               "match its actual format (Error 7016)."));
+  QVERIFY(!QFile::exists(wsDir + "/wav_as_wma.wma"));
+
+  const auto wavAsDsfImp = ws.importFile(wavAsDsf);
+  QCOMPARE(wavAsDsfImp.status, ImportResultStatus::Failed);
+  QCOMPARE(wavAsDsfImp.message,
+           QStringLiteral(
+               "Cannot import 'wav_as_dsf.dsf': the file contains WAV audio "
+               "but uses the unsupported '.dsf' extension. Rename the file to "
+               "match its actual format (Error 7016)."));
+  QVERIFY(!QFile::exists(wsDir + "/wav_as_dsf.dsf"));
+
+  const auto aacAsWmaImp = ws.importFile(aacAsWma);
+  QCOMPARE(aacAsWmaImp.status, ImportResultStatus::Failed);
+  QVERIFY(aacAsWmaImp.message.contains("AAC", Qt::CaseInsensitive));
+  QVERIFY(aacAsWmaImp.message.contains(QString::number(ErrorCode::TrackAacCodecRejected)));
+  QVERIFY(!aacAsWmaImp.message.contains(QString::number(ErrorCode::WorkspaceImportExcludedUnsupported)));
+  QVERIFY(!QFile::exists(wsDir + "/aac_as_wma.wma"));
+
   // Externally placed AAC/WMA/DSD files inside workspace must still be rejected by Deck load
   const QString extAacM4a = wsDir + "/external_aac.m4a";
   const QString extWma = wsDir + "/external_wma.wma";
@@ -1275,31 +1311,48 @@ void TestWorkspaceV381::
   QVERIFY(ws.deleteWorkspaceFile("external_wma.wma", err));
   QVERIFY(ws.deleteWorkspaceFile("external_dsd.dsf", err));
 
-  // ALAC in .m4a must import and load normally
+  // ALAC in .m4a and FLAC must import and load normally
   const auto alacImp = ws.importFile(alacM4a);
   QCOMPARE(alacImp.status, ImportResultStatus::Imported);
   QVERIFY(ctrl.loadTrack("D", alacImp.destPath));
   ctrl.stop("D");
 
+  const QString stereoFlac = srcDir + "/stereo_track.flac";
+  QVERIFY(createTestFlacViaFfmpeg(stereoWav, stereoFlac));
+  const auto flacImp = ws.importFile(stereoFlac);
+  QCOMPARE(flacImp.status, ImportResultStatus::Imported);
+  QVERIFY(ctrl.loadTrack("D", flacImp.destPath));
+  ctrl.stop("D");
+
   // Verify AAC (1006), WMA (1007), DSD (1008), unsupported extension gate (7016),
-  // and corrupt decode probe (1001) rejections were logged
+  // extension/content mismatch (7016), and corrupt decode probe (1001) rejections were logged
   LogService::instance().flush();
   {
     desk32::core::log::LogFilter f;
     f.limit = 200;
     const auto evs = LogService::instance().queryLogs(f);
     bool foundWsAac = false;
+    bool foundWsAacSpoofWma = false;
+    bool foundWsAacSpoofWmaMismatch = false;
     bool foundDeckAac = false;
     bool foundWsWma = false;
     bool foundDeckWma = false;
     bool foundWsDsd = false;
     bool foundDeckDsd = false;
     bool foundWsTxtGate = false;
+    bool foundWsWavAsWmaMismatch = false;
+    bool foundWsWavAsDsfMismatch = false;
     bool foundWsCorruptProbe = false;
     for (const auto &ev : evs) {
       if (ev.errorCode == ErrorCode::TrackAacCodecRejected) {
         if (ev.category == "Workspace" && ev.operation == "ImportFile") {
           foundWsAac = true;
+          if (ev.target.find("aac_as_wma.wma") != std::string::npos) {
+            const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+            if (det.value("reason").toString() == "aac_codec_rejected") {
+              foundWsAacSpoofWma = true;
+            }
+          }
         }
         if (ev.category == "Deck" && ev.operation == "LoadTrack") {
           foundDeckAac = true;
@@ -1336,6 +1389,30 @@ void TestWorkspaceV381::
             foundWsTxtGate = true;
           }
         }
+        if (ev.errorCode == ErrorCode::WorkspaceImportExcludedUnsupported &&
+            ev.target.find("wav_as_wma.wma") != std::string::npos) {
+          const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+          if (det.value("reason").toString() == "extension_content_mismatch" &&
+              det.value("extension").toString() == "wma" &&
+              det.value("detected_codec").toString() == "pcm_s24le" &&
+              det.value("source_path").toString() == QFileInfo(wavAsWma).canonicalFilePath()) {
+            foundWsWavAsWmaMismatch = true;
+          }
+        }
+        if (ev.errorCode == ErrorCode::WorkspaceImportExcludedUnsupported &&
+            ev.target.find("wav_as_dsf.dsf") != std::string::npos) {
+          const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+          if (det.value("reason").toString() == "extension_content_mismatch" &&
+              det.value("extension").toString() == "dsf" &&
+              det.value("detected_codec").toString() == "pcm_s24le" &&
+              det.value("source_path").toString() == QFileInfo(wavAsDsf).canonicalFilePath()) {
+            foundWsWavAsDsfMismatch = true;
+          }
+        }
+        if (ev.target.find("aac_as_wma.wma") != std::string::npos &&
+            ev.errorCode == ErrorCode::WorkspaceImportExcludedUnsupported) {
+          foundWsAacSpoofWmaMismatch = true;
+        }
         if (ev.errorCode == ErrorCode::TrackOpenFailed &&
             ev.target.find("corrupt_audio.wav") != std::string::npos) {
           const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
@@ -1347,12 +1424,16 @@ void TestWorkspaceV381::
       }
     }
     QVERIFY(foundWsAac);
+    QVERIFY(foundWsAacSpoofWma);
+    QVERIFY(!foundWsAacSpoofWmaMismatch);
     QVERIFY(foundDeckAac);
     QVERIFY(foundWsWma);
     QVERIFY(foundDeckWma);
     QVERIFY(foundWsDsd);
     QVERIFY(foundDeckDsd);
     QVERIFY(foundWsTxtGate);
+    QVERIFY(foundWsWavAsWmaMismatch);
+    QVERIFY(foundWsWavAsDsfMismatch);
     QVERIFY(foundWsCorruptProbe);
   }
 
