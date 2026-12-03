@@ -26,9 +26,10 @@ Button {
     topPadding: 3
     bottomPadding: 3
 
-    ToolTip.visible: hovered && (toolTipText.length > 0 || switchLabel.truncated)
-    ToolTip.text: toolTipText.length > 0 ? toolTipText : text
-    ToolTip.delay: 350
+    ConsoleToolTip {
+        visible: switchRoot.hovered && (switchRoot.toolTipText.length > 0 || switchLabel.truncated)
+        text: switchRoot.toolTipText.length > 0 ? switchRoot.toolTipText : switchRoot.text
+    }
 
     // Layer 4: Crisp high-contrast text + indicator dot (no blur/glow applied to text)
     contentItem: Item {

@@ -43,9 +43,10 @@ Button {
 
     readonly property bool isActiveState: highlighted || checked
 
-    ToolTip.visible: hovered && (toolTipText.length > 0 || contentLabel.truncated)
-    ToolTip.text: toolTipText.length > 0 ? toolTipText : text
-    ToolTip.delay: 350
+    ConsoleToolTip {
+        visible: btnRoot.hovered && (btnRoot.toolTipText.length > 0 || contentLabel.truncated)
+        text: btnRoot.toolTipText.length > 0 ? btnRoot.toolTipText : btnRoot.text
+    }
 
     contentItem: Item {
         implicitWidth: contentLabel.implicitWidth + (btnRoot.showLed ? 13 : 0)

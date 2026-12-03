@@ -172,6 +172,7 @@ qt_add_qml_module(desk32
         qml/components/ConsoleKnob.qml
         qml/components/ConsoleLedMeter.qml
         qml/components/ConsoleSwitch.qml
+        qml/components/ConsoleToolTip.qml
         qml/components/DeckSlotCard.qml
         qml/components/PresetModalPopup.qml
         qml/components/RecessedScreenOverlay.qml
@@ -224,6 +225,7 @@ qt_add_translations(desk32
         qml/components/ConsoleKnob.qml
         qml/components/ConsoleLedMeter.qml
         qml/components/ConsoleSwitch.qml
+        qml/components/ConsoleToolTip.qml
         qml/components/DeckSlotCard.qml
         qml/components/PresetModalPopup.qml
         qml/components/RecessedScreenOverlay.qml

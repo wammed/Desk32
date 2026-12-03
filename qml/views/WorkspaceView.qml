@@ -985,10 +985,12 @@ Item {
                                                         hoverEnabled: true
                                                         acceptedButtons: Qt.NoButton
                                                     }
-                                                    ToolTip.visible: wsItemOriginHover.containsMouse
-                                                    ToolTip.text: wsItemOriginBadge.isAppCopied
-                                                                  ? qsTr("Workspace (App-Copied): Copied into the open workspace by Desk32")
-                                                                  : qsTr("Workspace (External): Copied or moved into the workspace externally")
+                                                    ConsoleToolTip {
+                                                        visible: wsItemOriginHover.containsMouse
+                                                        text: wsItemOriginBadge.isAppCopied
+                                                              ? qsTr("Workspace (App-Copied): Copied into the open workspace by Desk32")
+                                                              : qsTr("Workspace (External): Copied or moved into the workspace externally")
+                                                    }
                                                 }
                                                 Rectangle {
                                                     visible: modelData.trackOrigin === 1 && !!modelData.logOnlyProvenance

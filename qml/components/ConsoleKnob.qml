@@ -98,26 +98,44 @@ Item {
             Layout.preferredWidth: knobRoot.knobDiameter + knobRoot.dialPad
             Layout.preferredHeight: knobRoot.knobDiameter + knobRoot.dialPad
 
-            // Layer 1 (Backlight): Circular ambient glow leaking from the knob root gap (1.36x knob diameter)
+            readonly property real outerGlowDiameter: knobRoot.isCompactKnob
+                                                      ? (knobRoot.knobDiameter + 34)
+                                                      : Math.max(knobRoot.knobDiameter * 1.40, knobRoot.knobDiameter + 44)
+            readonly property real collarGlowDiameter: knobRoot.knobDiameter + (knobRoot.isCompactKnob ? 22 : 28)
+
+            // Layer 0: Broad directional cast shadow on panel face (sits below emitted root backlight)
             Image {
                 anchors.centerIn: parent
-                width: knobRoot.knobDiameter * 1.36
-                height: knobRoot.knobDiameter * 1.36
+                anchors.horizontalCenterOffset: 2
+                anchors.verticalCenterOffset: 5
+                width: knobRoot.knobDiameter + 28
+                height: knobRoot.knobDiameter + 28
+                source: "qrc:/Desk32/resources/ui/knob_cast_shadow.png"
+                smooth: true
+                mipmap: true
+                opacity: knobRoot.glowState === "off" ? 0.65 : 0.85
+            }
+
+            // Layer 1 (Backlight): Circular ambient glow leaking from the knob root gap
+            Image {
+                anchors.centerIn: parent
+                width: dialContainer.outerGlowDiameter
+                height: dialContainer.outerGlowDiameter
                 source: themeGlow.radialGlowSource(knobRoot.glowState)
                 smooth: true
                 mipmap: true
                 opacity: themeGlow.resolvedOpacity(knobRoot.glowState, knobRoot.isEmphasized, themeGlow.knobBaseScale)
             }
 
-            // Soft inner root-gap halo right behind the machined base collar (no hard ring outside ticks)
+            // Inner root-gap collar glow right around the machined base rim
             Image {
                 anchors.centerIn: parent
-                width: knobRoot.knobDiameter + 22
-                height: knobRoot.knobDiameter + 22
+                width: dialContainer.collarGlowDiameter
+                height: dialContainer.collarGlowDiameter
                 source: themeGlow.radialGlowSource(knobRoot.glowState)
                 smooth: true
                 mipmap: true
-                opacity: themeGlow.resolvedOpacity(knobRoot.glowState, knobRoot.isEmphasized, 0.78)
+                opacity: themeGlow.resolvedOpacity(knobRoot.glowState, knobRoot.isEmphasized, 0.88)
             }
 
             // Layer 2: Dynamic LED ring / value arc + outer ticks (Scene Graph Canvas, never baked)
@@ -160,10 +178,18 @@ Item {
                         ctx.stroke()
                     }
 
-                    // Recessed unlit arc track
+                    // Recessed unlit arc track + subtle state backlight tint so zero-value knobs reflect state
+                    var arcCol = knobRoot.effectiveArcColor
                     ctx.beginPath()
                     ctx.strokeStyle = "#141920"
                     ctx.lineWidth = 4.5
+                    ctx.lineCap = "round"
+                    ctx.arc(cx, cy, ringR, startRad, endRad, false)
+                    ctx.stroke()
+
+                    ctx.beginPath()
+                    ctx.strokeStyle = Qt.rgba(arcCol.r, arcCol.g, arcCol.b, knobRoot.glowState === "bypass" ? 0.34 : (knobRoot.glowState === "off" ? 0.14 : 0.18))
+                    ctx.lineWidth = 2.2
                     ctx.lineCap = "round"
                     ctx.arc(cx, cy, ringR, startRad, endRad, false)
                     ctx.stroke()
@@ -176,7 +202,6 @@ Item {
                     if (Math.abs(curRad - originRad) > 0.005) {
                         var a0 = Math.min(originRad, curRad)
                         var a1 = Math.max(originRad, curRad)
-                        var arcCol = knobRoot.effectiveArcColor
                         var outerAlpha = knobRoot.isEmphasized ? 0.45 : (knobRoot.glowState === "off" ? 0.24 : 0.32)
 
                         // Soft outer glow pass
@@ -196,19 +221,6 @@ Item {
                         ctx.stroke()
                     }
                 }
-            }
-
-            // Layer 3a: Broad directional cast shadow on panel face
-            Image {
-                anchors.centerIn: parent
-                anchors.horizontalCenterOffset: 2
-                anchors.verticalCenterOffset: 5
-                width: knobRoot.knobDiameter + 28
-                height: knobRoot.knobDiameter + 28
-                source: "qrc:/Desk32/resources/ui/knob_cast_shadow.png"
-                smooth: true
-                mipmap: true
-                opacity: knobRoot.glowState === "off" ? 0.65 : 0.85
             }
 
             // Layer 3b: Machined well & directional cast shadow

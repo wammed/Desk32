@@ -492,6 +492,16 @@ Item {
         function onExternalInsertStatusChanged() {
             if (typeof patchBayCanvas !== "undefined") patchBayCanvas.requestPaint()
         }
+        function onGlobalDspBypassChanged() {
+            consoleRoot.refreshEqCurve()
+            if (typeof filterMiniCanvas !== "undefined") filterMiniCanvas.requestPaint()
+            if (typeof reverbMiniCanvas !== "undefined") reverbMiniCanvas.requestPaint()
+        }
+        function onDiagnosticsChanged() {
+            consoleRoot.refreshEqCurve()
+            if (typeof filterMiniCanvas !== "undefined") filterMiniCanvas.requestPaint()
+            if (typeof reverbMiniCanvas !== "undefined") reverbMiniCanvas.requestPaint()
+        }
     }
 
     // Dark recessed steel console chassis background (deep valley contrast for mounted modules)
@@ -1239,17 +1249,22 @@ Item {
                                             }
 
                                             if (consoleRoot.currentOpTab === 0) {
-                                                var geqByp = EngineController.geqBypassed || EngineController.geqGlobalBypass || consoleRoot.isDirect
+                                                var geqChainByp = EngineController.globalDspBypass || consoleRoot.isDirect || EngineController.geqGlobalBypass
+                                                var geqByp = EngineController.geqBypassed || geqChainByp
                                                 drawEqCurve(EngineController.getGeqCurve(180),
-                                                            geqByp ? "rgba(47, 224, 255, 0.50)" : "#2FE0FF",
+                                                            geqChainByp ? "rgba(239, 68, 68, 0.62)" : (geqByp ? "rgba(47, 224, 255, 0.50)" : "#2FE0FF"),
                                                             geqByp ? null : "rgba(0, 229, 255, 0.22)",
                                                             geqByp ? 1.8 : 2.4, geqByp)
                                                 consoleRoot.cachedPeqNodes = []
                                             } else {
                                                 if (consoleRoot.showGeqOverlayOnPeq) {
-                                                    drawEqCurve(EngineController.getGeqCurve(180), "rgba(120, 208, 255, 0.45)", null, 1.4, true)
+                                                    var geqOvChainByp = EngineController.globalDspBypass || consoleRoot.isDirect || EngineController.geqGlobalBypass
+                                                    drawEqCurve(EngineController.getGeqCurve(180),
+                                                                geqOvChainByp ? "rgba(239, 68, 68, 0.42)" : "rgba(120, 208, 255, 0.45)",
+                                                                null, 1.4, true)
                                                 }
-                                                var peqByp = !consoleRoot.peqEditListening && (EngineController.peqBypassed || EngineController.peqGlobalBypass || consoleRoot.isDirect)
+                                                var peqChainByp = EngineController.globalDspBypass || consoleRoot.isDirect || (!consoleRoot.peqEditListening && EngineController.peqGlobalBypass)
+                                                var peqByp = peqChainByp || (!consoleRoot.peqEditListening && EngineController.peqBypassed)
                                                 var drawBoth = (consoleRoot.monitorChannelMode === 0)
                                                 var showL = drawBoth || consoleRoot.monitorChannelMode === 1 || (consoleRoot.monitorChannelMode === 3 && !consoleRoot.peqRightChannel)
                                                 var showR = drawBoth || consoleRoot.monitorChannelMode === 2 || (consoleRoot.monitorChannelMode === 3 && consoleRoot.peqRightChannel)
@@ -1257,21 +1272,25 @@ Item {
                                                     var ptsL = consoleRoot.peqEditListening
                                                                ? EngineController.getListeningCurve(false, 180)
                                                                : EngineController.getPeqCurve(false, 180)
-                                                    var colL = consoleRoot.peqEditListening
-                                                               ? "#4CE0B3"
-                                                               : (peqByp ? "rgba(47, 224, 255, 0.58)" : "#2FE0FF")
+                                                    var colL = peqChainByp
+                                                               ? "rgba(239, 68, 68, 0.62)"
+                                                               : (consoleRoot.peqEditListening
+                                                                  ? "#4CE0B3"
+                                                                  : (peqByp ? "rgba(47, 224, 255, 0.52)" : "#2FE0FF"))
                                                     drawEqCurve(ptsL, colL,
                                                                 (!peqByp && !consoleRoot.peqRightChannel) ? "rgba(0, 229, 255, 0.16)" : null,
-                                                                !consoleRoot.peqRightChannel ? 2.4 : 1.5, peqByp)
+                                                                !consoleRoot.peqRightChannel ? (peqByp ? 1.8 : 2.4) : 1.5, peqByp)
                                                 }
                                                 if (showR) {
                                                     var ptsR = consoleRoot.peqEditListening
                                                                ? EngineController.getListeningCurve(true, 180)
                                                                : EngineController.getPeqCurve(true, 180)
-                                                    var colR = peqByp ? "rgba(245, 184, 65, 0.58)" : "#F5B841"
+                                                    var colR = peqChainByp
+                                                               ? "rgba(239, 68, 68, 0.56)"
+                                                               : (peqByp ? "rgba(245, 184, 65, 0.52)" : "#F5B841")
                                                     drawEqCurve(ptsR, colR,
                                                                 (!peqByp && consoleRoot.peqRightChannel) ? "rgba(245, 184, 65, 0.16)" : null,
-                                                                consoleRoot.peqRightChannel ? 2.4 : 1.5, peqByp)
+                                                                consoleRoot.peqRightChannel ? (peqByp ? 1.8 : 2.4) : 1.5, peqByp)
                                                 }
 
                                                 // Draw enabled PEQ band nodes (unused hidden; slight radial offset when overlapping)
@@ -1281,7 +1300,9 @@ Item {
                                                     var nd = nodes[ni]
                                                     var isSel = (nd.isRight === consoleRoot.peqRightChannel && nd.band === consoleRoot.selectedPeqBand)
                                                     var isHov = (nd.isRight === consoleRoot.hoveredPeqIsRight && nd.band === consoleRoot.hoveredPeqBand)
-                                                    var col = nd.isRight ? "#F5B841" : (consoleRoot.peqEditListening ? "#4CE0B3" : "#2FE0FF")
+                                                    var col = peqChainByp
+                                                              ? "rgba(239, 68, 68, 0.72)"
+                                                              : (nd.isRight ? "#F5B841" : (consoleRoot.peqEditListening ? "#4CE0B3" : "#2FE0FF"))
 
                                                     if (Math.abs(nd.drawX - nd.trueX) > 0.5 || Math.abs(nd.drawY - nd.trueY) > 0.5) {
                                                         ctx.strokeStyle = "rgba(255,255,255,0.28)"
@@ -1855,14 +1876,15 @@ Item {
                                             }
                                         }
 
-                                        ToolTip.visible: balMouse.containsMouse
-                                        ToolTip.delay: 450
-                                        ToolTip.text: {
-                                            const b = EngineController.masterBalance;
-                                            const lGain = b > 0 ? Math.max(0, 1 - b) : 1;
-                                            const rGain = b < 0 ? Math.max(0, 1 + b) : 1;
-                                            const fmt = function(g) { return g <= 0.0001 ? "-∞ dB" : (20 * Math.log(g) / Math.LN10).toFixed(1) + " dB"; };
-                                            return qsTr("Balance (drag L/R, double-click or right-click to Center)\nL: %1  |  R: %2").arg(fmt(lGain)).arg(fmt(rGain));
+                                        ConsoleToolTip {
+                                            visible: balMouse.containsMouse
+                                            text: {
+                                                const b = EngineController.masterBalance;
+                                                const lGain = b > 0 ? Math.max(0, 1 - b) : 1;
+                                                const rGain = b < 0 ? Math.max(0, 1 + b) : 1;
+                                                const fmt = function(g) { return g <= 0.0001 ? "-∞ dB" : (20 * Math.log(g) / Math.LN10).toFixed(1) + " dB"; };
+                                                return qsTr("Balance (drag L/R, double-click or right-click to Center)\nL: %1  |  R: %2").arg(fmt(lGain)).arg(fmt(rGain));
+                                            }
                                         }
                                     }
 
@@ -2018,9 +2040,10 @@ Item {
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.NoButton
                                             }
-                                            ToolTip.visible: tpHoverL.containsMouse
-                                            ToolTip.delay: 450
-                                            ToolTip.text: qsTr("Left Master True Peak Hold (4x linear-phase FIR)\nResets on Stop / track end; preserved on Pause")
+                                            ConsoleToolTip {
+                                                visible: tpHoverL.containsMouse
+                                                text: qsTr("Left Master True Peak Hold (4x linear-phase FIR)\nResets on Stop / track end; preserved on Pause")
+                                            }
                                         }
                                     }
 
@@ -2300,9 +2323,10 @@ Item {
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.NoButton
                                             }
-                                            ToolTip.visible: tpHoverR.containsMouse
-                                            ToolTip.delay: 450
-                                            ToolTip.text: qsTr("Right Master True Peak Hold (4x linear-phase FIR)\nResets on Stop / track end; preserved on Pause")
+                                            ConsoleToolTip {
+                                                visible: tpHoverR.containsMouse
+                                                text: qsTr("Right Master True Peak Hold (4x linear-phase FIR)\nResets on Stop / track end; preserved on Pause")
+                                            }
                                         }
                                     }
                                 }
@@ -2630,8 +2654,10 @@ Item {
                                         radius: 5
                                         color: presetOn ? "#00E5FF" : "#2D3743"
                                         border.color: presetOn ? "#8DF2FF" : "#445160"
-                                        ToolTip.visible: geqIndMa.containsMouse
-                                        ToolTip.text: presetOn ? qsTr("GEQ Preset Applied") : qsTr("GEQ Preset Indicator: OFF")
+                                        ConsoleToolTip {
+                                            visible: geqIndMa.containsMouse
+                                            text: parent.presetOn ? qsTr("GEQ Preset Applied") : qsTr("GEQ Preset Indicator: OFF")
+                                        }
                                         MouseArea { id: geqIndMa; anchors.fill: parent; hoverEnabled: true }
                                     }
 
@@ -2714,6 +2740,7 @@ Item {
                                     text: qsTr("FLATTEN ALL")
                                     fontSize: 9
                                     accentColor: "#F5B841"
+                                    glowState: themeGlow.resolveState(consoleRoot.isGeqBypassState, !EngineController.geqBypassed)
                                     enabled: !consoleRoot.isDirect
                                     onClicked: {
                                         EngineController.resetAllGeqBands()
@@ -2997,14 +3024,14 @@ Item {
                             }
                         }
 
-                        // CENTER SELECTED BAND INSPECTOR (Glowing Cyan Frame matching l91k mockup)
+                        // CENTER SELECTED BAND INSPECTOR (Glowing Cyan Frame matching l91k mockup; red border when bypassed)
                         BrushedMetalPanel {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 1020
                             Layout.fillHeight: true
                             baseTint: "#151d24"
-                            borderColor: "#33E3FF"
-                            accentColor: "#33E3FF"
+                            borderColor: consoleRoot.isPeqBypassState ? themeGlow.bypassCoreColor : "#33E3FF"
+                            accentColor: consoleRoot.isPeqBypassState ? themeGlow.bypassCoreColor : "#33E3FF"
                             accentWidth: 2
                             cornerRadius: 6
 
@@ -3076,10 +3103,13 @@ Item {
                                                 var pts = consoleRoot.peqEditListening
                                                           ? EngineController.getListeningCurve(consoleRoot.peqRightChannel, 120)
                                                           : EngineController.getPeqCurve(consoleRoot.peqRightChannel, 120)
-                                                var byp = !consoleRoot.peqEditListening && (EngineController.peqBypassed || EngineController.peqGlobalBypass || consoleRoot.isDirect)
-                                                var strokeCol = consoleRoot.peqEditListening
-                                                                ? "#4CE0B3"
-                                                                : (consoleRoot.peqRightChannel ? "#F2C97D" : "#33E3FF")
+                                                var chainByp = EngineController.globalDspBypass || consoleRoot.isDirect || (!consoleRoot.peqEditListening && EngineController.peqGlobalBypass)
+                                                var byp = chainByp || (!consoleRoot.peqEditListening && EngineController.peqBypassed)
+                                                var strokeCol = chainByp
+                                                                ? "rgba(239, 68, 68, 0.72)"
+                                                                : (consoleRoot.peqEditListening
+                                                                   ? "#4CE0B3"
+                                                                   : (consoleRoot.peqRightChannel ? "#F2C97D" : "#33E3FF"))
 
                                                 if (pts && pts.length > 1) {
                                                     ctx.save()
@@ -3287,8 +3317,10 @@ Item {
                                                         radius: 5
                                                         color: presetOn ? "#00E5FF" : "#2D3743"
                                                         border.color: presetOn ? "#8DF2FF" : "#445160"
-                                                        ToolTip.visible: !consoleRoot.peqEditListening && peqIndMa.containsMouse
-                                                        ToolTip.text: presetOn ? qsTr("PEQ Preset Applied") : qsTr("PEQ Preset Indicator: OFF")
+                                                        ConsoleToolTip {
+                                                            visible: !consoleRoot.peqEditListening && peqIndMa.containsMouse
+                                                            text: parent.presetOn ? qsTr("PEQ Preset Applied") : qsTr("PEQ Preset Indicator: OFF")
+                                                        }
                                                         MouseArea { id: peqIndMa; anchors.fill: parent; hoverEnabled: true; enabled: !consoleRoot.peqEditListening }
                                                     }
 
@@ -3329,6 +3361,7 @@ Item {
                                                     ConsoleButton {
                                                         text: "<"
                                                         implicitWidth: 32; implicitHeight: 30; fontSize: 12
+                                                        glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, true)
                                                         onClicked: {
                                                             consoleRoot.selectedPeqBand = (consoleRoot.selectedPeqBand + 15) % 16
                                                             consoleRoot.refreshPeqInspector()
@@ -3337,6 +3370,7 @@ Item {
                                                     ConsoleButton {
                                                         text: ">"
                                                         implicitWidth: 32; implicitHeight: 30; fontSize: 12
+                                                        glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, true)
                                                         onClicked: {
                                                             consoleRoot.selectedPeqBand = (consoleRoot.selectedPeqBand + 1) % 16
                                                             consoleRoot.refreshPeqInspector()
@@ -3390,6 +3424,7 @@ Item {
 
                                         ConsoleKnob {
                                             id: peqFreqKnob
+                                            objectName: "peqFreqKnob"
                                             Layout.fillWidth: true
                                             Layout.alignment: Qt.AlignVCenter
                                             labelText: qsTr("FREQUENCY")
@@ -3452,6 +3487,7 @@ Item {
 
                                     ConsoleKnob {
                                         id: peqInTrimKnob
+                                        objectName: "peqInTrimKnob"
                                         Layout.alignment: Qt.AlignHCenter
                                         labelText: qsTr("IN")
                                         minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
@@ -3809,11 +3845,12 @@ Item {
                                             ctx.stroke()
 
                                             var pts = EngineController.getFilterCurve(96)
-                                            var fltByp = consoleRoot.dspFilterBypassed || consoleRoot.isDirect
+                                            var fltChainByp = EngineController.globalDspBypass || consoleRoot.isDirect
+                                            var fltByp = consoleRoot.dspFilterBypassed || fltChainByp
                                             if (pts && pts.length > 1) {
                                                 ctx.save()
                                                 if (fltByp && ctx.setLineDash) ctx.setLineDash([4, 3])
-                                                ctx.strokeStyle = fltByp ? "rgba(72, 216, 255, 0.45)" : "#48D8FF"
+                                                ctx.strokeStyle = fltChainByp ? "rgba(239, 68, 68, 0.65)" : (fltByp ? "rgba(72, 216, 255, 0.45)" : "#48D8FF")
                                                 ctx.lineWidth = fltByp ? 1.5 : 2.0
                                                 ctx.beginPath()
                                                 for (var i = 0; i < pts.length; ++i) {
@@ -3863,8 +3900,10 @@ Item {
                                                     implicitWidth: 8; implicitHeight: 8; radius: 4
                                                     color: presetOn ? "#00E5FF" : "#2D3743"
                                                     border.color: presetOn ? "#8DF2FF" : "#445160"
-                                                    ToolTip.visible: hpfIndMa.containsMouse
-                                                    ToolTip.text: presetOn ? qsTr("HPF Preset Applied") : qsTr("HPF Preset Indicator: OFF")
+                                                    ConsoleToolTip {
+                                                        visible: hpfIndMa.containsMouse
+                                                        text: parent.presetOn ? qsTr("HPF Preset Applied") : qsTr("HPF Preset Indicator: OFF")
+                                                    }
                                                     MouseArea { id: hpfIndMa; anchors.fill: parent; hoverEnabled: true }
                                                 }
                                                 Label {
@@ -3900,6 +3939,7 @@ Item {
 
                                         ConsoleKnob {
                                             id: dspHpfKnob
+                                            objectName: "dspHpfKnob"
                                             Layout.fillWidth: true
                                             labelText: qsTr("HPF Freq")
                                             minValue: 10.0; maxValue: 1000.0; defaultValue: 20.0; logarithmic: true
@@ -3924,6 +3964,7 @@ Item {
 
                                         ConsoleKnob {
                                             id: hpfInTrimKnob
+                                            objectName: "hpfInTrimKnob"
                                             Layout.fillWidth: true
                                             labelText: qsTr("IN")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
@@ -3963,8 +4004,10 @@ Item {
                                                     implicitWidth: 8; implicitHeight: 8; radius: 4
                                                     color: presetOn ? "#00E5FF" : "#2D3743"
                                                     border.color: presetOn ? "#8DF2FF" : "#445160"
-                                                    ToolTip.visible: lpfIndMa.containsMouse
-                                                    ToolTip.text: presetOn ? qsTr("LPF Preset Applied") : qsTr("LPF Preset Indicator: OFF")
+                                                    ConsoleToolTip {
+                                                        visible: lpfIndMa.containsMouse
+                                                        text: parent.presetOn ? qsTr("LPF Preset Applied") : qsTr("LPF Preset Indicator: OFF")
+                                                    }
                                                     MouseArea { id: lpfIndMa; anchors.fill: parent; hoverEnabled: true }
                                                 }
                                                 Label {
@@ -4078,8 +4121,10 @@ Item {
                                         implicitWidth: 10; implicitHeight: 10; radius: 5
                                         color: presetOn ? "#00E5FF" : "#2D3743"
                                         border.color: presetOn ? "#8DF2FF" : "#445160"
-                                        ToolTip.visible: compIndMa.containsMouse
-                                        ToolTip.text: presetOn ? qsTr("Compressor Preset Applied") : qsTr("Compressor Preset Indicator: OFF")
+                                        ConsoleToolTip {
+                                            visible: compIndMa.containsMouse
+                                            text: parent.presetOn ? qsTr("Compressor Preset Applied") : qsTr("Compressor Preset Indicator: OFF")
+                                        }
                                         MouseArea { id: compIndMa; anchors.fill: parent; hoverEnabled: true }
                                     }
                                     Item { Layout.fillWidth: true }
@@ -4172,6 +4217,7 @@ Item {
 
                                         ConsoleKnob {
                                             id: dspCompThreshKnob
+                                            objectName: "dspCompThreshKnob"
                                             Layout.fillWidth: true
                                             labelText: qsTr("Threshold")
                                             minValue: -60.0; maxValue: 0.0; defaultValue: 0.0; logarithmic: false
@@ -4239,6 +4285,7 @@ Item {
                                         spacing: 4
                                         ConsoleKnob {
                                             id: compInTrimKnob
+                                            objectName: "compInTrimKnob"
                                             Layout.fillWidth: true
                                             labelText: qsTr("IN")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
@@ -4310,8 +4357,10 @@ Item {
                                         implicitWidth: 10; implicitHeight: 10; radius: 5
                                         color: presetOn ? "#00E5FF" : "#2D3743"
                                         border.color: presetOn ? "#8DF2FF" : "#445160"
-                                        ToolTip.visible: limIndMa.containsMouse
-                                        ToolTip.text: presetOn ? qsTr("Limiter Preset Applied") : qsTr("Limiter Preset Indicator: OFF")
+                                        ConsoleToolTip {
+                                            visible: limIndMa.containsMouse
+                                            text: parent.presetOn ? qsTr("Limiter Preset Applied") : qsTr("Limiter Preset Indicator: OFF")
+                                        }
                                         MouseArea { id: limIndMa; anchors.fill: parent; hoverEnabled: true }
                                     }
                                     Item { Layout.fillWidth: true }
@@ -4401,6 +4450,7 @@ Item {
                                         spacing: 6
                                         ConsoleKnob {
                                             id: dspLimCeilKnob
+                                            objectName: "dspLimCeilKnob"
                                             Layout.fillWidth: true
                                             labelText: qsTr("Ceiling")
                                             minValue: -12.0; maxValue: 0.0; defaultValue: 0.0; logarithmic: false
@@ -4492,8 +4542,10 @@ Item {
                                         implicitWidth: 10; implicitHeight: 10; radius: 5
                                         color: presetOn ? "#00E5FF" : "#2D3743"
                                         border.color: presetOn ? "#8DF2FF" : "#445160"
-                                        ToolTip.visible: revIndMa.containsMouse
-                                        ToolTip.text: presetOn ? qsTr("Reverb Preset Applied") : qsTr("Reverb Preset Indicator: OFF")
+                                        ConsoleToolTip {
+                                            visible: revIndMa.containsMouse
+                                            text: parent.presetOn ? qsTr("Reverb Preset Applied") : qsTr("Reverb Preset Indicator: OFF")
+                                        }
                                         MouseArea { id: revIndMa; anchors.fill: parent; hoverEnabled: true }
                                     }
                                     Item { Layout.fillWidth: true }
@@ -4549,9 +4601,13 @@ Item {
                                             ctx.moveTo(width * 0.5, 0); ctx.lineTo(width * 0.5, height)
                                             ctx.stroke()
 
-                                            ctx.strokeStyle = "#5CE0FF"
-                                            ctx.fillStyle = "rgba(92, 224, 255, 0.22)"
-                                            ctx.lineWidth = 2.0
+                                            var revChainByp = EngineController.globalDspBypass || consoleRoot.isDirect
+                                            var revByp = consoleRoot.dspRevBypassed || revChainByp
+                                            ctx.save()
+                                            if (revByp && ctx.setLineDash) ctx.setLineDash([4, 3])
+                                            ctx.strokeStyle = revChainByp ? "rgba(239, 68, 68, 0.65)" : (revByp ? "rgba(92, 224, 255, 0.45)" : "#5CE0FF")
+                                            ctx.fillStyle = revByp ? "transparent" : "rgba(92, 224, 255, 0.22)"
+                                            ctx.lineWidth = revByp ? 1.5 : 2.0
                                             ctx.beginPath()
                                             ctx.moveTo(0, height)
                                             var preX = Math.min(width * 0.25, (dspRevPreKnob.value / 200.0) * width * 0.25)
@@ -4562,10 +4618,13 @@ Item {
                                                 var y = height - amp * (height - 6)
                                                 ctx.lineTo(x, y)
                                             }
-                                            ctx.lineTo(width, height)
-                                            ctx.closePath()
-                                            ctx.fill()
+                                            if (!revByp) {
+                                                ctx.lineTo(width, height)
+                                                ctx.closePath()
+                                                ctx.fill()
+                                            }
                                             ctx.stroke()
+                                            ctx.restore()
                                         }
                                     }
 
@@ -4595,6 +4654,7 @@ Item {
 
                                         ConsoleKnob {
                                             id: dspRevPreKnob
+                                            objectName: "dspRevPreKnob"
                                             Layout.fillWidth: true
                                             labelText: qsTr("Pre-Delay")
                                             minValue: 0.0; maxValue: 200.0; defaultValue: 0.0; logarithmic: false
@@ -4953,8 +5013,10 @@ Item {
                                                 color: extStatusBox.isErr ? "#FFB4B8" : "#FFE082"
                                             }
                                         }
-                                        ToolTip.visible: extStatusHover.containsMouse && extStatusBox.detailText.length > 0
-                                        ToolTip.text: extStatusBox.detailText
+                                        ConsoleToolTip {
+                                            visible: extStatusHover.containsMouse && extStatusBox.detailText.length > 0
+                                            text: extStatusBox.detailText
+                                        }
                                         MouseArea {
                                             id: extStatusHover
                                             anchors.fill: parent
@@ -5244,8 +5306,10 @@ Item {
                                     font.pixelSize: 10
                                     font.bold: EngineController.externalInsertXRunCount > 0
                                     color: EngineController.externalInsertXRunCount > 0 ? "#FFD166" : "#A3B2C2"
-                                    ToolTip.visible: xrunDiagHover.containsMouse && EngineController.externalInsertXRunCount > 0
-                                    ToolTip.text: qsTr("Click to reset External Insert XRUN counter")
+                                    ConsoleToolTip {
+                                        visible: xrunDiagHover.containsMouse && EngineController.externalInsertXRunCount > 0
+                                        text: qsTr("Click to reset External Insert XRUN counter")
+                                    }
                                     MouseArea {
                                         id: xrunDiagHover
                                         anchors.fill: parent

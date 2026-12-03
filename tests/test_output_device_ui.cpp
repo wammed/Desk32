@@ -1968,6 +1968,7 @@ void TestOutputDeviceUi::testBacklightGlowLayerCompliance() {
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ThemeGlow.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/BacklitGlowLayer.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleSwitch.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleToolTip.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleFader.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleKnob.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleButton.qml"),
@@ -1989,6 +1990,7 @@ void TestOutputDeviceUi::testBacklightGlowLayerCompliance() {
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ThemeGlow.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/BacklitGlowLayer.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleSwitch.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleToolTip.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleFader.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleKnob.qml"),
       QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleButton.qml"),
@@ -2056,18 +2058,64 @@ void TestOutputDeviceUi::testBacklightGlowLayerCompliance() {
   QCOMPARE(consoleObj->property("isChainBypassed").toBool(), false);
   QCOMPARE(consoleObj->property("isTrimBypassState").toBool(), false);
 
+  auto *peqFreqKnob = consoleObj->findChild<QObject *>(QStringLiteral("peqFreqKnob"));
+  auto *peqInTrimKnob = consoleObj->findChild<QObject *>(QStringLiteral("peqInTrimKnob"));
+  auto *dspHpfKnob = consoleObj->findChild<QObject *>(QStringLiteral("dspHpfKnob"));
+  auto *hpfInTrimKnob = consoleObj->findChild<QObject *>(QStringLiteral("hpfInTrimKnob"));
+  auto *dspCompThreshKnob = consoleObj->findChild<QObject *>(QStringLiteral("dspCompThreshKnob"));
+  auto *compInTrimKnob = consoleObj->findChild<QObject *>(QStringLiteral("compInTrimKnob"));
+  auto *dspLimCeilKnob = consoleObj->findChild<QObject *>(QStringLiteral("dspLimCeilKnob"));
+  auto *dspRevPreKnob = consoleObj->findChild<QObject *>(QStringLiteral("dspRevPreKnob"));
+  QVERIFY(peqFreqKnob && peqInTrimKnob && dspHpfKnob && hpfInTrimKnob &&
+          dspCompThreshKnob && compInTrimKnob && dspLimCeilKnob && dspRevPreKnob);
+
   ctrl.setGlobalDspBypass(true);
   QCOMPARE(consoleObj->property("isChainBypassed").toBool(), true);
   QCOMPARE(consoleObj->property("isGeqBypassState").toBool(), true);
   QCOMPARE(consoleObj->property("isPeqBypassState").toBool(), true);
   QCOMPARE(consoleObj->property("isTrimBypassState").toBool(), false);
+  QCOMPARE(peqFreqKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(dspHpfKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(dspCompThreshKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(dspLimCeilKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(dspRevPreKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(peqInTrimKnob->property("glowState").toString(), QStringLiteral("on"));
+  QCOMPARE(hpfInTrimKnob->property("glowState").toString(), QStringLiteral("on"));
+  QCOMPARE(compInTrimKnob->property("glowState").toString(), QStringLiteral("on"));
 
   ctrl.setGlobalDspBypass(false);
   ctrl.setDirectModeEnabled(true);
   QCOMPARE(consoleObj->property("isChainBypassed").toBool(), true);
   QCOMPARE(consoleObj->property("isTrimBypassState").toBool(), true);
+  QCOMPARE(peqFreqKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(dspHpfKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(dspCompThreshKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(dspLimCeilKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(dspRevPreKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(peqInTrimKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(hpfInTrimKnob->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(compInTrimKnob->property("glowState").toString(), QStringLiteral("bypass"));
 
   ctrl.setDirectModeEnabled(false);
+  QCOMPARE(peqInTrimKnob->property("glowState").toString(), QStringLiteral("on"));
+  QCOMPARE(hpfInTrimKnob->property("glowState").toString(), QStringLiteral("on"));
+  QCOMPARE(compInTrimKnob->property("glowState").toString(), QStringLiteral("on"));
+  QVERIFY(dspHpfKnob->property("glowState").toString() != QStringLiteral("bypass"));
+
+  // 4b. Verify ConsoleToolTip dark wrapping properties
+  QQmlComponent tipComp(
+      m_qmlEngine.get(),
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleToolTip.qml")));
+  std::unique_ptr<QObject> tipObj(tipComp.create());
+  QVERIFY(tipObj != nullptr);
+  const int maxW = tipObj->property("maxToolTipWidth").toInt();
+  QVERIFY(maxW >= 280 && maxW <= 360);
+  tipObj->setProperty(
+      "text",
+      QStringLiteral("Fixed -20 dB Monitor-Only Dim (Listening & Render Monitor only; never affects Render-File)"));
+  auto *tipContent = tipObj->property("contentItem").value<QObject *>();
+  QVERIFY(tipContent != nullptr);
+  QVERIFY(tipContent->property("implicitWidth").toDouble() <= maxW);
 
   // 5. Verify Render Monitor switch turns clean cyan when selected (outputRoutingMode == 1)
   auto *renderMonBtn =

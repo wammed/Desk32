@@ -493,17 +493,19 @@ BrushedMetalPanel {
                             hoverEnabled: true
                             acceptedButtons: Qt.NoButton
                         }
-                        ToolTip.visible: oledFolderHover.containsMouse
-                        ToolTip.text: {
-                            var cur = (cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1
-                            var tot = cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0
-                            var fp = (cardRoot.deckState && cardRoot.deckState.folderPath) ? cardRoot.deckState.folderPath : ""
-                            var next = (cardRoot.deckState && cardRoot.deckState.readAheadFile) ? cardRoot.deckState.readAheadFile : ""
-                            var msg = qsTr("Folder Session active: %1 (%2/%3)").arg(fp).arg(cur).arg(tot)
-                            if (next.length > 0) {
-                                msg += "\n" + qsTr("Next: %1").arg(next)
+                        ConsoleToolTip {
+                            visible: oledFolderHover.containsMouse
+                            text: {
+                                var cur = (cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1
+                                var tot = cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0
+                                var fp = (cardRoot.deckState && cardRoot.deckState.folderPath) ? cardRoot.deckState.folderPath : ""
+                                var next = (cardRoot.deckState && cardRoot.deckState.readAheadFile) ? cardRoot.deckState.readAheadFile : ""
+                                var msg = qsTr("Folder Session active: %1 (%2/%3)").arg(fp).arg(cur).arg(tot)
+                                if (next.length > 0) {
+                                    msg += "\n" + qsTr("Next: %1").arg(next)
+                                }
+                                return msg
                             }
-                            return msg
                         }
                     }
 
@@ -607,12 +609,14 @@ BrushedMetalPanel {
                                 hoverEnabled: true
                                 acceptedButtons: Qt.NoButton
                             }
-                            ToolTip.visible: originBadgeHover.containsMouse
-                            ToolTip.text: cardRoot.trackOrigin === 1
-                                          ? qsTr("Workspace (App-Copied): Copied into the open workspace by Desk32")
-                                          : (cardRoot.trackOrigin === 2
-                                             ? qsTr("Workspace (External): Copied or moved into the workspace externally")
-                                             : qsTr("Outside Workspace: Located outside the open workspace directory (Read-Only)"))
+                            ConsoleToolTip {
+                                visible: originBadgeHover.containsMouse
+                                text: cardRoot.trackOrigin === 1
+                                      ? qsTr("Workspace (App-Copied): Copied into the open workspace by Desk32")
+                                      : (cardRoot.trackOrigin === 2
+                                         ? qsTr("Workspace (External): Copied or moved into the workspace externally")
+                                         : qsTr("Outside Workspace: Located outside the open workspace directory (Read-Only)"))
+                            }
                         }
                         Label {
                             visible: cardRoot.isErrorStopped
