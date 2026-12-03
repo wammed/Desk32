@@ -164,16 +164,19 @@ qt_add_qml_module(desk32
         qml/RenderPanel.qml
         qml/WorkspacePanel.qml
         qml/PrototypeGallery.qml
+        qml/components/BacklitGlowLayer.qml
         qml/components/BrushedMetalPanel.qml
         qml/components/ConsoleButton.qml
         qml/components/ConsoleComboBox.qml
         qml/components/ConsoleFader.qml
         qml/components/ConsoleKnob.qml
         qml/components/ConsoleLedMeter.qml
+        qml/components/ConsoleSwitch.qml
         qml/components/DeckSlotCard.qml
         qml/components/PresetModalPopup.qml
         qml/components/RecessedScreenOverlay.qml
         qml/components/ScrollableModalPopup.qml
+        qml/components/ThemeGlow.qml
         qml/components/TopConsoleBar.qml
         qml/views/ConsoleView.qml
         qml/views/WorkspaceView.qml
@@ -186,6 +189,12 @@ qt_add_qml_module(desk32
         resources/ui/brushed_metal_tile.png
         resources/ui/fader_cap_console.png
         resources/ui/fader_cap_shadow.png
+        resources/ui/glow_radial_amber.png
+        resources/ui/glow_radial_cyan.png
+        resources/ui/glow_radial_red.png
+        resources/ui/glow_slot_amber.png
+        resources/ui/glow_slot_cyan.png
+        resources/ui/glow_slot_red.png
         resources/ui/knob_cast_shadow.png
         resources/ui/knob_metal_base.png
         resources/ui/knob_metal_cap.png
@@ -207,16 +216,19 @@ qt_add_translations(desk32
         qml/OutputDevicePanel.qml
         qml/RenderPanel.qml
         qml/WorkspacePanel.qml
+        qml/components/BacklitGlowLayer.qml
         qml/components/BrushedMetalPanel.qml
         qml/components/ConsoleButton.qml
         qml/components/ConsoleComboBox.qml
         qml/components/ConsoleFader.qml
         qml/components/ConsoleKnob.qml
         qml/components/ConsoleLedMeter.qml
+        qml/components/ConsoleSwitch.qml
         qml/components/DeckSlotCard.qml
         qml/components/PresetModalPopup.qml
         qml/components/RecessedScreenOverlay.qml
         qml/components/ScrollableModalPopup.qml
+        qml/components/ThemeGlow.qml
         qml/components/TopConsoleBar.qml
         qml/views/ConsoleView.qml
         qml/views/WorkspaceView.qml

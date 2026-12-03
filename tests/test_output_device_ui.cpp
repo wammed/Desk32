@@ -1,3 +1,4 @@
+#include <QColor>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
@@ -56,6 +57,7 @@ private slots:
   void testEnumerationExclusionAndEmptyFolderVisibility();
   void testStartFromDeckAndAlbumRenderEnumerationExclusion();
   void testMainQmlCompilesWithOutputDevicePanel();
+  void testBacklightGlowLayerCompliance();
 
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -1956,6 +1958,116 @@ void TestOutputDeviceUi::testMainQmlCompilesWithOutputDevicePanel() {
   }
   QVERIFY2(component.status() == QQmlComponent::Ready,
            qPrintable(component.errorString()));
+}
+
+void TestOutputDeviceUi::testBacklightGlowLayerCompliance() {
+  QVERIFY(m_qmlEngine != nullptr);
+
+  // 1. Verify all backlight QML components & PrototypeGallery compile cleanly
+  const QStringList qmlPaths = {
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ThemeGlow.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/BacklitGlowLayer.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleSwitch.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleFader.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleKnob.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleButton.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/PrototypeGallery.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/views/ConsoleView.qml"),
+  };
+
+  for (const QString &path : qmlPaths) {
+    QQmlComponent comp(m_qmlEngine.get(), QUrl::fromLocalFile(path));
+    if (comp.isError()) {
+      qWarning() << path << comp.errors();
+    }
+    QVERIFY2(comp.status() == QQmlComponent::Ready,
+             qPrintable(path + ": " + comp.errorString()));
+  }
+
+  // 2. Verify zero animation/timer loops and zero heavy dynamic blur effects
+  const QStringList noAnimFiles = {
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ThemeGlow.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/BacklitGlowLayer.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleSwitch.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleFader.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleKnob.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ConsoleButton.qml"),
+  };
+  for (const QString &path : noAnimFiles) {
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString src = QString::fromUtf8(f.readAll());
+    QVERIFY(!src.contains(QStringLiteral("NumberAnimation")));
+    QVERIFY(!src.contains(QStringLiteral("ColorAnimation")));
+    QVERIFY(!src.contains(QStringLiteral("FastBlur")));
+    QVERIFY(!src.contains(QStringLiteral("GaussianBlur")));
+    QVERIFY(!src.contains(QStringLiteral("MultiEffect")));
+    QVERIFY(!src.contains(QStringLiteral("Timer {")));
+  }
+
+  // 3. Verify ThemeGlow constants, opacity ranges, and priority resolution
+  QQmlComponent themeComp(
+      m_qmlEngine.get(),
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/components/ThemeGlow.qml")));
+  std::unique_ptr<QObject> themeObj(themeComp.create());
+  QVERIFY(themeObj != nullptr);
+
+  QCOMPARE(themeObj->property("onCoreColor").value<QColor>(), QColor("#00E5FF"));
+  QCOMPARE(themeObj->property("onGlowColor").value<QColor>(), QColor("#06B6D4"));
+  QCOMPARE(themeObj->property("offCoreColor").value<QColor>(), QColor("#F59E0B"));
+  QCOMPARE(themeObj->property("offGlowColor").value<QColor>(), QColor("#EA580C"));
+  QCOMPARE(themeObj->property("bypassCoreColor").value<QColor>(), QColor("#EF4444"));
+  QCOMPARE(themeObj->property("bypassGlowColor").value<QColor>(), QColor("#DC2626"));
+
+  const double onOp = themeObj->property("onOpacity").toDouble();
+  const double offOp = themeObj->property("offOpacity").toDouble();
+  const double bypOp = themeObj->property("bypassOpacity").toDouble();
+  const double empOp = themeObj->property("emphasizedOpacity").toDouble();
+  QVERIFY(onOp >= 0.35 && onOp <= 0.45);
+  QVERIFY(offOp >= 0.25 && offOp <= 0.35);
+  QVERIFY(bypOp >= 0.38 && bypOp <= 0.48);
+  QVERIFY(empOp >= 0.60 && empOp <= 0.75);
+
+  QVariant resolved;
+  QMetaObject::invokeMethod(themeObj.get(), "resolveState",
+                            Q_RETURN_ARG(QVariant, resolved),
+                            Q_ARG(QVariant, true), Q_ARG(QVariant, true));
+  QCOMPARE(resolved.toString(), QStringLiteral("bypass"));
+  QMetaObject::invokeMethod(themeObj.get(), "resolveState",
+                            Q_RETURN_ARG(QVariant, resolved),
+                            Q_ARG(QVariant, false), Q_ARG(QVariant, true));
+  QCOMPARE(resolved.toString(), QStringLiteral("on"));
+  QMetaObject::invokeMethod(themeObj.get(), "resolveState",
+                            Q_RETURN_ARG(QVariant, resolved),
+                            Q_ARG(QVariant, false), Q_ARG(QVariant, false));
+  QCOMPARE(resolved.toString(), QStringLiteral("off"));
+
+  // 4. Verify ConsoleView bypass priority & Trim exception rule against EngineController
+  auto &ctrl = EngineController::instance();
+  ctrl.setDirectModeEnabled(false);
+  ctrl.setGlobalDspBypass(false);
+
+  QQmlComponent consoleComp(
+      m_qmlEngine.get(),
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/views/ConsoleView.qml")));
+  std::unique_ptr<QObject> consoleObj(consoleComp.create());
+  QVERIFY(consoleObj != nullptr);
+
+  QCOMPARE(consoleObj->property("isChainBypassed").toBool(), false);
+  QCOMPARE(consoleObj->property("isTrimBypassState").toBool(), false);
+
+  ctrl.setGlobalDspBypass(true);
+  QCOMPARE(consoleObj->property("isChainBypassed").toBool(), true);
+  QCOMPARE(consoleObj->property("isGeqBypassState").toBool(), true);
+  QCOMPARE(consoleObj->property("isPeqBypassState").toBool(), true);
+  QCOMPARE(consoleObj->property("isTrimBypassState").toBool(), false);
+
+  ctrl.setGlobalDspBypass(false);
+  ctrl.setDirectModeEnabled(true);
+  QCOMPARE(consoleObj->property("isChainBypassed").toBool(), true);
+  QCOMPARE(consoleObj->property("isTrimBypassState").toBool(), true);
+
+  ctrl.setDirectModeEnabled(false);
 }
 
 QTEST_MAIN(TestOutputDeviceUi)

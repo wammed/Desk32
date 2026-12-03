@@ -14,6 +14,11 @@ ApplicationWindow {
     title: qsTr("Desk32 — Gate G2 Material & Control Prototype (WQHD)")
     color: "#090b0e"
 
+    ThemeGlow { id: themeGlow }
+
+    property string previewGlowState: "on"
+    property bool previewEmphasized: false
+
     Shortcut {
         sequence: "F11"
         onActivated: protoWin.visibility = (protoWin.visibility === Window.FullScreen)
@@ -103,7 +108,7 @@ ApplicationWindow {
 
                         // 1:1 Console Height Fader (~360px high, matching bottom 450px GEQ panel)
                         BrushedMetalPanel {
-                            Layout.preferredWidth: 130
+                            Layout.preferredWidth: 112
                             Layout.preferredHeight: 380
                             baseTint: "#0a0c10"
                             borderColor: "#1d232c"
@@ -115,47 +120,108 @@ ApplicationWindow {
                                 height: 356
                                 labelText: "1k"
                                 value: 3.5
-                                bandEnabled: true
+                                bandEnabled: protoWin.previewGlowState === "on"
+                                glowState: protoWin.previewGlowState
+                                isEmphasized: isDragging || protoWin.previewEmphasized
                             }
                         }
 
-                        // Live numeric & interaction readout card
-                        ColumnLayout {
-                            spacing: 10
-                            Label {
-                                text: qsTr("Fader State (Real Text):")
-                                font.pixelSize: 12
-                                font.bold: true
-                                color: "#B8C4D0"
+                        // Side-by-side 3-state comparison (ON / OFF / BYPASS)
+                        BrushedMetalPanel {
+                            Layout.preferredWidth: 268
+                            Layout.preferredHeight: 380
+                            baseTint: "#0a0c10"
+                            borderColor: "#1d232c"
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 10
+
+                                ConsoleFader {
+                                    Layout.fillWidth: true; Layout.fillHeight: true
+                                    labelText: "ON"
+                                    value: 4.0
+                                    bandEnabled: true
+                                    glowState: "on"
+                                }
+                                ConsoleFader {
+                                    Layout.fillWidth: true; Layout.fillHeight: true
+                                    labelText: "OFF"
+                                    value: 0.0
+                                    bandEnabled: false
+                                    glowState: "off"
+                                }
+                                ConsoleFader {
+                                    Layout.fillWidth: true; Layout.fillHeight: true
+                                    labelText: "BYP"
+                                    value: -3.0
+                                    bandEnabled: true
+                                    glowState: "bypass"
+                                }
                             }
+                        }
+
+                        // Live numeric & interaction readout card + Switch Prototype (§3.3)
+                        ColumnLayout {
+                            spacing: 12
                             Label {
-                                text: qsTr("Band: %1  |  Gain: %2 dB  |  Active: %3")
+                                text: qsTr("PROTOTYPE 3 // BACKLIT SWITCHES (ON / OFF / BYPASS)")
+                                font.family: "Monospace"
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: "#D0DAE4"
+                            }
+
+                            RowLayout {
+                                spacing: 8
+                                ConsoleSwitch {
+                                    text: qsTr("ON (CYAN)")
+                                    implicitWidth: 104
+                                    glowState: "on"
+                                    isEmphasized: protoWin.previewGlowState === "on"
+                                    onClicked: protoWin.previewGlowState = "on"
+                                }
+                                ConsoleSwitch {
+                                    text: qsTr("OFF (ORANGE)")
+                                    implicitWidth: 118
+                                    glowState: "off"
+                                    isEmphasized: protoWin.previewGlowState === "off"
+                                    onClicked: protoWin.previewGlowState = "off"
+                                }
+                                ConsoleSwitch {
+                                    text: qsTr("BYPASS (RED)")
+                                    implicitWidth: 118
+                                    glowState: "bypass"
+                                    isEmphasized: protoWin.previewGlowState === "bypass"
+                                    onClicked: protoWin.previewGlowState = "bypass"
+                                }
+                            }
+
+                            Label {
+                                text: qsTr("Fader State: %1  |  Gain: %2 dB  |  Glow: %3")
                                       .arg(protoGeqFader.labelText)
                                       .arg((protoGeqFader.value > 0 ? "+" : "") + protoGeqFader.value.toFixed(2))
-                                      .arg(protoGeqFader.bandEnabled ? "ON" : "OFF")
+                                      .arg(protoGeqFader.glowState.toUpperCase())
                                 font.family: "Monospace"
                                 font.pixelSize: 12
-                                color: "#00E5FF"
+                                color: themeGlow.coreColor(protoGeqFader.glowState)
                             }
-                            Button {
-                                id: resetBtn
-                                text: qsTr("Reset 0.0 dB")
-                                onClicked: protoGeqFader.value = 0.0
-                                contentItem: Label {
-                                    text: resetBtn.text
-                                    font.pixelSize: 11
-                                    font.bold: true
-                                    color: "#D0DAE4"
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
+                            RowLayout {
+                                spacing: 8
+                                ConsoleSwitch {
+                                    text: qsTr("Reset 0.0 dB")
+                                    implicitWidth: 120
+                                    showLed: false
+                                    glowState: protoWin.previewGlowState
+                                    onClicked: protoGeqFader.value = 0.0
                                 }
-                                background: Rectangle {
-                                    implicitWidth: 110
-                                    implicitHeight: 28
-                                    radius: 4
-                                    color: resetBtn.down ? "#14181f" : (resetBtn.hovered ? "#252c37" : "#1c222b")
-                                    border.color: "#364150"
-                                    border.width: 1
+                                ConsoleSwitch {
+                                    text: protoWin.previewEmphasized ? qsTr("EMPHASIS: ON") : qsTr("EMPHASIS: OFF")
+                                    implicitWidth: 130
+                                    glowState: protoWin.previewGlowState
+                                    isEmphasized: protoWin.previewEmphasized
+                                    onClicked: protoWin.previewEmphasized = !protoWin.previewEmphasized
                                 }
                             }
                         }
@@ -197,13 +263,13 @@ ApplicationWindow {
 
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
-                        spacing: 56
+                        spacing: 36
 
-                        // Unipolar Frequency Knob (L-CH Cyan)
+                        // ON (Cyan) Frequency Knob
                         ConsoleKnob {
                             id: protoFreqKnob
-                            labelText: "FREQUENCY"
-                            value: 45.2
+                            labelText: "FREQUENCY (ON)"
+                            value: 1240.0
                             minValue: 20.0
                             maxValue: 20000.0
                             defaultValue: 1000.0
@@ -213,12 +279,14 @@ ApplicationWindow {
                             decimals: 1
                             arcColor: "#00E5FF"
                             knobDiameter: 128
+                            glowState: "on"
+                            isEmphasized: isDragging || protoWin.previewEmphasized
                         }
 
-                        // Bipolar Gain Knob (R-CH Champagne Gold preview)
+                        // OFF (Orange Standby) Gain Knob
                         ConsoleKnob {
                             id: protoGainKnob
-                            labelText: "GAIN (BIPOLAR)"
+                            labelText: "GAIN (OFF)"
                             value: -4.5
                             minValue: -18.0
                             maxValue: 18.0
@@ -230,6 +298,26 @@ ApplicationWindow {
                             decimals: 1
                             arcColor: "#E5B96B"
                             knobDiameter: 128
+                            glowState: "off"
+                            isEmphasized: isDragging || protoWin.previewEmphasized
+                        }
+
+                        // BYPASS (Red) Q Knob
+                        ConsoleKnob {
+                            id: protoBypassKnob
+                            labelText: "Q (BYPASS)"
+                            value: 2.40
+                            minValue: 0.1
+                            maxValue: 18.0
+                            defaultValue: 1.0
+                            logarithmic: true
+                            bipolar: false
+                            unitSuffix: ""
+                            decimals: 2
+                            arcColor: "#00E5FF"
+                            knobDiameter: 128
+                            glowState: "bypass"
+                            isEmphasized: isDragging || protoWin.previewEmphasized
                         }
                     }
 

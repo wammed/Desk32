@@ -28,6 +28,11 @@ Button {
     property int fontSize: 11
     property bool monospace: false
     property int cornerRadius: 5
+    property string glowState: isActiveState ? "on" : "off"   // "on" | "off" | "bypass"
+    property bool isEmphasized: down
+    property bool glowEnabled: true
+
+    ThemeGlow { id: themeGlow }
 
     implicitHeight: 30
     implicitWidth: Math.max(44, contentLabel.implicitWidth + (showLed ? 26 : 16))
@@ -83,10 +88,12 @@ Button {
                 font.pixelSize: btnRoot.fontSize
                 font.bold: btnRoot.isActiveState || btnRoot.anodizedFill || btnRoot.font.bold
                 color: !btnRoot.enabled
-                       ? "#606B78"
+                       ? (btnRoot.glowState === "bypass" ? "#FCA5A5" : "#A0ACB8")
                        : (btnRoot.anodizedFill
                           ? btnRoot.anodizedText
-                          : (btnRoot.isActiveState ? btnRoot.accentColor : "#E4ECF4"))
+                          : (btnRoot.glowState === "bypass"
+                             ? "#FECACA"
+                             : (btnRoot.isActiveState ? btnRoot.accentColor : "#E8EFF6")))
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
@@ -106,13 +113,26 @@ Button {
             color: "#52000000"
         }
 
+        // 0b. Subtle always-on radial backlight leaking from recessed socket bezel
+        Image {
+            visible: btnRoot.glowEnabled
+            anchors.fill: parent
+            anchors.margins: -3
+            source: themeGlow.radialGlowSource(btnRoot.glowState)
+            smooth: true
+            mipmap: true
+            opacity: themeGlow.resolvedOpacity(btnRoot.glowState, btnRoot.isEmphasized || btnRoot.down, btnRoot.anodizedFill ? 0.65 : 0.90)
+        }
+
         // 1. Recessed Socket Well & Drop Shadow underneath physical keycap
         Rectangle {
             anchors.fill: parent
             radius: btnRoot.cornerRadius
-            color: "#06080B"
-            border.color: btnRoot.isActiveState ? btnRoot.accentColor : "#2A313C"
-            border.width: btnRoot.isActiveState ? 1.5 : 1
+            color: themeGlow.smokedGlassColor
+            border.color: btnRoot.glowEnabled
+                          ? themeGlow.borderAccentColor(btnRoot.glowState, btnRoot.isEmphasized || btnRoot.down)
+                          : (btnRoot.isActiveState ? btnRoot.accentColor : "#2A313C")
+            border.width: (btnRoot.isActiveState || btnRoot.glowState === "bypass") ? 1.5 : 1
         }
 
         // 2. Keycap 3D Extruded Bottom Chamfer Lip (visible height when unpressed)
@@ -188,6 +208,16 @@ Button {
                                  ? Qt.darker(btnRoot.anodizedBottom, 1.28)
                                  : "#0F1318"))
                 }
+            }
+
+            // Subtle center-origin smoked-glass backlight behind non-anodized keycap face
+            Image {
+                visible: btnRoot.glowEnabled && !btnRoot.anodizedFill
+                anchors.fill: parent
+                source: themeGlow.radialGlowSource(btnRoot.glowState)
+                smooth: true
+                mipmap: true
+                opacity: themeGlow.resolvedOpacity(btnRoot.glowState, btnRoot.isEmphasized || btnRoot.down, 0.55)
             }
 
             // Crisp overhead catchlight along upper bevel edge

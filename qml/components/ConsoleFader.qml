@@ -18,7 +18,11 @@ Item {
     property bool showHeaderLed: true
     property bool showReadout: true
     property bool consoleTaper: false
+    property string glowState: bandEnabled ? "on" : "off"   // "on" | "off" | "bypass"
+    property bool isEmphasized: isDragging
     readonly property bool isDragging: dragArea.dragging
+
+    ThemeGlow { id: themeGlow }
 
     signal valueEdited(double newValue)
     signal enabledToggled(bool newEnabled)
@@ -155,7 +159,69 @@ Item {
             readonly property real travelPadding: capHeight * 0.5 + 4
             readonly property real travelHeight: Math.max(20, height - travelPadding * 2)
 
-            // Precision tick marks on both sides of the slot
+            // 1. Deep recessed vertical fader slot (Inner Shadow dark groove)
+            Rectangle {
+                id: slotTrack
+                width: 6
+                height: trackArea.travelHeight + 8
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: trackArea.travelPadding - 4
+                radius: 3
+                color: "#050709"
+                border.color: "#1e242c"
+                border.width: 1
+
+                // Inner slot depth gradient
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    radius: 2
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: "#020304" }
+                        GradientStop { position: 0.5; color: "#0a0d11" }
+                        GradientStop { position: 1.0; color: "#151a22" }
+                    }
+                }
+
+                // Backlit slit core recessed inside the groove floor
+                Rectangle {
+                    width: 2
+                    height: Math.max(4, parent.height - 6)
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 3
+                    radius: 1
+                    color: themeGlow.coreColor(faderRoot.glowState)
+                    opacity: themeGlow.resolvedOpacity(faderRoot.glowState, faderRoot.isEmphasized, themeGlow.faderDensityScale) * 1.1
+                }
+            }
+
+            // 2. Always-on slot backlight bleed (8px wider on each side than 6px slot; pre-baked 9-slice, zero blur)
+            BorderImage {
+                id: slotGlowLayer
+                anchors.centerIn: slotTrack
+                width: slotTrack.width + 16
+                height: slotTrack.height + 14
+                source: themeGlow.slotGlowSource(faderRoot.glowState)
+                border { left: 16; right: 16; top: 16; bottom: 16 }
+                smooth: true
+                opacity: themeGlow.resolvedOpacity(faderRoot.glowState, faderRoot.isEmphasized, themeGlow.faderDensityScale)
+            }
+
+            // 2b. Subtle 0 dB unity reference backlight accent behind the unity tick mark
+            Image {
+                readonly property real unityY: trackArea.travelPadding + (1.0 - faderRoot.valueToNormalized(0.0)) * trackArea.travelHeight
+                anchors.horizontalCenter: slotTrack.horizontalCenter
+                y: unityY - height * 0.5
+                width: 34
+                height: 10
+                source: themeGlow.radialGlowSource(faderRoot.glowState)
+                smooth: true
+                mipmap: true
+                opacity: themeGlow.resolvedOpacity(faderRoot.glowState, faderRoot.isEmphasized, themeGlow.faderDensityScale * 0.72)
+            }
+
+            // 3. Precision tick marks & 0 dB reference line rendered cleanly ABOVE backlight bleed
             Canvas {
                 id: tickCanvas
                 anchors.fill: parent
@@ -220,33 +286,7 @@ Item {
                 }
             }
 
-            // Deep recessed vertical fader slot
-            Rectangle {
-                id: slotTrack
-                width: 6
-                height: trackArea.travelHeight + 8
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: trackArea.travelPadding - 4
-                radius: 3
-                color: "#050709"
-                border.color: "#1e242c"
-                border.width: 1
-
-                // Inner slot depth gradient
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 1
-                    radius: 2
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0.0; color: "#020304" }
-                        GradientStop { position: 0.5; color: "#0a0d11" }
-                        GradientStop { position: 1.0; color: "#151a22" }
-                    }
-                }
-            }
-
-            // Directional cast shadow underneath floating fader cap
+            // 4. Directional cast shadow underneath floating fader cap
             Image {
                 width: trackArea.capWidth + 20
                 height: trackArea.capHeight + 22
@@ -255,10 +295,10 @@ Item {
                 mipmap: true
                 x: faderCapImage.x - 8
                 y: faderCapImage.y - 5
-                opacity: faderRoot.bandEnabled ? 0.88 : 0.45
+                opacity: faderRoot.glowState === "off" ? 0.62 : 0.88
             }
 
-            // Bitmap metallic fader cap
+            // 5. Bitmap metallic fader cap + center slit LED illuminated in glowState hue
             Image {
                 id: faderCapImage
                 width: trackArea.capWidth
@@ -268,7 +308,29 @@ Item {
                 mipmap: true
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: trackArea.travelPadding + (1.0 - faderRoot.normalizedPos()) * trackArea.travelHeight - height * 0.5
-                opacity: faderRoot.bandEnabled ? 1.0 : 0.45
+                opacity: faderRoot.glowState === "off" ? 0.86 : 1.0
+
+                // Subtle slit LED bloom inside engraved cap groove
+                Rectangle {
+                    x: parent.width * 0.21
+                    y: parent.height * 0.487 - height * 0.5
+                    width: parent.width * 0.56
+                    height: 5
+                    radius: 2
+                    color: themeGlow.glowColor(faderRoot.glowState)
+                    opacity: themeGlow.resolvedOpacity(faderRoot.glowState, faderRoot.isEmphasized, 1.0)
+                }
+
+                // Crisp center slit LED core
+                Rectangle {
+                    x: parent.width * 0.23
+                    y: parent.height * 0.487 - height * 0.5
+                    width: parent.width * 0.52
+                    height: 2
+                    radius: 1
+                    color: themeGlow.coreColor(faderRoot.glowState)
+                    opacity: faderRoot.isEmphasized ? 0.98 : (faderRoot.glowState === "off" ? 0.78 : 0.92)
+                }
             }
 
             MouseArea {
@@ -351,29 +413,43 @@ Item {
             font.family: "Monospace"
             font.pixelSize: 11
             font.bold: true
-            color: faderRoot.bandEnabled ? "#C5D0DC" : "#5D6773"
+            color: faderRoot.bandEnabled ? "#D0DBE6" : (faderRoot.glowState === "bypass" ? "#E8A0A0" : "#9AA6B4")
         }
 
-        // 4. Real text dB readout (always real text, never baked into image)
+        // 4. Real text dB readout (always real text over smoked-glass backlight, never baked)
         Rectangle {
             visible: faderRoot.showReadout
             Layout.alignment: Qt.AlignHCenter
             implicitWidth: Math.max(48, dbReadoutLbl.implicitWidth + 8)
             implicitHeight: 18
             radius: 2
-            color: "#090b0f"
-            border.color: Math.abs(faderRoot.value) > 0.05 && faderRoot.bandEnabled ? "#2f3d4c" : "#1a2028"
+            color: themeGlow.smokedGlassColor
+            border.color: Math.abs(faderRoot.value) > 0.05 || faderRoot.glowState === "bypass"
+                          ? themeGlow.borderAccentColor(faderRoot.glowState, faderRoot.isEmphasized)
+                          : "#1a2028"
+            clip: true
+
+            BacklitGlowLayer {
+                z: 0
+                glowState: faderRoot.glowState
+                isEmphasized: faderRoot.isEmphasized
+                cornerRadius: 2
+                densityScale: themeGlow.readoutWindowScale
+                showSmokedBase: false
+                showBorder: false
+            }
 
             Label {
                 id: dbReadoutLbl
+                z: 1
                 anchors.centerIn: parent
                 text: faderRoot.formatDb(faderRoot.value)
                 font.family: "Monospace"
                 font.pixelSize: 9
                 font.bold: Math.abs(faderRoot.value) > 0.05
-                color: !faderRoot.bandEnabled
-                       ? "#505963"
-                       : (Math.abs(faderRoot.value) > 0.05 ? faderRoot.accentColor : "#8894A2")
+                color: !faderRoot.bandEnabled && faderRoot.glowState !== "bypass"
+                       ? "#C4CFD0"
+                       : (Math.abs(faderRoot.value) > 0.05 ? "#F2F6FA" : "#D2DCE6")
             }
         }
     }

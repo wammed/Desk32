@@ -54,7 +54,15 @@ Item {
     property var portDiscoveryList: []
     property int selectedTargetClientIdx: 0
 
+    ThemeGlow { id: themeGlow }
+
     readonly property bool isDirect: EngineController.directModeEnabled
+    readonly property bool isChainBypassed: isDirect || EngineController.globalDspBypass
+    readonly property bool isGeqBypassState: isChainBypassed || EngineController.geqGlobalBypass
+    readonly property bool isPeqBypassState: peqEditListening
+                                             ? isChainBypassed
+                                             : (isChainBypassed || EngineController.peqGlobalBypass)
+    readonly property bool isTrimBypassState: isDirect
     readonly property bool showWaveform: monitorViewMode === 0 || monitorViewMode === 1 || monitorViewMode === 2
     readonly property bool showSpectrum: monitorViewMode === 0 || monitorViewMode === 1 || monitorViewMode === 3
     readonly property bool showEqOverlay: showSpectrum && (monitorViewMode === 3 || (monitorViewMode === 0 && (currentOpTab === 0 || currentOpTab === 1)))
@@ -575,6 +583,7 @@ Item {
                             fontSize: 13
                             font.bold: true
                             accentColor: "#00E5FF"
+                            glowState: (EngineController.activeDeckId === "A" || EngineController.activeDeckId === "B") ? "on" : "off"
                             toolTipText: qsTr("Quick Switch Active Deck between A and B")
                             onClicked: EngineController.quickSwitchAB()
                         }
@@ -1747,6 +1756,7 @@ Item {
                                         showLed: true
                                         ledColor: consoleRoot.linkMasterLR ? "#00E5FF" : "#444"
                                         highlighted: consoleRoot.linkMasterLR
+                                        glowState: themeGlow.resolveState(consoleRoot.isDirect, consoleRoot.linkMasterLR)
                                         enabled: !consoleRoot.isDirect
                                         onClicked: {
                                             consoleRoot.linkMasterLR = !consoleRoot.linkMasterLR
@@ -1759,10 +1769,20 @@ Item {
                                         implicitWidth: 92
                                         implicitHeight: 25
                                         radius: 4
-                                        color: "#090D12"
-                                        border.color: Math.abs(EngineController.masterBalance) > 0.01 ? "#00E5FF" : "#2E3744"
+                                        color: themeGlow.smokedGlassColor
+                                        border.color: themeGlow.borderAccentColor(themeGlow.resolveState(consoleRoot.isDirect, Math.abs(EngineController.masterBalance) > 0.01), balMouse.pressed)
                                         border.width: 1
-                                        opacity: !consoleRoot.isDirect ? 1.0 : 0.45
+                                        clip: true
+
+                                        BacklitGlowLayer {
+                                            z: 0
+                                            glowState: themeGlow.resolveState(consoleRoot.isDirect, Math.abs(EngineController.masterBalance) > 0.01)
+                                            isEmphasized: balMouse.pressed
+                                            cornerRadius: 4
+                                            densityScale: themeGlow.readoutWindowScale
+                                            showSmokedBase: false
+                                            showBorder: false
+                                        }
 
                                         // Center detent marker
                                         Rectangle {
@@ -1924,15 +1944,25 @@ Item {
                                             }
                                         }
 
-                                        // Left True Peak Hold Numerical Window (width = 2 meter bars)
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: 46
-                                            Layout.topMargin: 2
-                                            radius: 4
-                                            color: "#06080c"
-                                            border.color: EngineController.masterTruePeakHoldL >= 1.0 ? "#9E2A2F" : "#252E3A"
-                                            border.width: 1
+                                            // Left True Peak Hold Numerical Window (width = 2 meter bars)
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 46
+                                                Layout.topMargin: 2
+                                                radius: 4
+                                                color: themeGlow.smokedGlassColor
+                                                border.color: EngineController.masterTruePeakHoldL >= 1.0 ? "#EF4444" : themeGlow.borderAccentColor(EngineController.masterTruePeakHoldL >= 1.0 ? "bypass" : "on", false)
+                                                border.width: 1
+                                                clip: true
+
+                                                BacklitGlowLayer {
+                                                    z: 0
+                                                    glowState: EngineController.masterTruePeakHoldL >= 1.0 ? "bypass" : "on"
+                                                    cornerRadius: 4
+                                                    densityScale: themeGlow.readoutWindowScale
+                                                    showSmokedBase: false
+                                                    showBorder: false
+                                                }
 
                                             ColumnLayout {
                                                 anchors.fill: parent
@@ -2015,6 +2045,7 @@ Item {
                                             showHeaderLed: false
                                             showReadout: true
                                             accentColor: "#00E5FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isDirect, !(EngineController.masterMute || EngineController.masterMuteL))
                                             enabled: !consoleRoot.isDirect
                                             Component.onCompleted: value = consoleRoot.gainToDb(EngineController.masterGainL)
                                             onValueEdited: function(dbVal) {
@@ -2109,6 +2140,7 @@ Item {
                                             showHeaderLed: false
                                             showReadout: true
                                             accentColor: "#00E5FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isDirect, !(EngineController.masterMute || EngineController.masterMuteR))
                                             enabled: !consoleRoot.isDirect
                                             Component.onCompleted: value = consoleRoot.gainToDb(EngineController.masterGainR)
                                             onValueEdited: function(dbVal) {
@@ -2194,15 +2226,25 @@ Item {
                                             }
                                         }
 
-                                        // Right True Peak Hold Numerical Window (width = 2 meter bars)
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: 46
-                                            Layout.topMargin: 2
-                                            radius: 4
-                                            color: "#06080c"
-                                            border.color: EngineController.masterTruePeakHoldR >= 1.0 ? "#9E2A2F" : "#252E3A"
-                                            border.width: 1
+                                            // Right True Peak Hold Numerical Window (width = 2 meter bars)
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 46
+                                                Layout.topMargin: 2
+                                                radius: 4
+                                                color: themeGlow.smokedGlassColor
+                                                border.color: EngineController.masterTruePeakHoldR >= 1.0 ? "#EF4444" : themeGlow.borderAccentColor(EngineController.masterTruePeakHoldR >= 1.0 ? "bypass" : "on", false)
+                                                border.width: 1
+                                                clip: true
+
+                                                BacklitGlowLayer {
+                                                    z: 0
+                                                    glowState: EngineController.masterTruePeakHoldR >= 1.0 ? "bypass" : "on"
+                                                    cornerRadius: 4
+                                                    densityScale: themeGlow.readoutWindowScale
+                                                    showSmokedBase: false
+                                                    showBorder: false
+                                                }
 
                                             ColumnLayout {
                                                 anchors.fill: parent
@@ -2274,6 +2316,7 @@ Item {
                                         anodizedText: "#FFE8EA"
                                         accentColor: "#FF5252"
                                         highlighted: EngineController.masterMuteL
+                                        glowState: (EngineController.masterMuteL || consoleRoot.isDirect) ? "bypass" : "off"
                                         toolTipText: qsTr("Independent Left Mute (auto-clears Direct Mode)")
                                         onClicked: EngineController.setMasterMuteL(!EngineController.masterMuteL)
                                     }
@@ -2289,6 +2332,7 @@ Item {
                                         anodizedText: "#FFE8EA"
                                         accentColor: "#FF5252"
                                         highlighted: EngineController.masterMute
+                                        glowState: (EngineController.masterMute || consoleRoot.isDirect) ? "bypass" : "off"
                                         onClicked: EngineController.setMasterMute(!EngineController.masterMute)
                                     }
 
@@ -2303,6 +2347,7 @@ Item {
                                         anodizedText: "#FFE8EA"
                                         accentColor: "#FF5252"
                                         highlighted: EngineController.masterMuteR
+                                        glowState: (EngineController.masterMuteR || consoleRoot.isDirect) ? "bypass" : "off"
                                         toolTipText: qsTr("Independent Right Mute (auto-clears Direct Mode)")
                                         onClicked: EngineController.setMasterMuteR(!EngineController.masterMuteR)
                                     }
@@ -2344,6 +2389,7 @@ Item {
                                 ledColor: EngineController.directModeEnabled ? "#FF7043" : "#444E5C"
                                 accentColor: "#FF7043"
                                 highlighted: EngineController.directModeEnabled
+                                glowState: EngineController.directModeEnabled ? "bypass" : "off"
                                 onClicked: EngineController.setDirectModeEnabled(!EngineController.directModeEnabled)
                             }
 
@@ -2364,6 +2410,7 @@ Item {
                                     ledColor: EngineController.monitorDimEnabled ? "#FFB300" : "#444E5C"
                                     accentColor: "#FFB300"
                                     highlighted: EngineController.monitorDimEnabled
+                                    glowState: themeGlow.resolveState(consoleRoot.isDirect, EngineController.monitorDimEnabled)
                                     enabled: !consoleRoot.isDirect
                                     toolTipText: qsTr("Fixed -20 dB Monitor-Only Dim (Listening & Render Monitor only; never affects Render-File)")
                                     onClicked: EngineController.setMonitorDimEnabled(!EngineController.monitorDimEnabled)
@@ -2376,6 +2423,7 @@ Item {
                                     text: qsTr("LEVEL\nMATCH")
                                     fontSize: 10
                                     accentColor: "#00E5FF"
+                                    glowState: themeGlow.resolveState(consoleRoot.isDirect, EngineController.levelMatchInProgress)
                                     toolTipText: qsTr("Batch Auto Level Match across loaded decks")
                                     onClicked: EngineController.startAutoLevelMatch(EngineController.activeDeckId, ["A", "B", "C", "D"])
                                 }
@@ -2396,6 +2444,7 @@ Item {
                                 anodizedText: "#FFFFFF"
                                 accentColor: "#FF5252"
                                 highlighted: EngineController.globalDspBypass
+                                glowState: (consoleRoot.isDirect || EngineController.globalDspBypass) ? "bypass" : "off"
                                 enabled: !consoleRoot.isDirect
                                 toolTipText: qsTr("Bypass all Master DSP nodes (Toggle ON/OFF)")
                                 onClicked: EngineController.setGlobalDspBypass(!EngineController.globalDspBypass)
@@ -2433,6 +2482,7 @@ Item {
                         ledColor: consoleRoot.bitPerfectStateColor(EngineController.bitPerfectModeState)
                         accentColor: consoleRoot.bitPerfectStateColor(EngineController.bitPerfectModeState)
                         highlighted: EngineController.bitPerfectModeState > 0
+                        glowState: EngineController.bitPerfectModeState >= 3 ? "on" : (EngineController.bitPerfectModeState === 0 ? "bypass" : "off")
                         onClicked: consoleRoot.bitPerfectReportRequested()
                     }
                 }
@@ -2485,7 +2535,8 @@ Item {
                                 bandEnabled: EngineController.isGeqBandEnabled(index)
                                 showHeaderLed: true
                                 showReadout: false
-                                enabled: !consoleRoot.isDirect && !EngineController.geqBypassed && !EngineController.geqGlobalBypass
+                                glowState: themeGlow.resolveState(consoleRoot.isGeqBypassState, !EngineController.geqBypassed && bandEnabled)
+                                enabled: !consoleRoot.isDirect && !EngineController.geqBypassed && !EngineController.geqGlobalBypass && !EngineController.globalDspBypass
                                 onValueEdited: function(v) {
                                     value = v
                                     EngineController.setGeqBandGain(index, v)
@@ -2585,7 +2636,8 @@ Item {
                                         fontSize: 9
                                         accentColor: "#32E6FF"
                                         highlighted: !EngineController.geqBypassed
-                                        enabled: !consoleRoot.isDirect
+                                        glowState: themeGlow.resolveState(consoleRoot.isGeqBypassState, !EngineController.geqBypassed)
+                                        enabled: !consoleRoot.isDirect && !EngineController.globalDspBypass
                                         toolTipText: qsTr("GEQ DSP Node ON / OFF (saved in Global presets)")
                                         onClicked: EngineController.setDspNodeBypass("GEQ", !EngineController.geqBypassed)
                                     }
@@ -2598,7 +2650,8 @@ Item {
                                         fontSize: 8
                                         accentColor: "#F5B841"
                                         highlighted: EngineController.geqGlobalBypass
-                                        enabled: !consoleRoot.isDirect
+                                        glowState: consoleRoot.isGeqBypassState ? "bypass" : "off"
+                                        enabled: !consoleRoot.isDirect && !EngineController.globalDspBypass
                                         toolTipText: qsTr("Temporary GEQ Global Bypass (excluded from presets and modified state)")
                                         onClicked: EngineController.setGeqGlobalBypass(!EngineController.geqGlobalBypass)
                                     }
@@ -2620,6 +2673,7 @@ Item {
                                         showHeaderLed: false
                                         showReadout: false
                                         accentColor: "#32E6FF"
+                                        glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                         enabled: !consoleRoot.isDirect
                                         onValueEdited: function(v) {
                                             value = v
@@ -2638,6 +2692,7 @@ Item {
                                         showHeaderLed: false
                                         showReadout: false
                                         accentColor: "#32E6FF"
+                                        glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                         enabled: !consoleRoot.isDirect
                                         onValueEdited: function(v) {
                                             value = v
@@ -2684,7 +2739,8 @@ Item {
                                 bandEnabled: EngineController.isGeqBandEnabled(bandIdx)
                                 showHeaderLed: true
                                 showReadout: false
-                                enabled: !consoleRoot.isDirect && !EngineController.geqBypassed && !EngineController.geqGlobalBypass
+                                glowState: themeGlow.resolveState(consoleRoot.isGeqBypassState, !EngineController.geqBypassed && bandEnabled)
+                                enabled: !consoleRoot.isDirect && !EngineController.geqBypassed && !EngineController.geqGlobalBypass && !EngineController.globalDspBypass
                                 onValueEdited: function(v) {
                                     value = v
                                     EngineController.setGeqBandGain(bandIdx, v)
@@ -2761,14 +2817,18 @@ Item {
                                             }
                                             property bool isOn: !!(bandData && bandData.enabled)
                                             property bool isSelected: !consoleRoot.peqRightChannel && consoleRoot.selectedPeqBand === index
+                                            property string cellGlowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, isOn && (consoleRoot.peqEditListening || !EngineController.peqBypassed))
 
-                                            // Cell background: very subtle darkening or active tint only for selected band
-                                            Rectangle {
+                                            // Smoked-glass recessed cell backlight (§3.3)
+                                            BacklitGlowLayer {
+                                                z: 0
                                                 anchors.fill: parent
-                                                radius: 2
-                                                color: isSelected ? "#143a49" : (isOn ? "#090d12" : "transparent")
-                                                border.color: isSelected ? "#00E5FF" : "transparent"
-                                                border.width: isSelected ? 1 : 0
+                                                glowState: parent.cellGlowState
+                                                isEmphasized: parent.isSelected
+                                                cornerRadius: 2
+                                                densityScale: themeGlow.faderDensityScale
+                                                showSmokedBase: true
+                                                showBorder: parent.isSelected
                                             }
 
                                             // Engraved Grooves between cells: Dark 1px line + 1px subtle bottom/right highlight
@@ -2862,7 +2922,9 @@ Item {
                                                         font.family: "Monospace"
                                                         font.pixelSize: 11
                                                         font.bold: isSelected
-                                                        color: isSelected ? "#00E5FF" : (isOn ? "#8896A4" : "#4A5460")
+                                                        color: isSelected
+                                                               ? (cellGlowState === "bypass" ? "#FCA5A5" : (cellGlowState === "off" ? "#FCD34D" : "#00E5FF"))
+                                                               : (isOn ? "#A4B2C0" : "#7B8794")
                                                     }
 
                                                     Item { Layout.fillWidth: true }
@@ -2871,11 +2933,13 @@ Item {
                                                         text: bandData && bandData.q !== undefined ? ("Q" + bandData.q.toFixed(1)) : ""
                                                         font.family: "Monospace"
                                                         font.pixelSize: 10
-                                                        color: isSelected ? "#70DDF0" : (isOn ? "#687684" : "#38414B")
+                                                        color: isSelected
+                                                               ? (cellGlowState === "bypass" ? "#FECACA" : (cellGlowState === "off" ? "#FDE68A" : "#70DDF0"))
+                                                               : (isOn ? "#8E9CA9" : "#67727E")
                                                     }
                                                 }
 
-                                                // Data Row: FREQ and GAIN in muted gray (cyan only when selected)
+                                                // Data Row: FREQ and GAIN in muted gray (state accent when selected)
                                                 RowLayout {
                                                     Layout.fillWidth: true
                                                     Layout.fillHeight: true
@@ -2888,14 +2952,14 @@ Item {
                                                             text: "FREQ"
                                                             font.family: "Monospace"
                                                             font.pixelSize: 7
-                                                            color: isSelected ? "#4A9AB0" : "#3E4752"
+                                                            color: isSelected ? "#9EB2C4" : "#6E7B88"
                                                         }
                                                         Label {
                                                             text: bandData && bandData.frequency ? (bandData.frequency >= 1000 ? (bandData.frequency / 1000).toFixed(1) + "k" : Math.round(bandData.frequency) + "Hz") : "--"
                                                             font.family: "Monospace"
                                                             font.pixelSize: 11
                                                             font.bold: isSelected
-                                                            color: isSelected ? "#00E5FF" : (isOn ? "#7E8C9A" : "#454E57")
+                                                            color: isSelected ? "#F4F8FC" : (isOn ? "#B2C0CE" : "#788592")
                                                         }
                                                     }
 
@@ -2906,7 +2970,7 @@ Item {
                                                             text: "GAIN"
                                                             font.family: "Monospace"
                                                             font.pixelSize: 7
-                                                            color: isSelected ? "#4A9AB0" : "#3E4752"
+                                                            color: isSelected ? "#9EB2C4" : "#6E7B88"
                                                         }
                                                         Label {
                                                             text: bandData && bandData.gainDb !== undefined
@@ -2915,7 +2979,7 @@ Item {
                                                             font.family: "Monospace"
                                                             font.pixelSize: 11
                                                             font.bold: isSelected
-                                                            color: isSelected ? "#00E5FF" : (isOn ? "#7E8C9A" : "#454E57")
+                                                            color: isSelected ? "#F4F8FC" : (isOn ? "#B2C0CE" : "#788592")
                                                         }
                                                     }
                                                 }
@@ -3073,6 +3137,7 @@ Item {
                                                 text: consoleRoot.filterTypeName(index)
                                                 fontSize: 10
                                                 highlighted: consoleRoot.peqBandTypeIndex === index
+                                                glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, consoleRoot.peqBandTypeIndex === index)
                                                 enabled: !consoleRoot.isDirect
                                                 onClicked: {
                                                     consoleRoot.peqBandTypeIndex = index
@@ -3138,6 +3203,7 @@ Item {
                                                     ledColor: !consoleRoot.peqEditListening ? "#33E3FF" : "#2D3743"
                                                     accentColor: "#33E3FF"
                                                     highlighted: !consoleRoot.peqEditListening
+                                                    glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.peqEditListening)
                                                     toolTipText: qsTr("Select Master PEQ (Mastering Chain)")
                                                     onClicked: consoleRoot.peqEditListening = false
                                                 }
@@ -3150,6 +3216,7 @@ Item {
                                                     ledColor: consoleRoot.peqEditListening ? "#F5B841" : "#2D3743"
                                                     accentColor: "#F5B841"
                                                     highlighted: consoleRoot.peqEditListening
+                                                    glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, consoleRoot.peqEditListening)
                                                     toolTipText: qsTr("Select Listening Correction PEQ (Monitor Path only)")
                                                     onClicked: consoleRoot.peqEditListening = true
                                                 }
@@ -3227,6 +3294,7 @@ Item {
                                                         ledColor: !EngineController.peqBypassed ? "#33E3FF" : "#444"
                                                         accentColor: "#33E3FF"
                                                         highlighted: !EngineController.peqBypassed
+                                                        glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, !EngineController.peqBypassed)
                                                         enabled: !consoleRoot.isDirect && !consoleRoot.peqEditListening
                                                         toolTipText: qsTr("PEQ DSP Node ON / OFF (saved in Global presets)")
                                                         onClicked: EngineController.setDspNodeBypass("PEQ", !EngineController.peqBypassed)
@@ -3239,6 +3307,7 @@ Item {
                                                         fontSize: 10
                                                         accentColor: "#F5B841"
                                                         highlighted: EngineController.peqGlobalBypass
+                                                        glowState: consoleRoot.isPeqBypassState ? "bypass" : "off"
                                                         enabled: !consoleRoot.isDirect && !consoleRoot.peqEditListening
                                                         toolTipText: qsTr("Temporary PEQ Global Bypass (excluded from presets and modified state)")
                                                         onClicked: EngineController.setPeqGlobalBypass(!EngineController.peqGlobalBypass)
@@ -3272,6 +3341,7 @@ Item {
                                                         showLed: true
                                                         ledColor: consoleRoot.peqBandEnabledState ? "#00E676" : "#444"
                                                         highlighted: consoleRoot.peqBandEnabledState
+                                                        glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, consoleRoot.peqBandEnabledState && (consoleRoot.peqEditListening || !EngineController.peqBypassed))
                                                         enabled: !consoleRoot.isDirect
                                                         onClicked: {
                                                             consoleRoot.peqBandEnabledState = !consoleRoot.peqBandEnabledState
@@ -3302,6 +3372,7 @@ Item {
                                             minValue: -24.0; maxValue: 24.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: " dB"; decimals: 1; knobDiameter: 94
                                             arcColor: consoleRoot.peqEditListening ? "#4CE0B3" : "#33E3FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, consoleRoot.peqEditListening || !EngineController.peqBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) {
                                                 value = v
@@ -3317,6 +3388,7 @@ Item {
                                             labelText: qsTr("FREQUENCY")
                                             minValue: 20.0; maxValue: 20000.0; defaultValue: 1000.0; logarithmic: true
                                             unitSuffix: " Hz"; decimals: 1; knobDiameter: 94; arcColor: "#33E3FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, consoleRoot.peqBandEnabledState && (consoleRoot.peqEditListening || !EngineController.peqBypassed))
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) {
                                                 value = v
@@ -3333,6 +3405,7 @@ Item {
                                             labelText: qsTr("GAIN")
                                             minValue: -18.0; maxValue: 18.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: " dB"; decimals: 1; knobDiameter: 94; arcColor: "#E8BA6B"
+                                            glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, consoleRoot.peqBandEnabledState && (consoleRoot.peqEditListening || !EngineController.peqBypassed))
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) {
                                                 value = v
@@ -3349,6 +3422,7 @@ Item {
                                             labelText: qsTr("Q")
                                             minValue: 0.1; maxValue: 18.0; defaultValue: 1.0; logarithmic: true
                                             unitSuffix: ""; decimals: 2; knobDiameter: 94; arcColor: "#E8BA6B"
+                                            glowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, consoleRoot.peqBandEnabledState && (consoleRoot.peqEditListening || !EngineController.peqBypassed))
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) {
                                                 value = v
@@ -3375,6 +3449,7 @@ Item {
                                         labelText: qsTr("IN")
                                         minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                         unitSuffix: "dB"; decimals: 1; knobDiameter: 94; arcColor: "#33E3FF"
+                                        glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, !consoleRoot.peqEditListening)
                                         enabled: !consoleRoot.isDirect && !consoleRoot.peqEditListening
                                         onValueEdited: function(v) { value = v; EngineController.setDspTrim("peq", false, v) }
                                     }
@@ -3384,6 +3459,7 @@ Item {
                                         labelText: qsTr("OUT")
                                         minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                         unitSuffix: "dB"; decimals: 1; knobDiameter: 94; arcColor: "#33E3FF"
+                                        glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, !consoleRoot.peqEditListening)
                                         enabled: !consoleRoot.isDirect && !consoleRoot.peqEditListening
                                         onValueEdited: function(v) { value = v; EngineController.setDspTrim("peq", true, v) }
                                     }
@@ -3449,14 +3525,18 @@ Item {
                                             }
                                             property bool isOn: !!(bandData && bandData.enabled)
                                             property bool isSelected: consoleRoot.peqRightChannel && consoleRoot.selectedPeqBand === index
+                                            property string cellGlowState: themeGlow.resolveState(consoleRoot.isPeqBypassState, isOn && (consoleRoot.peqEditListening || !EngineController.peqBypassed))
 
-                                            // Cell background: very subtle darkening or active tint only for selected band
-                                            Rectangle {
+                                            // Smoked-glass recessed cell backlight (§3.3)
+                                            BacklitGlowLayer {
+                                                z: 0
                                                 anchors.fill: parent
-                                                radius: 2
-                                                color: isSelected ? "#382c16" : (isOn ? "#090d12" : "transparent")
-                                                border.color: isSelected ? "#F5B841" : "transparent"
-                                                border.width: isSelected ? 1 : 0
+                                                glowState: parent.cellGlowState
+                                                isEmphasized: parent.isSelected
+                                                cornerRadius: 2
+                                                densityScale: themeGlow.faderDensityScale
+                                                showSmokedBase: true
+                                                showBorder: parent.isSelected
                                             }
 
                                             // Engraved Grooves between cells: Dark 1px line + 1px subtle bottom/right highlight
@@ -3550,7 +3630,9 @@ Item {
                                                         font.family: "Monospace"
                                                         font.pixelSize: 11
                                                         font.bold: isSelected
-                                                        color: isSelected ? "#F5B841" : (isOn ? "#8896A4" : "#4A5460")
+                                                        color: isSelected
+                                                               ? (cellGlowState === "bypass" ? "#FCA5A5" : (cellGlowState === "off" ? "#FCD34D" : "#F5B841"))
+                                                               : (isOn ? "#A4B2C0" : "#7B8794")
                                                     }
 
                                                     Item { Layout.fillWidth: true }
@@ -3559,11 +3641,13 @@ Item {
                                                         text: bandData && bandData.q !== undefined ? ("Q" + bandData.q.toFixed(1)) : ""
                                                         font.family: "Monospace"
                                                         font.pixelSize: 10
-                                                        color: isSelected ? "#FFDF8A" : (isOn ? "#687684" : "#38414B")
+                                                        color: isSelected
+                                                               ? (cellGlowState === "bypass" ? "#FECACA" : (cellGlowState === "off" ? "#FDE68A" : "#FFDF8A"))
+                                                               : (isOn ? "#8E9CA9" : "#67727E")
                                                     }
                                                 }
 
-                                                // Data Row: FREQ and GAIN in muted gray (champagne gold only when selected)
+                                                // Data Row: FREQ and GAIN in muted gray (state accent when selected)
                                                 RowLayout {
                                                     Layout.fillWidth: true
                                                     Layout.fillHeight: true
@@ -3576,14 +3660,14 @@ Item {
                                                             text: "FREQ"
                                                             font.family: "Monospace"
                                                             font.pixelSize: 7
-                                                            color: isSelected ? "#AD8C47" : "#3E4752"
+                                                            color: isSelected ? "#9EB2C4" : "#6E7B88"
                                                         }
                                                         Label {
                                                             text: bandData && bandData.frequency ? (bandData.frequency >= 1000 ? (bandData.frequency / 1000).toFixed(1) + "k" : Math.round(bandData.frequency) + "Hz") : "--"
                                                             font.family: "Monospace"
                                                             font.pixelSize: 11
                                                             font.bold: isSelected
-                                                            color: isSelected ? "#F5B841" : (isOn ? "#7E8C9A" : "#454E57")
+                                                            color: isSelected ? "#F4F8FC" : (isOn ? "#B2C0CE" : "#788592")
                                                         }
                                                     }
 
@@ -3594,7 +3678,7 @@ Item {
                                                             text: "GAIN"
                                                             font.family: "Monospace"
                                                             font.pixelSize: 7
-                                                            color: isSelected ? "#AD8C47" : "#3E4752"
+                                                            color: isSelected ? "#9EB2C4" : "#6E7B88"
                                                         }
                                                         Label {
                                                             text: bandData && bandData.gainDb !== undefined
@@ -3603,7 +3687,7 @@ Item {
                                                             font.family: "Monospace"
                                                             font.pixelSize: 11
                                                             font.bold: isSelected
-                                                            color: isSelected ? "#F5B841" : (isOn ? "#7E8C9A" : "#454E57")
+                                                            color: isSelected ? "#F4F8FC" : (isOn ? "#B2C0CE" : "#788592")
                                                         }
                                                     }
                                                 }
@@ -3655,6 +3739,7 @@ Item {
                                         showLed: true; ledColor: filterAnyActive ? "#00E676" : "#4A5462"
                                         accentColor: "#48D8FF"
                                         highlighted: filterAnyActive
+                                        glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, filterAnyActive)
                                         enabled: !consoleRoot.isDirect
                                         toolTipText: qsTr("Toggle HPF/LPF Module ON / OFF")
                                         onClicked: {
@@ -3787,6 +3872,7 @@ Item {
                                                 text: hpfEffectiveOn ? qsTr("ON") : qsTr("OFF")
                                                 fontSize: 9
                                                 highlighted: hpfEffectiveOn
+                                                glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, hpfEffectiveOn)
                                                 enabled: !consoleRoot.isDirect
                                                 onClicked: EngineController.setHpfNodeEnabled(!hpfEffectiveOn)
                                             }
@@ -3795,6 +3881,7 @@ Item {
                                                 implicitHeight: 22
                                                 text: consoleRoot.dspHpfSlope === 1 ? "24dB" : (consoleRoot.dspHpfSlope === 2 ? "18dB" : "12dB")
                                                 fontSize: 9
+                                                glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspFilterBypassed && consoleRoot.dspHpfEnabled)
                                                 enabled: !consoleRoot.isDirect
                                                 onClicked: {
                                                     var nextSlope = consoleRoot.dspHpfSlope === 0 ? 2 : (consoleRoot.dspHpfSlope === 2 ? 1 : 0)
@@ -3810,6 +3897,7 @@ Item {
                                             labelText: qsTr("HPF Freq")
                                             minValue: 10.0; maxValue: 1000.0; defaultValue: 20.0; logarithmic: true
                                             unitSuffix: " Hz"; decimals: 0; knobDiameter: 40; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspFilterBypassed && consoleRoot.dspHpfEnabled)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setFilterParams(v, consoleRoot.dspHpfEnabled, consoleRoot.dspHpfSlope, dspLpfKnob.value, consoleRoot.dspLpfEnabled, consoleRoot.dspLpfSlope, dspHpfQKnob.value, dspLpfQKnob.value) }
                                         }
@@ -3820,6 +3908,7 @@ Item {
                                             labelText: qsTr("HPF Q")
                                             minValue: 0.1; maxValue: 10.0; defaultValue: 0.71; logarithmic: true
                                             unitSuffix: ""; decimals: 2; knobDiameter: 40; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspFilterBypassed && consoleRoot.dspHpfEnabled)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setFilterParams(dspHpfKnob.value, consoleRoot.dspHpfEnabled, consoleRoot.dspHpfSlope, dspLpfKnob.value, consoleRoot.dspLpfEnabled, consoleRoot.dspLpfSlope, v, dspLpfQKnob.value) }
                                         }
@@ -3832,6 +3921,7 @@ Item {
                                             labelText: qsTr("IN")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 38; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("hpf", false, v) }
                                         }
@@ -3841,6 +3931,7 @@ Item {
                                             labelText: qsTr("OUT")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 38; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("hpf", true, v) }
                                         }
@@ -3881,6 +3972,7 @@ Item {
                                                 text: lpfEffectiveOn ? qsTr("ON") : qsTr("OFF")
                                                 fontSize: 9
                                                 highlighted: lpfEffectiveOn
+                                                glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, lpfEffectiveOn)
                                                 enabled: !consoleRoot.isDirect
                                                 onClicked: EngineController.setLpfNodeEnabled(!lpfEffectiveOn)
                                             }
@@ -3889,6 +3981,7 @@ Item {
                                                 implicitHeight: 22
                                                 text: consoleRoot.dspLpfSlope === 1 ? "24dB" : (consoleRoot.dspLpfSlope === 2 ? "18dB" : "12dB")
                                                 fontSize: 9
+                                                glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspFilterBypassed && consoleRoot.dspLpfEnabled)
                                                 enabled: !consoleRoot.isDirect
                                                 onClicked: {
                                                     var nextSlope = consoleRoot.dspLpfSlope === 0 ? 2 : (consoleRoot.dspLpfSlope === 2 ? 1 : 0)
@@ -3904,6 +3997,7 @@ Item {
                                             labelText: qsTr("LPF Freq")
                                             minValue: 1000.0; maxValue: 22000.0; defaultValue: 20000.0; logarithmic: true
                                             unitSuffix: " Hz"; decimals: 0; knobDiameter: 40; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspFilterBypassed && consoleRoot.dspLpfEnabled)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setFilterParams(dspHpfKnob.value, consoleRoot.dspHpfEnabled, consoleRoot.dspHpfSlope, v, consoleRoot.dspLpfEnabled, consoleRoot.dspLpfSlope, dspHpfQKnob.value, dspLpfQKnob.value) }
                                         }
@@ -3914,6 +4008,7 @@ Item {
                                             labelText: qsTr("LPF Q")
                                             minValue: 0.1; maxValue: 10.0; defaultValue: 0.71; logarithmic: true
                                             unitSuffix: ""; decimals: 2; knobDiameter: 40; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspFilterBypassed && consoleRoot.dspLpfEnabled)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setFilterParams(dspHpfKnob.value, consoleRoot.dspHpfEnabled, consoleRoot.dspHpfSlope, dspLpfKnob.value, consoleRoot.dspLpfEnabled, consoleRoot.dspLpfSlope, dspHpfQKnob.value, v) }
                                         }
@@ -3926,6 +4021,7 @@ Item {
                                             labelText: qsTr("IN")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 38; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("lpf", false, v) }
                                         }
@@ -3935,6 +4031,7 @@ Item {
                                             labelText: qsTr("OUT")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 38; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("lpf", true, v) }
                                         }
@@ -3985,6 +4082,7 @@ Item {
                                         showLed: true; ledColor: consoleRoot.dspCompBypassed ? "#4A5462" : "#00E676"
                                         accentColor: "#F5B841"
                                         highlighted: !consoleRoot.dspCompBypassed
+                                        glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspCompBypassed)
                                         enabled: !consoleRoot.isDirect
                                         toolTipText: qsTr("Toggle Compressor ON / OFF")
                                         onClicked: EngineController.setDspNodeBypass("Compressor", !consoleRoot.dspCompBypassed)
@@ -4071,6 +4169,7 @@ Item {
                                             labelText: qsTr("Threshold")
                                             minValue: -60.0; maxValue: 0.0; defaultValue: 0.0; logarithmic: false
                                             unitSuffix: " dB"; decimals: 1; knobDiameter: 44; arcColor: "#F5B841"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspCompBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setCompressorParams(v, dspCompRatioKnob.value, dspCompAttackKnob.value, dspCompReleaseKnob.value, dspCompMakeupKnob.value, dspCompKneeKnob.value) }
                                         }
@@ -4080,6 +4179,7 @@ Item {
                                             labelText: qsTr("Ratio")
                                             minValue: 1.0; maxValue: 20.0; defaultValue: 1.0; logarithmic: true
                                             unitSuffix: ":1"; decimals: 1; knobDiameter: 44; arcColor: "#F5B841"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspCompBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setCompressorParams(dspCompThreshKnob.value, v, dspCompAttackKnob.value, dspCompReleaseKnob.value, dspCompMakeupKnob.value, dspCompKneeKnob.value) }
                                         }
@@ -4089,6 +4189,7 @@ Item {
                                             labelText: qsTr("Knee")
                                             minValue: 0.0; maxValue: 20.0; defaultValue: 0.0; logarithmic: false
                                             unitSuffix: " dB"; decimals: 1; knobDiameter: 44; arcColor: "#F5B841"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspCompBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setCompressorParams(dspCompThreshKnob.value, dspCompRatioKnob.value, dspCompAttackKnob.value, dspCompReleaseKnob.value, dspCompMakeupKnob.value, v) }
                                         }
@@ -4098,6 +4199,7 @@ Item {
                                             labelText: qsTr("Attack")
                                             minValue: 0.1; maxValue: 500.0; defaultValue: 10.0; logarithmic: true
                                             unitSuffix: " ms"; decimals: 1; knobDiameter: 44; arcColor: "#F5B841"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspCompBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setCompressorParams(dspCompThreshKnob.value, dspCompRatioKnob.value, v, dspCompReleaseKnob.value, dspCompMakeupKnob.value, dspCompKneeKnob.value) }
                                         }
@@ -4107,6 +4209,7 @@ Item {
                                             labelText: qsTr("Release")
                                             minValue: 1.0; maxValue: 1000.0; defaultValue: 100.0; logarithmic: true
                                             unitSuffix: " ms"; decimals: 0; knobDiameter: 44; arcColor: "#F5B841"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspCompBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setCompressorParams(dspCompThreshKnob.value, dspCompRatioKnob.value, dspCompAttackKnob.value, v, dspCompMakeupKnob.value, dspCompKneeKnob.value) }
                                         }
@@ -4116,6 +4219,7 @@ Item {
                                             labelText: qsTr("Makeup")
                                             minValue: -12.0; maxValue: 24.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: " dB"; decimals: 1; knobDiameter: 44; arcColor: "#F5B841"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspCompBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setCompressorParams(dspCompThreshKnob.value, dspCompRatioKnob.value, dspCompAttackKnob.value, dspCompReleaseKnob.value, v, dspCompKneeKnob.value) }
                                         }
@@ -4132,6 +4236,7 @@ Item {
                                             labelText: qsTr("IN")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 44; arcColor: "#F5B841"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("compressor", false, v) }
                                         }
@@ -4141,6 +4246,7 @@ Item {
                                             labelText: qsTr("OUT")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 44; arcColor: "#F5B841"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("compressor", true, v) }
                                         }
@@ -4208,6 +4314,7 @@ Item {
                                         showLed: true; ledColor: consoleRoot.dspLimBypassed ? "#4A5462" : "#00E676"
                                         accentColor: "#F2C044"
                                         highlighted: !consoleRoot.dspLimBypassed
+                                        glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspLimBypassed)
                                         enabled: !consoleRoot.isDirect
                                         toolTipText: qsTr("Toggle Peak Limiter ON / OFF")
                                         onClicked: EngineController.setDspNodeBypass("Limiter", !consoleRoot.dspLimBypassed)
@@ -4291,6 +4398,7 @@ Item {
                                             labelText: qsTr("Ceiling")
                                             minValue: -12.0; maxValue: 0.0; defaultValue: 0.0; logarithmic: false
                                             unitSuffix: " dBFS"; decimals: 1; knobDiameter: 66; arcColor: "#F2C044"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspLimBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setLimiterParams(v, dspLimRelKnob.value, dspLimLookKnob.value) }
                                         }
@@ -4300,6 +4408,7 @@ Item {
                                             labelText: qsTr("Release")
                                             minValue: 10.0; maxValue: 500.0; defaultValue: 50.0; logarithmic: true
                                             unitSuffix: " ms"; decimals: 0; knobDiameter: 66; arcColor: "#F2C044"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspLimBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setLimiterParams(dspLimCeilKnob.value, v, dspLimLookKnob.value) }
                                         }
@@ -4309,6 +4418,7 @@ Item {
                                             labelText: qsTr("Lookahead")
                                             minValue: 0.0; maxValue: 10.0; defaultValue: 1.5; logarithmic: false
                                             unitSuffix: " ms"; decimals: 1; knobDiameter: 54; arcColor: "#F2C044"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspLimBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setLimiterParams(dspLimCeilKnob.value, dspLimRelKnob.value, v) }
                                         }
@@ -4325,6 +4435,7 @@ Item {
                                             labelText: qsTr("IN")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 44; arcColor: "#F2C044"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("limiter", false, v) }
                                         }
@@ -4334,6 +4445,7 @@ Item {
                                             labelText: qsTr("OUT")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 44; arcColor: "#F2C044"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("limiter", true, v) }
                                         }
@@ -4384,6 +4496,7 @@ Item {
                                         showLed: true; ledColor: consoleRoot.dspRevBypassed ? "#4A5462" : "#00E676"
                                         accentColor: "#48D8FF"
                                         highlighted: !consoleRoot.dspRevBypassed
+                                        glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspRevBypassed)
                                         enabled: !consoleRoot.isDirect
                                         toolTipText: qsTr("Toggle Reverb ON / OFF")
                                         onClicked: EngineController.setDspNodeBypass("Reverb", !consoleRoot.dspRevBypassed)
@@ -4479,6 +4592,7 @@ Item {
                                             labelText: qsTr("Pre-Delay")
                                             minValue: 0.0; maxValue: 200.0; defaultValue: 0.0; logarithmic: false
                                             unitSuffix: " ms"; decimals: 0; knobDiameter: 44; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspRevBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setReverbParams(dspRevRoomKnob.value, dspRevDampKnob.value, dspRevWetKnob.value / 100.0, v, consoleRoot.dspRevTailPreserving, dspRevDecayKnob.value); reverbMiniCanvas.requestPaint() }
                                         }
@@ -4488,6 +4602,7 @@ Item {
                                             labelText: qsTr("Size")
                                             minValue: 0.0; maxValue: 1.0; defaultValue: 0.10; logarithmic: false
                                             unitSuffix: ""; decimals: 2; knobDiameter: 44; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspRevBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setReverbParams(v, dspRevDampKnob.value, dspRevWetKnob.value / 100.0, dspRevPreKnob.value, consoleRoot.dspRevTailPreserving, dspRevDecayKnob.value); reverbMiniCanvas.requestPaint() }
                                         }
@@ -4497,6 +4612,7 @@ Item {
                                             labelText: qsTr("Damping")
                                             minValue: 0.0; maxValue: 1.0; defaultValue: 0.50; logarithmic: false
                                             unitSuffix: ""; decimals: 2; knobDiameter: 44; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspRevBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setReverbParams(dspRevRoomKnob.value, v, dspRevWetKnob.value / 100.0, dspRevPreKnob.value, consoleRoot.dspRevTailPreserving, dspRevDecayKnob.value) }
                                         }
@@ -4505,8 +4621,9 @@ Item {
                                             implicitHeight: 36
                                             text: consoleRoot.dspRevTailPreserving ? qsTr("TAIL-\nPRESERVE") : qsTr("IMMEDIATE")
                                             fontSize: 8
-                                            highlighted: consoleRoot.dspRevTailPreserving
+                                            highlighted: !consoleRoot.dspRevBypassed && consoleRoot.dspRevTailPreserving
                                             accentColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspRevBypassed && consoleRoot.dspRevTailPreserving)
                                             enabled: !consoleRoot.isDirect
                                             onClicked: {
                                                 consoleRoot.dspRevTailPreserving = !consoleRoot.dspRevTailPreserving
@@ -4519,6 +4636,7 @@ Item {
                                             labelText: qsTr("Wet/Dry")
                                             minValue: 0.0; maxValue: 100.0; defaultValue: 0.0; logarithmic: false
                                             unitSuffix: " %"; decimals: 0; knobDiameter: 44; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspRevBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setReverbParams(dspRevRoomKnob.value, dspRevDampKnob.value, v / 100.0, dspRevPreKnob.value, consoleRoot.dspRevTailPreserving, dspRevDecayKnob.value) }
                                         }
@@ -4528,6 +4646,7 @@ Item {
                                             labelText: qsTr("Decay")
                                             minValue: 0.1; maxValue: 10.0; defaultValue: 0.2; logarithmic: true
                                             unitSuffix: " s"; decimals: 1; knobDiameter: 44; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isChainBypassed, !consoleRoot.dspRevBypassed)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setReverbParams(dspRevRoomKnob.value, dspRevDampKnob.value, dspRevWetKnob.value / 100.0, dspRevPreKnob.value, consoleRoot.dspRevTailPreserving, v); reverbMiniCanvas.requestPaint() }
                                         }
@@ -4544,6 +4663,7 @@ Item {
                                             labelText: qsTr("IN")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 44; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("reverb", false, v) }
                                         }
@@ -4553,6 +4673,7 @@ Item {
                                             labelText: qsTr("OUT")
                                             minValue: -12.0; maxValue: 12.0; defaultValue: 0.0; logarithmic: false; bipolar: true
                                             unitSuffix: "dB"; decimals: 1; knobDiameter: 44; arcColor: "#48D8FF"
+                                            glowState: themeGlow.resolveState(consoleRoot.isTrimBypassState, true)
                                             enabled: !consoleRoot.isDirect
                                             onValueEdited: function(v) { value = v; EngineController.setDspTrim("reverb", true, v) }
                                         }
@@ -4896,6 +5017,7 @@ Item {
                                                     leftPadding: 3; rightPadding: 3
                                                     accentColor: "#00E5FF"
                                                     highlighted: EngineController.externalInsertPosition === index
+                                                    glowState: themeGlow.resolveState(consoleRoot.isChainBypassed || EngineController.externalInsertBypassed, EngineController.externalInsertPosition === index)
                                                     enabled: !consoleRoot.isDirect
                                                     onClicked: EngineController.setExternalInsertPosition(index)
                                                 }
@@ -4980,6 +5102,7 @@ Item {
                                               : qsTr("CONNECT HOST")
                                         fontSize: 11
                                         accentColor: "#00E676"
+                                        glowState: themeGlow.resolveState(consoleRoot.isDirect, EngineController.externalInsertState === 3 || EngineController.externalInsertState === 4 || EngineController.externalInsertState === 7)
                                         enabled: !consoleRoot.isDirect
                                         onClicked: consoleRoot.connectSelectedExternalHost()
                                     }
@@ -4990,6 +5113,7 @@ Item {
                                         fontSize: 11
                                         accentColor: "#F5B841"
                                         highlighted: EngineController.externalInsertBypassed
+                                        glowState: (consoleRoot.isChainBypassed || EngineController.externalInsertBypassed) ? "bypass" : "off"
                                         enabled: !consoleRoot.isDirect
                                         onClicked: EngineController.setExternalInsertBypass(!EngineController.externalInsertBypassed)
                                     }
@@ -5027,7 +5151,8 @@ Item {
                                     spacing: 6
 
                                     Rectangle {
-                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 4; color: "#090D12"; border.color: "#28323E"
+                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 4; color: themeGlow.smokedGlassColor; border.color: themeGlow.borderAccentColor(EngineController.externalInsertReportedLatency > 0 ? "on" : "off", false); clip: true
+                                        BacklitGlowLayer { z: 0; glowState: EngineController.externalInsertReportedLatency > 0 ? "on" : "off"; cornerRadius: 4; densityScale: themeGlow.readoutWindowScale; showSmokedBase: false; showBorder: false }
                                         Column {
                                             anchors.centerIn: parent; spacing: 4
                                             Label { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("REPORTED LATENCY"); font.family: "Monospace"; font.pixelSize: 9; color: "#7E8E9E" }
@@ -5042,7 +5167,8 @@ Item {
                                     }
 
                                     Rectangle {
-                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 4; color: "#090D12"; border.color: "#28323E"
+                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 4; color: themeGlow.smokedGlassColor; border.color: themeGlow.borderAccentColor(EngineController.externalInsertMeasuredLatency >= 0 ? "on" : "off", false); clip: true
+                                        BacklitGlowLayer { z: 0; glowState: EngineController.externalInsertMeasuredLatency >= 0 ? "on" : "off"; cornerRadius: 4; densityScale: themeGlow.readoutWindowScale; showSmokedBase: false; showBorder: false }
                                         Column {
                                             anchors.centerIn: parent; spacing: 4
                                             Label { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("MEASURED ROUND-TRIP"); font.family: "Monospace"; font.pixelSize: 9; color: "#7E8E9E" }
@@ -5051,13 +5177,14 @@ Item {
                                                 text: EngineController.externalInsertMeasuredLatency >= 0
                                                       ? (EngineController.externalInsertMeasuredLatency + " fr / " + EngineController.externalInsertMeasuredLatencyMs.toFixed(2) + " ms")
                                                       : qsTr("Not Measured")
-                                                font.pixelSize: 13; font.bold: true; color: EngineController.externalInsertMeasuredLatency >= 0 ? "#E2ECF5" : "#7E8E9E"
+                                                font.pixelSize: 13; font.bold: true; color: EngineController.externalInsertMeasuredLatency >= 0 ? "#E2ECF5" : "#9AA8B6"
                                             }
                                         }
                                     }
 
                                     Rectangle {
-                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 4; color: "#090D12"; border.color: "#28323E"
+                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 4; color: themeGlow.smokedGlassColor; border.color: themeGlow.borderAccentColor(EngineController.externalInsertDelayCompensation > 0 ? "on" : "off", false); clip: true
+                                        BacklitGlowLayer { z: 0; glowState: EngineController.externalInsertDelayCompensation > 0 ? "on" : "off"; cornerRadius: 4; densityScale: themeGlow.readoutWindowScale; showSmokedBase: false; showBorder: false }
                                         Column {
                                             anchors.centerIn: parent; spacing: 4
                                             Label { anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("APPLIED ALIGNMENT"); font.family: "Monospace"; font.pixelSize: 9; color: "#7E8E9E" }
@@ -5084,6 +5211,7 @@ Item {
                                         text: qsTr("1. MEASURE IMPULSE")
                                         fontSize: 10
                                         accentColor: "#00E5FF"
+                                        glowState: themeGlow.resolveState(consoleRoot.isDirect, EngineController.externalInsertCalibrating || EngineController.externalInsertMeasuredLatency >= 0)
                                         enabled: !consoleRoot.isDirect
                                         onClicked: EngineController.calibrateInsertLatency()
                                     }
@@ -5093,6 +5221,7 @@ Item {
                                         text: qsTr("2. APPROVE & APPLY")
                                         fontSize: 10
                                         accentColor: "#00E676"
+                                        glowState: themeGlow.resolveState(consoleRoot.isDirect, EngineController.externalInsertDelayCompensation > 0)
                                         enabled: !consoleRoot.isDirect && EngineController.externalInsertMeasuredLatency >= 0
                                         onClicked: EngineController.confirmRecommendedInsertLatency(false)
                                     }

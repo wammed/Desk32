@@ -9,6 +9,8 @@ BrushedMetalPanel {
     property string deckId: "A"
     property var deckState: EngineController.getDeckState(deckId)
 
+    ThemeGlow { id: themeGlow }
+
     signal loadFileRequested(string deckId)
     signal startFolderRequested(string deckId)
 
@@ -212,6 +214,7 @@ BrushedMetalPanel {
                     leftPadding: 3; rightPadding: 3
                     implicitWidth: 26; implicitHeight: 22
                     enabled: cardRoot.folderActive
+                    glowState: cardRoot.folderActive ? "on" : "off"
                     toolTipText: qsTr("Folder Session Previous Track")
                     onClicked: EngineController.retreatFolderPrevious(cardRoot.deckId)
                 }
@@ -242,6 +245,7 @@ BrushedMetalPanel {
                     leftPadding: 3; rightPadding: 3
                     implicitWidth: 26; implicitHeight: 22
                     enabled: cardRoot.folderActive
+                    glowState: cardRoot.folderActive ? "on" : "off"
                     toolTipText: qsTr("Folder Session Next Track")
                     onClicked: EngineController.advanceFolderNext(cardRoot.deckId)
                 }
@@ -253,6 +257,8 @@ BrushedMetalPanel {
                     implicitWidth: 24; implicitHeight: 22
                     highlighted: cardRoot.isLocked
                     accentColor: "#F5B841"
+                    glowState: cardRoot.isLocked ? "on" : "off"
+                    isEmphasized: cardRoot.isLocked || down
                     toolTipText: cardRoot.isLocked ? qsTr("Deck Locked") : qsTr("Lock Deck Context")
                     onClicked: EngineController.setDeckLocked(cardRoot.deckId, !cardRoot.isLocked)
                 }
@@ -305,6 +311,8 @@ BrushedMetalPanel {
                     anodizedText: cardRoot.hasTrack ? "#EFFFF4" : "#3E7A56"
                     highlighted: cardRoot.isPlaying
                     accentColor: "#00E676"
+                    glowState: cardRoot.isPlaying ? "on" : "off"
+                    isEmphasized: cardRoot.isPlaying || down
                     enabled: cardRoot.hasTrack
                     toolTipText: qsTr("Play Deck %1").arg(cardRoot.deckId)
                     onClicked: {
@@ -326,6 +334,8 @@ BrushedMetalPanel {
                     anodizedText: cardRoot.hasTrack ? "#FFF8E6" : "#7D6940"
                     highlighted: cardRoot.isPaused
                     accentColor: "#F5B841"
+                    glowState: cardRoot.isPaused ? "on" : "off"
+                    isEmphasized: cardRoot.isPaused || down
                     enabled: cardRoot.hasTrack
                     toolTipText: qsTr("Pause Deck %1").arg(cardRoot.deckId)
                     onClicked: EngineController.pause(cardRoot.deckId)
@@ -340,6 +350,7 @@ BrushedMetalPanel {
                     anodizedTop: cardRoot.hasTrack ? "#B4551E" : "#402414"
                     anodizedBottom: cardRoot.hasTrack ? "#662C0C" : "#24140B"
                     anodizedText: cardRoot.hasTrack ? "#FFF2EB" : "#805338"
+                    glowState: cardRoot.isErrorStopped ? "bypass" : ((!cardRoot.isPlaying && !cardRoot.isPaused && cardRoot.hasTrack) ? "on" : "off")
                     enabled: cardRoot.hasTrack
                     toolTipText: qsTr("Stop Deck %1").arg(cardRoot.deckId)
                     onClicked: EngineController.stop(cardRoot.deckId)
@@ -626,6 +637,7 @@ BrushedMetalPanel {
                     leftPadding: 4; rightPadding: 4
                     implicitWidth: 38; implicitHeight: 22
                     enabled: !cardRoot.isLocked
+                    glowState: cardRoot.hasTrack ? "on" : "off"
                     toolTipText: qsTr("Load audio file into Deck %1").arg(cardRoot.deckId)
                     onClicked: cardRoot.loadFileRequested(cardRoot.deckId)
                 }
@@ -638,6 +650,8 @@ BrushedMetalPanel {
                     enabled: !cardRoot.isLocked
                     highlighted: cardRoot.folderActive
                     accentColor: "#F5B841"
+                    glowState: cardRoot.folderActive ? "on" : "off"
+                    isEmphasized: cardRoot.folderActive || down
                     toolTipText: cardRoot.folderActive
                                  ? qsTr("Folder Session active (%1/%2) — click to restart from track 1 (re-scans folder)")
                                    .arg((cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1)
@@ -734,6 +748,8 @@ BrushedMetalPanel {
                 decimals: 1
                 knobDiameter: 44
                 arcColor: cardRoot.isActive ? "#38DEFA" : "#E8BA6B"
+                glowState: themeGlow.resolveState(EngineController.directModeEnabled, cardRoot.hasTrack)
+                isEmphasized: isDragging || cardRoot.isActive
                 enabled: !EngineController.directModeEnabled
                 Component.onCompleted: value = (cardRoot.deckState && cardRoot.deckState.levelMatchDb !== undefined)
                                                ? cardRoot.deckState.levelMatchDb : 0.0

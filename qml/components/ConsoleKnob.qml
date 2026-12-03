@@ -18,6 +18,17 @@ Item {
     property int decimals: 1
     property color arcColor: "#00E5FF"
     property real knobDiameter: 112
+    property string glowState: "on"     // "on" | "off" | "bypass"
+    property bool isEmphasized: isDragging
+
+    ThemeGlow { id: themeGlow }
+
+    readonly property color effectiveArcColor: {
+        var s = themeGlow.normalizeState(glowState)
+        if (s === "bypass") return themeGlow.bypassCoreColor
+        if (s === "off") return themeGlow.offCoreColor
+        return arcColor
+    }
 
     signal valueEdited(double newValue)
 
@@ -63,6 +74,8 @@ Item {
     onValueChanged: arcCanvas.requestPaint()
     onArcColorChanged: arcCanvas.requestPaint()
     onBipolarChanged: arcCanvas.requestPaint()
+    onGlowStateChanged: arcCanvas.requestPaint()
+    onIsEmphasizedChanged: arcCanvas.requestPaint()
 
     ColumnLayout {
         anchors.fill: parent
@@ -78,14 +91,36 @@ Item {
             color: "#D0DAE4"
         }
 
-        // 2. Knob well + dynamic glowing arc + hybrid metallic bitmap layers
+        // 2. Knob well + ambient base glow + dynamic glowing arc + hybrid metallic bitmap layers
         Item {
             id: dialContainer
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: knobRoot.knobDiameter + knobRoot.dialPad
             Layout.preferredHeight: knobRoot.knobDiameter + knobRoot.dialPad
 
-            // Dynamic LED ring / value arc + outer ticks (Scene Graph Canvas, never baked)
+            // Layer 1 (Backlight): Circular ambient glow leaking from the knob root gap (1.36x knob diameter)
+            Image {
+                anchors.centerIn: parent
+                width: knobRoot.knobDiameter * 1.36
+                height: knobRoot.knobDiameter * 1.36
+                source: themeGlow.radialGlowSource(knobRoot.glowState)
+                smooth: true
+                mipmap: true
+                opacity: themeGlow.resolvedOpacity(knobRoot.glowState, knobRoot.isEmphasized, themeGlow.knobBaseScale)
+            }
+
+            // Soft inner root-gap halo right behind the machined base collar (no hard ring outside ticks)
+            Image {
+                anchors.centerIn: parent
+                width: knobRoot.knobDiameter + 22
+                height: knobRoot.knobDiameter + 22
+                source: themeGlow.radialGlowSource(knobRoot.glowState)
+                smooth: true
+                mipmap: true
+                opacity: themeGlow.resolvedOpacity(knobRoot.glowState, knobRoot.isEmphasized, 0.78)
+            }
+
+            // Layer 2: Dynamic LED ring / value arc + outer ticks (Scene Graph Canvas, never baked)
             Canvas {
                 id: arcCanvas
                 anchors.fill: parent
@@ -141,10 +176,12 @@ Item {
                     if (Math.abs(curRad - originRad) > 0.005) {
                         var a0 = Math.min(originRad, curRad)
                         var a1 = Math.max(originRad, curRad)
+                        var arcCol = knobRoot.effectiveArcColor
+                        var outerAlpha = knobRoot.isEmphasized ? 0.45 : (knobRoot.glowState === "off" ? 0.24 : 0.32)
 
                         // Soft outer glow pass
                         ctx.beginPath()
-                        ctx.strokeStyle = Qt.rgba(knobRoot.arcColor.r, knobRoot.arcColor.g, knobRoot.arcColor.b, 0.30)
+                        ctx.strokeStyle = Qt.rgba(arcCol.r, arcCol.g, arcCol.b, outerAlpha)
                         ctx.lineWidth = 8.0
                         ctx.lineCap = "round"
                         ctx.arc(cx, cy, ringR, a0, a1, false)
@@ -152,7 +189,7 @@ Item {
 
                         // Core bright arc
                         ctx.beginPath()
-                        ctx.strokeStyle = knobRoot.arcColor
+                        ctx.strokeStyle = arcCol
                         ctx.lineWidth = 3.5
                         ctx.lineCap = "round"
                         ctx.arc(cx, cy, ringR, a0, a1, false)
@@ -161,7 +198,7 @@ Item {
                 }
             }
 
-            // Layer 0: Broad directional cast shadow on panel face
+            // Layer 3a: Broad directional cast shadow on panel face
             Image {
                 anchors.centerIn: parent
                 anchors.horizontalCenterOffset: 2
@@ -171,10 +208,10 @@ Item {
                 source: "qrc:/Desk32/resources/ui/knob_cast_shadow.png"
                 smooth: true
                 mipmap: true
-                opacity: knobRoot.enabled ? 0.85 : 0.45
+                opacity: knobRoot.glowState === "off" ? 0.65 : 0.85
             }
 
-            // Layer 1: Machined well & directional cast shadow
+            // Layer 3b: Machined well & directional cast shadow
             Image {
                 anchors.centerIn: parent
                 width: knobRoot.knobDiameter + 12
@@ -184,7 +221,7 @@ Item {
                 mipmap: true
             }
 
-            // Layer 2: Fixed-lighting anisotropic brushed aluminum cap (light source never spins)
+            // Layer 3c: Fixed-lighting anisotropic brushed aluminum cap (light source never spins)
             Image {
                 anchors.centerIn: parent
                 width: knobRoot.knobDiameter
@@ -192,17 +229,44 @@ Item {
                 source: "qrc:/Desk32/resources/ui/knob_metal_cap.png"
                 smooth: true
                 mipmap: true
+                opacity: knobRoot.glowState === "off" ? 0.90 : 1.0
             }
 
-            // Layer 3: Rotating engraved pointer notch
-            Image {
+            // Layer 3d: Rotating engraved pointer notch + illuminated pointer LED core
+            Item {
                 anchors.centerIn: parent
                 width: knobRoot.knobDiameter
                 height: knobRoot.knobDiameter
-                source: "qrc:/Desk32/resources/ui/knob_pointer.png"
-                smooth: true
-                mipmap: true
                 rotation: knobRoot.pointerAngleDeg
+
+                Image {
+                    anchors.fill: parent
+                    source: "qrc:/Desk32/resources/ui/knob_pointer.png"
+                    smooth: true
+                    mipmap: true
+                }
+
+                // Soft outer pointer bloom inside notch
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: parent.height * 0.182
+                    width: Math.max(3, knobRoot.knobDiameter * 0.042)
+                    height: knobRoot.knobDiameter * 0.158
+                    radius: width * 0.5
+                    color: themeGlow.glowColor(knobRoot.glowState)
+                    opacity: themeGlow.resolvedOpacity(knobRoot.glowState, knobRoot.isEmphasized, 1.0)
+                }
+
+                // Crisp core pointer line LED
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: parent.height * 0.188
+                    width: Math.max(1.5, knobRoot.knobDiameter * 0.022)
+                    height: knobRoot.knobDiameter * 0.146
+                    radius: width * 0.5
+                    color: themeGlow.coreColor(knobRoot.glowState)
+                    opacity: knobRoot.isEmphasized ? 0.98 : (knobRoot.glowState === "off" ? 0.82 : 0.94)
+                }
             }
 
             MouseArea {
@@ -248,17 +312,29 @@ Item {
             }
         }
 
-        // 3. Recessed digital readout window (real text, crisp & editable/hoverable)
+        // 3. Recessed digital readout window (real text over smoked-glass backlight, crisp & legible)
         Rectangle {
             Layout.alignment: Qt.AlignHCenter
             implicitWidth: Math.max(knobRoot.isCompactKnob ? 72 : 102, readoutText.implicitWidth + (knobRoot.isCompactKnob ? 12 : 18))
             implicitHeight: knobRoot.readoutHeight
             radius: 3
-            color: "#090c10"
-            border.color: "#2b3440"
+            color: themeGlow.smokedGlassColor
+            border.color: themeGlow.borderAccentColor(knobRoot.glowState, knobRoot.isEmphasized)
             border.width: 1
+            clip: true
+
+            BacklitGlowLayer {
+                z: 0
+                glowState: knobRoot.glowState
+                isEmphasized: knobRoot.isEmphasized
+                cornerRadius: 3
+                densityScale: themeGlow.readoutWindowScale
+                showSmokedBase: false
+                showBorder: false
+            }
 
             RecessedScreenOverlay {
+                z: 1
                 cornerRadius: 3
                 topShadowSize: 4
                 sideShadowSize: 3
@@ -268,12 +344,13 @@ Item {
 
             Label {
                 id: readoutText
+                z: 2
                 anchors.centerIn: parent
                 text: knobRoot.formatDisplay(knobRoot.value)
                 font.family: "Monospace"
                 font.pixelSize: knobRoot.isCompactKnob ? 10 : 12
                 font.bold: true
-                color: "#EBF2F7"
+                color: "#F0F5FA"
             }
         }
     }
