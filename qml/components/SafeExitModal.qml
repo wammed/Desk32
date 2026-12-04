@@ -252,7 +252,10 @@ Popup {
                              exitModal.phase === 3 || exitModal.phase === 4
                     focusPolicy: Qt.StrongFocus
                     activeFocusOnTab: true
-                    text: qsTr("Cancel (Esc)")
+                    text: {
+                        var _lang = LanguageManager.currentLanguage
+                        return qsTr("CANCEL")
+                    }
                     implicitHeight: 34
                     leftPadding: 14; rightPadding: 14
                     fontSize: 12
@@ -333,7 +336,7 @@ Popup {
                     }
                 }
 
-                // Confirm button (Phase 1 -> Wait & Exit, Phase 3 -> Abort & Exit, Phase 4 -> Exit, Phase 6 -> Force Exit)
+                // Confirm button (Phase 1 -> Wait & Exit, Phase 3 -> Abort & Exit, Phase 4 -> CONFIRM, Phase 6 -> Force Exit)
                 ConsoleButton {
                     id: confirmBtn
                     objectName: "exitModalConfirmBtn"
@@ -346,7 +349,7 @@ Popup {
                         if (exitModal.phase === 1) return qsTr("Wait & Exit")
                         if (exitModal.phase === 3) return qsTr("Abort & Exit")
                         if (exitModal.phase === 6) return qsTr("Force Exit")
-                        return qsTr("Exit")
+                        return qsTr("CONFIRM")
                     }
                     implicitHeight: 34
                     leftPadding: 16; rightPadding: 16

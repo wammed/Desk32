@@ -4644,8 +4644,8 @@ Playback is currently active and will be stopped safely before exiting.</transla
         <translation>Stopping audio streams, flushing operation logs, and releasing workspace locks...</translation>
     </message>
     <message>
-        <source>Cancel (Esc)</source>
-        <translation>Cancel (Esc)</translation>
+        <source>CANCEL</source>
+        <translation>CANCEL</translation>
     </message>
     <message>
         <source>Cancel</source>
@@ -4668,8 +4668,8 @@ Playback is currently active and will be stopped safely before exiting.</transla
         <translation>Force Exit</translation>
     </message>
     <message>
-        <source>Exit</source>
-        <translation>Exit</translation>
+        <source>CONFIRM</source>
+        <translation>CONFIRM</translation>
     </message>
 </context>
 <context>

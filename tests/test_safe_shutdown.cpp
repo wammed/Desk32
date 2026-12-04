@@ -589,6 +589,9 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
 
   auto *modalObj = mainObj->findChild<QObject *>(QStringLiteral("safeExitModal"));
   QVERIFY(modalObj != nullptr);
+  auto *cancelBtn =
+      modalObj->findChild<QObject *>(QStringLiteral("exitModalCancelBtn"));
+  QVERIFY(cancelBtn != nullptr);
   auto *confirmBtn =
       modalObj->findChild<QObject *>(QStringLiteral("exitModalConfirmBtn"));
   QVERIFY(confirmBtn != nullptr);
@@ -598,7 +601,8 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
   sc.requestShutdown(QStringLiteral("ui_button"));
   QCOMPARE(sc.phase(),
            static_cast<int>(ShutdownController::ShutdownPhase::ConfirmNormal));
-  QCOMPARE(confirmBtn->property("text").toString(), QStringLiteral("Exit"));
+  QCOMPARE(cancelBtn->property("text").toString(), QStringLiteral("CANCEL"));
+  QCOMPARE(confirmBtn->property("text").toString(), QStringLiteral("CONFIRM"));
   QTRY_VERIFY_WITH_TIMEOUT(
       win->activeFocusItem() &&
           win->activeFocusItem()->objectName() ==

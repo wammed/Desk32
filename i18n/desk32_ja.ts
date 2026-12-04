@@ -4712,8 +4712,8 @@ Playback is currently active and will be stopped safely before exiting.</source>
         <translation>音声ストリームの停止、操作ログのフラッシュ、ワークスペースロックの解放を行っています...</translation>
     </message>
     <message>
-        <source>Cancel (Esc)</source>
-        <translation>キャンセル (Esc)</translation>
+        <source>CANCEL</source>
+        <translation>キャンセル</translation>
     </message>
     <message>
         <source>Cancel</source>
@@ -4736,8 +4736,8 @@ Playback is currently active and will be stopped safely before exiting.</source>
         <translation>強制終了</translation>
     </message>
     <message>
-        <source>Exit</source>
-        <translation>終了</translation>
+        <source>CONFIRM</source>
+        <translation>確定</translation>
     </message>
 </context>
 <context>
