@@ -4668,8 +4668,8 @@ Playback is currently active and will be stopped safely before exiting.</transla
         <translation>Force Exit</translation>
     </message>
     <message>
-        <source>Exit (Enter)</source>
-        <translation>Exit (Enter)</translation>
+        <source>Exit</source>
+        <translation>Exit</translation>
     </message>
 </context>
 <context>

@@ -34,11 +34,37 @@ Popup {
         }
     }
 
+    property int _defaultFocusAppliedPhase: -1
+
+    function applyDefaultFocus(force) {
+        if (!opened) {
+            return
+        }
+        if (!force && _defaultFocusAppliedPhase === phase) {
+            return
+        }
+        _defaultFocusAppliedPhase = phase
+        if (phase === 1 || phase === 2 || phase === 3 || phase === 4) {
+            cancelBtn.forceActiveFocus(Qt.TabFocusReason)
+        } else if (phase === 6) {
+            keepWaitingBtn.forceActiveFocus(Qt.TabFocusReason)
+        } else {
+            modalKeyScope.forceActiveFocus()
+        }
+    }
+
+    onPhaseChanged: {
+        if (opened) {
+            Qt.callLater(function() { applyDefaultFocus(false) })
+        }
+    }
+
     Component.onCompleted: syncVisibilityToPhase()
 
-    onOpened: modalKeyScope.forceActiveFocus()
+    onOpened: applyDefaultFocus(true)
 
     onClosed: {
+        _defaultFocusAppliedPhase = -1
         if (ShutdownController.dialogOpen) {
             ShutdownController.cancelShutdownRequest()
         }
@@ -76,11 +102,6 @@ Popup {
                     ShutdownController.cancelShutdownRequest()
                     event.accepted = true
                 }
-            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                if (exitModal.phase === 4) {
-                    ShutdownController.confirmNormalExit()
-                    event.accepted = true
-                }
             }
         }
 
@@ -88,6 +109,8 @@ Popup {
             anchors.fill: parent
             clip: true
             contentWidth: availableWidth
+            focusPolicy: Qt.NoFocus
+            activeFocusOnTab: false
 
             ColumnLayout {
                 id: modalContentCol
@@ -221,42 +244,109 @@ Popup {
 
                 Item { Layout.fillWidth: true }
 
-                // Cancel button (Phases 1, 2, 3, 4)
+                // Cancel button (Phases 1, 2, 3, 4) — default initial focus
                 ConsoleButton {
+                    id: cancelBtn
                     objectName: "exitModalCancelBtn"
                     visible: exitModal.phase === 1 || exitModal.phase === 2 ||
                              exitModal.phase === 3 || exitModal.phase === 4
-                    text: exitModal.phase === 4 ? qsTr("Cancel (Esc)") : qsTr("Cancel")
+                    focusPolicy: Qt.StrongFocus
+                    activeFocusOnTab: true
+                    text: qsTr("Cancel (Esc)")
                     implicitHeight: 34
                     leftPadding: 14; rightPadding: 14
                     fontSize: 12
                     accentColor: "#9AA9B8"
+                    function moveToConfirm(event) {
+                        if (confirmBtn.visible) {
+                            confirmBtn.forceActiveFocus(Qt.TabFocusReason)
+                        }
+                        event.accepted = true
+                    }
+                    Keys.onTabPressed: function(event) { moveToConfirm(event) }
+                    Keys.onBacktabPressed: function(event) { moveToConfirm(event) }
+                    Keys.onRightPressed: function(event) { moveToConfirm(event) }
+                    Keys.onLeftPressed: function(event) { moveToConfirm(event) }
+                    Keys.onReturnPressed: function(event) {
+                        event.accepted = true
+                        ShutdownController.cancelShutdownRequest()
+                    }
+                    Keys.onEnterPressed: function(event) {
+                        event.accepted = true
+                        ShutdownController.cancelShutdownRequest()
+                    }
                     onClicked: ShutdownController.cancelShutdownRequest()
+
+                    Rectangle {
+                        visible: cancelBtn.activeFocus
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        radius: 7
+                        color: "transparent"
+                        border.color: "#38BDF8"
+                        border.width: 2
+                        z: 5
+                    }
                 }
 
-                // Keep Waiting button (Phase 6)
+                // Keep Waiting button (Phase 6) — non-destructive default initial focus
                 ConsoleButton {
+                    id: keepWaitingBtn
                     objectName: "exitModalKeepWaitingBtn"
                     visible: exitModal.phase === 6
+                    focusPolicy: Qt.StrongFocus
+                    activeFocusOnTab: true
                     text: qsTr("Keep Waiting")
                     implicitHeight: 34
                     leftPadding: 14; rightPadding: 14
                     fontSize: 12
                     accentColor: "#00E5FF"
+                    function moveToConfirm(event) {
+                        if (confirmBtn.visible) {
+                            confirmBtn.forceActiveFocus(Qt.TabFocusReason)
+                        }
+                        event.accepted = true
+                    }
+                    Keys.onTabPressed: function(event) { moveToConfirm(event) }
+                    Keys.onBacktabPressed: function(event) { moveToConfirm(event) }
+                    Keys.onRightPressed: function(event) { moveToConfirm(event) }
+                    Keys.onLeftPressed: function(event) { moveToConfirm(event) }
+                    Keys.onReturnPressed: function(event) {
+                        event.accepted = true
+                        ShutdownController.keepWaitingAfterAtomicHang()
+                    }
+                    Keys.onEnterPressed: function(event) {
+                        event.accepted = true
+                        ShutdownController.keepWaitingAfterAtomicHang()
+                    }
                     onClicked: ShutdownController.keepWaitingAfterAtomicHang()
+
+                    Rectangle {
+                        visible: keepWaitingBtn.activeFocus
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        radius: 7
+                        color: "transparent"
+                        border.color: "#38BDF8"
+                        border.width: 2
+                        z: 5
+                    }
                 }
 
-                // Confirm button (Phase 1 -> Wait & Exit, Phase 3 -> Abort & Exit, Phase 4 -> Exit (Enter), Phase 6 -> Force Exit)
+                // Confirm button (Phase 1 -> Wait & Exit, Phase 3 -> Abort & Exit, Phase 4 -> Exit, Phase 6 -> Force Exit)
                 ConsoleButton {
+                    id: confirmBtn
                     objectName: "exitModalConfirmBtn"
                     visible: exitModal.phase === 1 || exitModal.phase === 3 ||
                              exitModal.phase === 4 || exitModal.phase === 6
+                    focusPolicy: Qt.StrongFocus
+                    activeFocusOnTab: true
                     text: {
                         var _lang = LanguageManager.currentLanguage
                         if (exitModal.phase === 1) return qsTr("Wait & Exit")
                         if (exitModal.phase === 3) return qsTr("Abort & Exit")
                         if (exitModal.phase === 6) return qsTr("Force Exit")
-                        return qsTr("Exit (Enter)")
+                        return qsTr("Exit")
                     }
                     implicitHeight: 34
                     leftPadding: 16; rightPadding: 16
@@ -267,7 +357,19 @@ Popup {
                     anodizedText: "#FFE8EA"
                     accentColor: exitModal.phase === 1 ? "#FFB300" : "#EF4444"
                     glowState: exitModal.phase === 1 ? "off" : "bypass"
-                    onClicked: {
+                    function moveToSafeButton(event) {
+                        if (exitModal.phase === 6) {
+                            keepWaitingBtn.forceActiveFocus(Qt.TabFocusReason)
+                        } else if (cancelBtn.visible) {
+                            cancelBtn.forceActiveFocus(Qt.TabFocusReason)
+                        }
+                        event.accepted = true
+                    }
+                    Keys.onTabPressed: function(event) { moveToSafeButton(event) }
+                    Keys.onBacktabPressed: function(event) { moveToSafeButton(event) }
+                    Keys.onLeftPressed: function(event) { moveToSafeButton(event) }
+                    Keys.onRightPressed: function(event) { moveToSafeButton(event) }
+                    function triggerConfirm() {
                         if (exitModal.phase === 1) {
                             ShutdownController.confirmWaitForAtomicAndExit()
                         } else if (exitModal.phase === 3) {
@@ -277,6 +379,26 @@ Popup {
                         } else {
                             ShutdownController.confirmNormalExit()
                         }
+                    }
+                    Keys.onReturnPressed: function(event) {
+                        event.accepted = true
+                        triggerConfirm()
+                    }
+                    Keys.onEnterPressed: function(event) {
+                        event.accepted = true
+                        triggerConfirm()
+                    }
+                    onClicked: triggerConfirm()
+
+                    Rectangle {
+                        visible: confirmBtn.activeFocus
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        radius: 7
+                        color: "transparent"
+                        border.color: "#F87171"
+                        border.width: 2
+                        z: 5
                     }
                 }
             }

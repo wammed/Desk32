@@ -4736,8 +4736,8 @@ Playback is currently active and will be stopped safely before exiting.</source>
         <translation>強制終了</translation>
     </message>
     <message>
-        <source>Exit (Enter)</source>
-        <translation>終了 (Enter)</translation>
+        <source>Exit</source>
+        <translation>終了</translation>
     </message>
 </context>
 <context>

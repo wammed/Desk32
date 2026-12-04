@@ -67,6 +67,7 @@ private slots:
   void cleanup();
 
   void testQmlTopBarAndModalCompilationAndLayout();
+  void testModalDefaultFocusEnterEscAndTabAcrossPhases();
   void testNormalAndPlayingShutdownFadeLogAndLockRelease();
   void testDirectModeShutdownFade();
   void testReentrancyAndWindowCloseInterception();
@@ -558,6 +559,220 @@ void TestSafeShutdown::testUnixSignalSigtermTriggersSafeShutdown() {
   }
   QVERIFY(foundSigtermEnd);
   repo.close();
+}
+
+void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
+  reinitEngineAndLogs(QStringLiteral("modal_focus_keys"));
+  auto &ws = WorkspaceManager::instance();
+  auto &ctrl = EngineController::instance();
+  auto &sc = ShutdownController::instance();
+
+  QQmlComponent mainComp(
+      m_qmlEngine.get(),
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml")));
+  if (mainComp.isError()) {
+    qWarning() << mainComp.errors();
+  }
+  QVERIFY2(mainComp.status() == QQmlComponent::Ready,
+           qPrintable(mainComp.errorString()));
+
+  std::unique_ptr<QObject> mainObj(mainComp.create());
+  QVERIFY(mainObj != nullptr);
+  auto *win = qobject_cast<QQuickWindow *>(mainObj.get());
+  QVERIFY(win != nullptr);
+  win->setVisibility(QWindow::Windowed);
+  win->resize(1280, 720);
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win, 3000));
+  win->requestActivate();
+  QCoreApplication::processEvents();
+
+  auto *modalObj = mainObj->findChild<QObject *>(QStringLiteral("safeExitModal"));
+  QVERIFY(modalObj != nullptr);
+  auto *confirmBtn =
+      modalObj->findChild<QObject *>(QStringLiteral("exitModalConfirmBtn"));
+  QVERIFY(confirmBtn != nullptr);
+
+  // 1. Phase 4 (Normal): initial focus must be Cancel, Enter does NOT exit,
+  // Esc cancels, Tab -> Enter confirms.
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QCOMPARE(sc.phase(),
+           static_cast<int>(ShutdownController::ShutdownPhase::ConfirmNormal));
+  QCOMPARE(confirmBtn->property("text").toString(), QStringLiteral("Exit"));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      win->activeFocusItem() &&
+          win->activeFocusItem()->objectName() ==
+              QStringLiteral("exitModalCancelBtn"),
+      2000);
+
+  // Pressing Enter immediately on open must NOT start shutdown
+  QTest::keyClick(win, Qt::Key_Return);
+  QTRY_COMPARE_WITH_TIMEOUT(
+      sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::Idle),
+      1000);
+  QVERIFY(!sc.isShuttingDown());
+
+  // Re-open -> Esc cancels
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      win->activeFocusItem() &&
+          win->activeFocusItem()->objectName() ==
+              QStringLiteral("exitModalCancelBtn"),
+      2000);
+  QTest::keyClick(win, Qt::Key_Escape);
+  QTRY_COMPARE_WITH_TIMEOUT(
+      sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::Idle),
+      1000);
+  QVERIFY(!sc.isShuttingDown());
+
+  // Re-open -> Tab moves focus to Confirm -> Enter confirms shutdown
+  {
+    QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+    sc.requestShutdown(QStringLiteral("ui_button"));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        win->activeFocusItem() &&
+            win->activeFocusItem()->objectName() ==
+                QStringLiteral("exitModalCancelBtn"),
+        2000);
+    QTest::keyClick(win, Qt::Key_Tab);
+    QTest::qWait(50);
+    const QString afterTabFocus =
+        win->activeFocusItem()
+            ? QStringLiteral("%1 (%2)")
+                  .arg(QString::fromLatin1(
+                           win->activeFocusItem()->metaObject()->className()),
+                       win->activeFocusItem()->objectName())
+            : QStringLiteral("<null>");
+    QVERIFY2(win->activeFocusItem() &&
+                 win->activeFocusItem()->objectName() ==
+                     QStringLiteral("exitModalConfirmBtn"),
+             qPrintable(QStringLiteral("Expected exitModalConfirmBtn, got: ") +
+                        afterTabFocus));
+    QTest::keyClick(win, Qt::Key_Return);
+    QTRY_VERIFY_WITH_TIMEOUT(sc.isShuttingDown() || sc.hasCompletedShutdown(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() >= 1, 5000);
+  }
+
+  // 2. Phase 3 (Render active): initial focus on Cancel; Enter immediately
+  // cancels without aborting render; Right arrow + Space aborts & exits.
+  reinitEngineAndLogs(QStringLiteral("modal_focus_render"));
+  const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_modal_render");
+  const QString srcDir = m_tempDir->path() + QStringLiteral("/src_modal_render");
+  QVERIFY(QDir().mkpath(wsDir));
+  QVERIFY(QDir().mkpath(srcDir));
+  const QString origWav =
+      createTestWav(srcDir + QStringLiteral("/render_focus.wav"), 3.0);
+  QVERIFY(!origWav.isEmpty());
+  QString wsErr;
+  QVERIFY2(ws.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+  const auto imp = ws.importFile(origWav);
+  QCOMPARE(static_cast<int>(imp.status), 0);
+  QVERIFY(ctrl.loadTrack(QStringLiteral("A"), imp.destPath));
+  const QString taskId = ctrl.startTrackRender(QStringLiteral("A"));
+  QVERIFY(!taskId.isEmpty());
+  QTRY_VERIFY_WITH_TIMEOUT(ctrl.isRendering(), 2000);
+
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QCOMPARE(
+      sc.phase(),
+      static_cast<int>(ShutdownController::ShutdownPhase::ConfirmCancellable));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      win->activeFocusItem() &&
+          win->activeFocusItem()->objectName() ==
+              QStringLiteral("exitModalCancelBtn"),
+      2000);
+  QTest::keyClick(win, Qt::Key_Return);
+  QTRY_COMPARE_WITH_TIMEOUT(
+      sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::Idle),
+      1000);
+  QVERIFY(!sc.isShuttingDown());
+
+  {
+    QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+    sc.requestShutdown(QStringLiteral("ui_button"));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        win->activeFocusItem() &&
+            win->activeFocusItem()->objectName() ==
+                QStringLiteral("exitModalCancelBtn"),
+        2000);
+    QTest::keyClick(win, Qt::Key_Right);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        win->activeFocusItem() &&
+            win->activeFocusItem()->objectName() ==
+                QStringLiteral("exitModalConfirmBtn"),
+        2000);
+    QTest::keyClick(win, Qt::Key_Space);
+    QTRY_VERIFY_WITH_TIMEOUT(sc.isShuttingDown() || sc.hasCompletedShutdown(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() >= 1, 5000);
+  }
+
+  // 3. Phase 1 (Atomic op) & Phase 6 (Extended wait): initial focus on Cancel /
+  // Keep Waiting; immediate Enter cancels / keeps waiting without force-exit.
+  reinitEngineAndLogs(QStringLiteral("modal_focus_atomic"));
+  sc.setTimeoutsForTesting(3000, 3000, 80);
+  ws.beginSimulatedAtomicOpForTesting(QStringLiteral("Rollback"));
+
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QCOMPARE(sc.phase(),
+           static_cast<int>(ShutdownController::ShutdownPhase::ConfirmAtomic));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      win->activeFocusItem() &&
+          win->activeFocusItem()->objectName() ==
+              QStringLiteral("exitModalCancelBtn"),
+      2000);
+  QTest::keyClick(win, Qt::Key_Return);
+  QTRY_COMPARE_WITH_TIMEOUT(
+      sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::Idle),
+      1000);
+  QVERIFY(!sc.isShuttingDown());
+
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      win->activeFocusItem() &&
+          win->activeFocusItem()->objectName() ==
+              QStringLiteral("exitModalCancelBtn"),
+      2000);
+  QTest::keyClick(win, Qt::Key_Tab);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      win->activeFocusItem() &&
+          win->activeFocusItem()->objectName() ==
+              QStringLiteral("exitModalConfirmBtn"),
+      2000);
+  QTest::keyClick(win, Qt::Key_Return);
+  QCOMPARE(
+      sc.phase(),
+      static_cast<int>(ShutdownController::ShutdownPhase::WaitingForAtomic));
+
+  // Transition to Phase 6 must place default focus on Keep Waiting
+  QTRY_COMPARE_WITH_TIMEOUT(
+      sc.phase(),
+      static_cast<int>(
+          ShutdownController::ShutdownPhase::ExtremeAtomicHangPrompt),
+      1000);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      win->activeFocusItem() &&
+          win->activeFocusItem()->objectName() ==
+              QStringLiteral("exitModalKeepWaitingBtn"),
+      2000);
+
+  // Pressing Enter immediately in Phase 6 must Keep Waiting (NOT force-exit)
+  QTest::keyClick(win, Qt::Key_Return);
+  QTRY_COMPARE_WITH_TIMEOUT(
+      sc.phase(),
+      static_cast<int>(ShutdownController::ShutdownPhase::WaitingForAtomic),
+      1000);
+  QVERIFY(!sc.isShuttingDown());
+
+  {
+    QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+    ws.endSimulatedAtomicOpForTesting();
+    QVERIFY(doneSpy.wait(5000));
+    QVERIFY(sc.hasCompletedShutdown());
+  }
+
+  win->close();
+  mainObj.reset();
+  QCoreApplication::processEvents();
 }
 
 QTEST_MAIN(TestSafeShutdown)
