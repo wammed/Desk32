@@ -76,18 +76,20 @@ bool detectSymlinkOnLoadPath(const QString &rawPath,
   if (wsMgr.hasOpenWorkspace()) {
     const QString wsRoot =
         stripTrailingSlashes(QDir::cleanPath(wsMgr.openWorkspacePath()));
-    const QString cleanedAbs =
-        stripTrailingSlashes(QDir::cleanPath(QFileInfo(probe).absoluteFilePath()));
+    const QString cleanedAbs = stripTrailingSlashes(
+        QDir::cleanPath(QFileInfo(probe).absoluteFilePath()));
     if (!wsRoot.isEmpty() &&
         cleanedAbs.startsWith(wsRoot + QStringLiteral("/"))) {
       const QString rel = cleanedAbs.mid(wsRoot.size() + 1);
-      const QStringList segments = rel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+      const QStringList segments =
+          rel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
       QString cur = wsRoot;
       for (const QString &seg : segments) {
         cur += QStringLiteral("/") + seg;
         const QByteArray segEnc = QFile::encodeName(cur);
         struct stat segSt{};
-        if (::lstat(segEnc.constData(), &segSt) == 0 && S_ISLNK(segSt.st_mode)) {
+        if (::lstat(segEnc.constData(), &segSt) == 0 &&
+            S_ISLNK(segSt.st_mode)) {
           if (outSymlinkPath) {
             *outSymlinkPath = cur;
           }
@@ -424,29 +426,31 @@ bool EngineController::initialize(bool offlineMode) {
                  ev.errorCode == log::ErrorCode::TrackDsdCodecRejected) &&
                 ev.reason != "open_initial_failed") {
               const QString trackName = trackPath.isEmpty()
-                  ? QFileInfo(folderPath).fileName()
-                  : QFileInfo(trackPath).fileName();
+                                            ? QFileInfo(folderPath).fileName()
+                                            : QFileInfo(trackPath).fileName();
               QString uiMsg;
               if (ev.errorCode == log::ErrorCode::TrackWmaCodecRejected) {
-                uiMsg =
-                    tr("Folder session stopped in Deck %1: '%2' uses WMA audio format, which is not supported due to licensing policy (Error %3).")
-                        .arg(deckStr, trackName)
-                        .arg(ev.errorCode);
-              } else if (ev.errorCode == log::ErrorCode::TrackDsdCodecRejected) {
-                uiMsg =
-                    tr("Folder session stopped in Deck %1: '%2' uses DSD audio format, which is not supported (Error %3).")
-                        .arg(deckStr, trackName)
-                        .arg(ev.errorCode);
+                uiMsg = tr("Folder session stopped in Deck %1: '%2' uses WMA "
+                           "audio format, which is not supported due to "
+                           "licensing policy (Error %3).")
+                            .arg(deckStr, trackName)
+                            .arg(ev.errorCode);
+              } else if (ev.errorCode ==
+                         log::ErrorCode::TrackDsdCodecRejected) {
+                uiMsg = tr("Folder session stopped in Deck %1: '%2' uses DSD "
+                           "audio format, which is not supported (Error %3).")
+                            .arg(deckStr, trackName)
+                            .arg(ev.errorCode);
               } else {
-                uiMsg =
-                    tr("Folder session stopped in Deck %1: '%2' uses AAC audio format, which is not supported due to licensing policy (Error %3).")
-                        .arg(deckStr, trackName)
-                        .arg(ev.errorCode);
+                uiMsg = tr("Folder session stopped in Deck %1: '%2' uses AAC "
+                           "audio format, which is not supported due to "
+                           "licensing policy (Error %3).")
+                            .arg(deckStr, trackName)
+                            .arg(ev.errorCode);
               }
-              recordTrackLoadFailure(deckStr,
-                                     trackPath.isEmpty() ? folderPath : trackPath,
-                                     ev.errorCode,
-                                     uiMsg);
+              recordTrackLoadFailure(
+                  deckStr, trackPath.isEmpty() ? folderPath : trackPath,
+                  ev.errorCode, uiMsg);
             }
             emit folderSessionEnded(deckStr, reasonStr, folderPath,
                                     static_cast<int>(ev.trackIndex),
@@ -638,313 +642,315 @@ bool EngineController::initialize(bool offlineMode) {
   if (!m_trackTimer) {
     m_trackTimer = new QTimer(this);
     connect(m_trackTimer, &QTimer::timeout, this, [this]() {
-    if (!m_deckManager)
-      return;
-    for (char c : {'A', 'B', 'C', 'D'}) {
-      auto *d = m_deckManager->deck(c);
-      if (!d)
-        continue;
-
-      const auto eofResults = d->processPendingEof();
-      for (const auto &res : eofResults) {
-        auto rejectErrorCode =
-            [](engine::deck::AutoAdvanceRejectReason r) -> int32_t {
-          using R = engine::deck::AutoAdvanceRejectReason;
-          switch (r) {
-          case R::DuplicateEof:
-            return log::ErrorCode::AutoAdvanceDuplicateEof;
-          case R::StalePlaybackGeneration:
-            return log::ErrorCode::AutoAdvanceStaleGeneration;
-          case R::StaleDecoderRequest:
-            return log::ErrorCode::AutoAdvanceStaleRequest;
-          case R::TransitionInProgress:
-            return log::ErrorCode::AutoAdvanceTransitionInProgress;
-          case R::SessionInactive:
-          case R::DeckLocked:
-            return log::ErrorCode::AutoAdvanceSessionInactive;
-          case R::TransportNotPlaying:
-            return log::ErrorCode::AutoAdvanceNotPlaying;
-          case R::TrackIdentityMismatch:
-            return log::ErrorCode::AutoAdvanceTrackMismatch;
-          case R::OpenTrackFailed:
-            return log::ErrorCode::TrackOpenFailed;
-          default:
-            return 0;
-          }
-        };
-
-        const QString eventSourceStr =
-            QString::fromLatin1(engine::deck::toSourceString(res.source));
-        const QString rejectReasonStr =
-            QString::fromLatin1(engine::deck::toReasonString(res.rejectReason));
-
-        // Log EOF notification diagnostics (both valid and rejected)
-        {
-          QJsonObject eofDet;
-          eofDet.insert(QStringLiteral("deck"), QString(c));
-          eofDet.insert(QStringLiteral("session_id"),
-                        log::LogService::instance().sessionId());
-          eofDet.insert(QStringLiteral("folder_session_id"),
-                        static_cast<qint64>(res.folderSessionId));
-          eofDet.insert(QStringLiteral("playback_generation"),
-                        static_cast<qint64>(res.playbackGenerationBefore));
-          eofDet.insert(QStringLiteral("decoder_request_id"),
-                        static_cast<qint64>(res.decoderRequestIdBefore));
-          eofDet.insert(QStringLiteral("track_identity"),
-                        QString::fromStdString(res.pathFrom));
-          eofDet.insert(QStringLiteral("event_source"), eventSourceStr);
-          eofDet.insert(QStringLiteral("event_timestamp"),
-                        static_cast<qint64>(res.eventTimestampMs));
-          eofDet.insert(QStringLiteral("received_timestamp"),
-                        static_cast<qint64>(res.receivedTimestampMs));
-          eofDet.insert(QStringLiteral("valid"), res.validNotification);
-          if (d->eofQueueOverflowCount() > 0) {
-            eofDet.insert(QStringLiteral("eof_queue_overflow_count"),
-                          static_cast<qint64>(d->eofQueueOverflowCount()));
-          }
-          if (d->eofQueueFullCount() > 0) {
-            eofDet.insert(QStringLiteral("eof_queue_full_count"),
-                          static_cast<qint64>(d->eofQueueFullCount()));
-          }
-          if (d->eofQueueCasContentionCount() > 0) {
-            eofDet.insert(QStringLiteral("eof_queue_cas_contention_count"),
-                          static_cast<qint64>(d->eofQueueCasContentionCount()));
-          }
-          if (d->eofOverflowCasContentionCount() > 0) {
-            eofDet.insert(
-                QStringLiteral("eof_overflow_cas_contention_count"),
-                static_cast<qint64>(d->eofOverflowCasContentionCount()));
-          }
-          if (d->eofOverflowDropCount() > 0) {
-            eofDet.insert(QStringLiteral("eof_overflow_drop_count"),
-                          static_cast<qint64>(d->eofOverflowDropCount()));
-          }
-          if (!res.validNotification) {
-            eofDet.insert(QStringLiteral("invalid_reason"), rejectReasonStr);
-          }
-          log::LogService::instance().log(
-              QStringLiteral("FolderSession"),
-              QStringLiteral("EofNotification"),
-              res.validNotification ? QStringLiteral("Success")
-                                    : QStringLiteral("Ignored"),
-              res.validNotification
-                  ? QString(
-                        "Valid EOF notification on Deck %1 (gen=%2, req=%3)")
-                        .arg(c)
-                        .arg(res.playbackGenerationBefore)
-                        .arg(res.decoderRequestIdBefore)
-                  : QString("Ignored EOF notification on Deck %1 (%2)")
-                        .arg(c, rejectReasonStr),
-              QStringLiteral("Deck"), QString(c),
-              QString::fromUtf8(
-                  QJsonDocument(eofDet).toJson(QJsonDocument::Compact)),
-              QString(), QString(),
-              res.validNotification ? 0 : rejectErrorCode(res.rejectReason),
-              0.0);
-        }
-
-        if (!res.executed) {
+      if (!m_deckManager)
+        return;
+      for (char c : {'A', 'B', 'C', 'D'}) {
+        auto *d = m_deckManager->deck(c);
+        if (!d)
           continue;
-        }
 
-        if (res.advanced) {
-          ++m_advanceSeq;
-          QJsonObject det;
-          det.insert(QStringLiteral("session_id"),
-                     log::LogService::instance().sessionId());
-          det.insert(QStringLiteral("folder_session_id"),
-                     static_cast<qint64>(res.folderSessionId));
-          det.insert(QStringLiteral("deck"), QString(c));
-          det.insert(QStringLiteral("advance_seq"),
-                     static_cast<qint64>(m_advanceSeq));
-          det.insert(QStringLiteral("playback_generation"),
-                     static_cast<qint64>(res.playbackGenerationAfter));
-          det.insert(QStringLiteral("playback_generation_before"),
-                     static_cast<qint64>(res.playbackGenerationBefore));
-          det.insert(QStringLiteral("decoder_request_id"),
-                     static_cast<qint64>(res.decoderRequestIdAfter));
-          det.insert(QStringLiteral("decoder_request_id_before"),
-                     static_cast<qint64>(res.decoderRequestIdBefore));
-          det.insert(QStringLiteral("track_index_from"), res.trackIndexFrom);
-          det.insert(QStringLiteral("track_index_to"), res.trackIndexTo);
-          det.insert(QStringLiteral("path_from"),
-                     QString::fromStdString(res.pathFrom));
-          det.insert(QStringLiteral("path_to"),
-                     QString::fromStdString(res.pathTo));
-          det.insert(QStringLiteral("trigger"), QStringLiteral("auto_eof"));
-          det.insert(QStringLiteral("event_source"), eventSourceStr);
-          det.insert(QStringLiteral("event_timestamp"),
-                     static_cast<qint64>(res.eventTimestampMs));
-          det.insert(QStringLiteral("transition_start_timestamp"),
-                     static_cast<qint64>(res.transitionStartTimestampMs));
-          det.insert(QStringLiteral("transition_complete_timestamp"),
-                     static_cast<qint64>(res.transitionCompleteTimestampMs));
-          det.insert(QStringLiteral("result"), QStringLiteral("success"));
-          det.insert(QStringLiteral("failure_reason"), QString());
+        const auto eofResults = d->processPendingEof();
+        for (const auto &res : eofResults) {
+          auto rejectErrorCode =
+              [](engine::deck::AutoAdvanceRejectReason r) -> int32_t {
+            using R = engine::deck::AutoAdvanceRejectReason;
+            switch (r) {
+            case R::DuplicateEof:
+              return log::ErrorCode::AutoAdvanceDuplicateEof;
+            case R::StalePlaybackGeneration:
+              return log::ErrorCode::AutoAdvanceStaleGeneration;
+            case R::StaleDecoderRequest:
+              return log::ErrorCode::AutoAdvanceStaleRequest;
+            case R::TransitionInProgress:
+              return log::ErrorCode::AutoAdvanceTransitionInProgress;
+            case R::SessionInactive:
+            case R::DeckLocked:
+              return log::ErrorCode::AutoAdvanceSessionInactive;
+            case R::TransportNotPlaying:
+              return log::ErrorCode::AutoAdvanceNotPlaying;
+            case R::TrackIdentityMismatch:
+              return log::ErrorCode::AutoAdvanceTrackMismatch;
+            case R::OpenTrackFailed:
+              return log::ErrorCode::TrackOpenFailed;
+            default:
+              return 0;
+            }
+          };
 
-          const auto openSnap = d->worker().readOpenTransitionSnapshot();
-          if (openSnap.valid) {
-            QJsonObject ot;
-            ot.insert(QStringLiteral("open_seq"),
-                      static_cast<qint64>(openSnap.openSeq));
-            ot.insert(QStringLiteral("request_id"),
-                      static_cast<qint64>(openSnap.requestId));
-            ot.insert(QStringLiteral("open_wait_ms"),
-                      openSnap.openRequestedNs > 0 &&
-                              openSnap.openProcessStartNs >=
-                                  openSnap.openRequestedNs
-                          ? static_cast<double>(openSnap.openProcessStartNs -
-                                                openSnap.openRequestedNs) /
-                                1e6
-                          : 0.0);
-            ot.insert(QStringLiteral("worker_wake_delay_ms"),
-                      openSnap.cmdNotifiedNs > 0 &&
-                              openSnap.workerWokeNs >= openSnap.cmdNotifiedNs
-                          ? static_cast<double>(openSnap.workerWokeNs -
-                                                openSnap.cmdNotifiedNs) /
-                                1e6
-                          : 0.0);
-            ot.insert(QStringLiteral("decoder_open_ms"),
-                      static_cast<double>(std::max<int64_t>(
-                          0, openSnap.decoderOpenEndNs -
-                                 openSnap.decoderOpenStartNs)) /
-                          1e6);
-            ot.insert(
-                QStringLiteral("eof_to_play_cleared_ms"),
-                static_cast<double>(std::max<int64_t>(
-                    0, openSnap.playingClearedNs - openSnap.eofClearedNs)) /
-                    1e6);
-            ot.insert(QStringLiteral("resampler_config_ms"),
-                      static_cast<double>(std::max<int64_t>(
-                          0, openSnap.resamplerConfigEndNs -
-                                 openSnap.resamplerConfigStartNs)) /
-                          1e6);
-            ot.insert(QStringLiteral("prefill_ms"),
-                      static_cast<double>(std::max<int64_t>(
-                          0, openSnap.prefillEndNs - openSnap.prefillStartNs)) /
-                          1e6);
-            ot.insert(QStringLiteral("first_pcm_ms"),
-                      openSnap.openRequestedNs > 0 &&
-                              openSnap.firstPcmSupplyNs >=
-                                  openSnap.openRequestedNs
-                          ? static_cast<double>(openSnap.firstPcmSupplyNs -
-                                                openSnap.openRequestedNs) /
-                                1e6
-                          : 0.0);
-            ot.insert(QStringLiteral("total_open_ms"),
-                      openSnap.openRequestedNs > 0 &&
-                              openSnap.openCompleteNs >=
-                                  openSnap.openRequestedNs
-                          ? static_cast<double>(openSnap.openCompleteNs -
-                                                openSnap.openRequestedNs) /
-                                1e6
-                          : 0.0);
-            ot.insert(QStringLiteral("prefill_input_frames"),
-                      static_cast<qint64>(openSnap.prefillInputFrames));
-            ot.insert(QStringLiteral("prefill_ring_frames"),
-                      static_cast<qint64>(openSnap.prefillRingAvailAfter));
-            ot.insert(QStringLiteral("eof_before"), openSnap.eofBefore);
-            ot.insert(QStringLiteral("playing_before"), openSnap.playingBefore);
-            det.insert(QStringLiteral("open_transition"), ot);
+          const QString eventSourceStr =
+              QString::fromLatin1(engine::deck::toSourceString(res.source));
+          const QString rejectReasonStr = QString::fromLatin1(
+              engine::deck::toReasonString(res.rejectReason));
+
+          // Log EOF notification diagnostics (both valid and rejected)
+          {
+            QJsonObject eofDet;
+            eofDet.insert(QStringLiteral("deck"), QString(c));
+            eofDet.insert(QStringLiteral("session_id"),
+                          log::LogService::instance().sessionId());
+            eofDet.insert(QStringLiteral("folder_session_id"),
+                          static_cast<qint64>(res.folderSessionId));
+            eofDet.insert(QStringLiteral("playback_generation"),
+                          static_cast<qint64>(res.playbackGenerationBefore));
+            eofDet.insert(QStringLiteral("decoder_request_id"),
+                          static_cast<qint64>(res.decoderRequestIdBefore));
+            eofDet.insert(QStringLiteral("track_identity"),
+                          QString::fromStdString(res.pathFrom));
+            eofDet.insert(QStringLiteral("event_source"), eventSourceStr);
+            eofDet.insert(QStringLiteral("event_timestamp"),
+                          static_cast<qint64>(res.eventTimestampMs));
+            eofDet.insert(QStringLiteral("received_timestamp"),
+                          static_cast<qint64>(res.receivedTimestampMs));
+            eofDet.insert(QStringLiteral("valid"), res.validNotification);
+            if (d->eofQueueOverflowCount() > 0) {
+              eofDet.insert(QStringLiteral("eof_queue_overflow_count"),
+                            static_cast<qint64>(d->eofQueueOverflowCount()));
+            }
+            if (d->eofQueueFullCount() > 0) {
+              eofDet.insert(QStringLiteral("eof_queue_full_count"),
+                            static_cast<qint64>(d->eofQueueFullCount()));
+            }
+            if (d->eofQueueCasContentionCount() > 0) {
+              eofDet.insert(
+                  QStringLiteral("eof_queue_cas_contention_count"),
+                  static_cast<qint64>(d->eofQueueCasContentionCount()));
+            }
+            if (d->eofOverflowCasContentionCount() > 0) {
+              eofDet.insert(
+                  QStringLiteral("eof_overflow_cas_contention_count"),
+                  static_cast<qint64>(d->eofOverflowCasContentionCount()));
+            }
+            if (d->eofOverflowDropCount() > 0) {
+              eofDet.insert(QStringLiteral("eof_overflow_drop_count"),
+                            static_cast<qint64>(d->eofOverflowDropCount()));
+            }
+            if (!res.validNotification) {
+              eofDet.insert(QStringLiteral("invalid_reason"), rejectReasonStr);
+            }
+            log::LogService::instance().log(
+                QStringLiteral("FolderSession"),
+                QStringLiteral("EofNotification"),
+                res.validNotification ? QStringLiteral("Success")
+                                      : QStringLiteral("Ignored"),
+                res.validNotification
+                    ? QString(
+                          "Valid EOF notification on Deck %1 (gen=%2, req=%3)")
+                          .arg(c)
+                          .arg(res.playbackGenerationBefore)
+                          .arg(res.decoderRequestIdBefore)
+                    : QString("Ignored EOF notification on Deck %1 (%2)")
+                          .arg(c, rejectReasonStr),
+                QStringLiteral("Deck"), QString(c),
+                QString::fromUtf8(
+                    QJsonDocument(eofDet).toJson(QJsonDocument::Compact)),
+                QString(), QString(),
+                res.validNotification ? 0 : rejectErrorCode(res.rejectReason),
+                0.0);
           }
 
-          log::LogService::instance().log(
-              QStringLiteral("FolderSession"), QStringLiteral("AutoAdvance"),
-              QStringLiteral("Success"),
-              QString("Auto-advanced Deck %1 [%2 -> %3] (seq=%4)")
-                  .arg(c)
-                  .arg(res.trackIndexFrom)
-                  .arg(res.trackIndexTo)
-                  .arg(m_advanceSeq),
-              QStringLiteral("Deck"), QString(c),
-              QString::fromUtf8(
-                  QJsonDocument(det).toJson(QJsonDocument::Compact)));
-        } else {
-          const bool completed =
-              (res.rejectReason ==
-               engine::deck::AutoAdvanceRejectReason::EndOfFolder);
-          QJsonObject det;
-          det.insert(QStringLiteral("session_id"),
-                     log::LogService::instance().sessionId());
-          det.insert(QStringLiteral("folder_session_id"),
-                     static_cast<qint64>(res.folderSessionId));
-          det.insert(QStringLiteral("deck"), QString(c));
-          det.insert(QStringLiteral("advance_seq"),
-                     static_cast<qint64>(m_advanceSeq));
-          det.insert(QStringLiteral("playback_generation"),
-                     static_cast<qint64>(res.playbackGenerationAfter));
-          det.insert(QStringLiteral("decoder_request_id"),
-                     static_cast<qint64>(res.decoderRequestIdAfter));
-          det.insert(QStringLiteral("track_index_from"), res.trackIndexFrom);
-          det.insert(QStringLiteral("track_index_to"), res.trackIndexTo);
-          det.insert(QStringLiteral("path_from"),
-                     QString::fromStdString(res.pathFrom));
-          det.insert(QStringLiteral("path_to"),
-                     QString::fromStdString(res.pathTo));
-          det.insert(QStringLiteral("trigger"), QStringLiteral("auto_eof"));
-          det.insert(QStringLiteral("event_source"), eventSourceStr);
-          det.insert(QStringLiteral("event_timestamp"),
-                     static_cast<qint64>(res.eventTimestampMs));
-          det.insert(QStringLiteral("transition_start_timestamp"),
-                     static_cast<qint64>(res.transitionStartTimestampMs));
-          det.insert(QStringLiteral("transition_complete_timestamp"),
-                     static_cast<qint64>(res.transitionCompleteTimestampMs));
-          det.insert(QStringLiteral("result"), completed
-                                                   ? QStringLiteral("completed")
-                                                   : QStringLiteral("failed"));
-          det.insert(QStringLiteral("failure_reason"), rejectReasonStr);
-          det.insert(QStringLiteral("reason"), rejectReasonStr);
-          det.insert(QStringLiteral("tracks_played"), res.trackIndexFrom + 1);
-          const int32_t autoAdvErrCode =
-              completed
-                  ? 0
-                  : engine::decoder::rejectedCodecErrorCodeFromError(
-                        d->lastFolderSessionError(),
-                        rejectErrorCode(res.rejectReason));
-          log::LogService::instance().log(
-              QStringLiteral("FolderSession"), QStringLiteral("AutoAdvance"),
-              completed ? QStringLiteral("Info") : QStringLiteral("Failed"),
-              completed
-                  ? QString("Folder session completed in Deck %1").arg(c)
-                  : QString("Folder session AutoAdvance failed in Deck %1 (%2)")
-                        .arg(c, rejectReasonStr),
-              QStringLiteral("Deck"), QString(c),
-              QString::fromUtf8(
-                  QJsonDocument(det).toJson(QJsonDocument::Compact)),
-              QString(), QString(),
-              autoAdvErrCode, 0.0);
-          if (m_pipeline && m_deckManager->activeDeckId() == c) {
-            m_pipeline->setTransportStopped(true);
-            m_pipeline->resetTruePeakHold();
-            emit dspTelemetryChanged();
+          if (!res.executed) {
+            continue;
           }
-        }
-        const bool trackChanged = d->checkAndResetTrackChanged();
-        if (m_waveformExtractor && !d->trackInfo().path.empty()) {
-          m_waveformExtractor->requestWaveform(d->trackInfo().path);
-        }
-        if (const auto *ra = d->folderSession().readAheadTrack()) {
-          if (m_waveformExtractor && !ra->path.empty()) {
-            m_waveformExtractor->requestWaveform(ra->path);
+
+          if (res.advanced) {
+            ++m_advanceSeq;
+            QJsonObject det;
+            det.insert(QStringLiteral("session_id"),
+                       log::LogService::instance().sessionId());
+            det.insert(QStringLiteral("folder_session_id"),
+                       static_cast<qint64>(res.folderSessionId));
+            det.insert(QStringLiteral("deck"), QString(c));
+            det.insert(QStringLiteral("advance_seq"),
+                       static_cast<qint64>(m_advanceSeq));
+            det.insert(QStringLiteral("playback_generation"),
+                       static_cast<qint64>(res.playbackGenerationAfter));
+            det.insert(QStringLiteral("playback_generation_before"),
+                       static_cast<qint64>(res.playbackGenerationBefore));
+            det.insert(QStringLiteral("decoder_request_id"),
+                       static_cast<qint64>(res.decoderRequestIdAfter));
+            det.insert(QStringLiteral("decoder_request_id_before"),
+                       static_cast<qint64>(res.decoderRequestIdBefore));
+            det.insert(QStringLiteral("track_index_from"), res.trackIndexFrom);
+            det.insert(QStringLiteral("track_index_to"), res.trackIndexTo);
+            det.insert(QStringLiteral("path_from"),
+                       QString::fromStdString(res.pathFrom));
+            det.insert(QStringLiteral("path_to"),
+                       QString::fromStdString(res.pathTo));
+            det.insert(QStringLiteral("trigger"), QStringLiteral("auto_eof"));
+            det.insert(QStringLiteral("event_source"), eventSourceStr);
+            det.insert(QStringLiteral("event_timestamp"),
+                       static_cast<qint64>(res.eventTimestampMs));
+            det.insert(QStringLiteral("transition_start_timestamp"),
+                       static_cast<qint64>(res.transitionStartTimestampMs));
+            det.insert(QStringLiteral("transition_complete_timestamp"),
+                       static_cast<qint64>(res.transitionCompleteTimestampMs));
+            det.insert(QStringLiteral("result"), QStringLiteral("success"));
+            det.insert(QStringLiteral("failure_reason"), QString());
+
+            const auto openSnap = d->worker().readOpenTransitionSnapshot();
+            if (openSnap.valid) {
+              QJsonObject ot;
+              ot.insert(QStringLiteral("open_seq"),
+                        static_cast<qint64>(openSnap.openSeq));
+              ot.insert(QStringLiteral("request_id"),
+                        static_cast<qint64>(openSnap.requestId));
+              ot.insert(QStringLiteral("open_wait_ms"),
+                        openSnap.openRequestedNs > 0 &&
+                                openSnap.openProcessStartNs >=
+                                    openSnap.openRequestedNs
+                            ? static_cast<double>(openSnap.openProcessStartNs -
+                                                  openSnap.openRequestedNs) /
+                                  1e6
+                            : 0.0);
+              ot.insert(QStringLiteral("worker_wake_delay_ms"),
+                        openSnap.cmdNotifiedNs > 0 &&
+                                openSnap.workerWokeNs >= openSnap.cmdNotifiedNs
+                            ? static_cast<double>(openSnap.workerWokeNs -
+                                                  openSnap.cmdNotifiedNs) /
+                                  1e6
+                            : 0.0);
+              ot.insert(QStringLiteral("decoder_open_ms"),
+                        static_cast<double>(std::max<int64_t>(
+                            0, openSnap.decoderOpenEndNs -
+                                   openSnap.decoderOpenStartNs)) /
+                            1e6);
+              ot.insert(
+                  QStringLiteral("eof_to_play_cleared_ms"),
+                  static_cast<double>(std::max<int64_t>(
+                      0, openSnap.playingClearedNs - openSnap.eofClearedNs)) /
+                      1e6);
+              ot.insert(QStringLiteral("resampler_config_ms"),
+                        static_cast<double>(std::max<int64_t>(
+                            0, openSnap.resamplerConfigEndNs -
+                                   openSnap.resamplerConfigStartNs)) /
+                            1e6);
+              ot.insert(
+                  QStringLiteral("prefill_ms"),
+                  static_cast<double>(std::max<int64_t>(
+                      0, openSnap.prefillEndNs - openSnap.prefillStartNs)) /
+                      1e6);
+              ot.insert(QStringLiteral("first_pcm_ms"),
+                        openSnap.openRequestedNs > 0 &&
+                                openSnap.firstPcmSupplyNs >=
+                                    openSnap.openRequestedNs
+                            ? static_cast<double>(openSnap.firstPcmSupplyNs -
+                                                  openSnap.openRequestedNs) /
+                                  1e6
+                            : 0.0);
+              ot.insert(QStringLiteral("total_open_ms"),
+                        openSnap.openRequestedNs > 0 &&
+                                openSnap.openCompleteNs >=
+                                    openSnap.openRequestedNs
+                            ? static_cast<double>(openSnap.openCompleteNs -
+                                                  openSnap.openRequestedNs) /
+                                  1e6
+                            : 0.0);
+              ot.insert(QStringLiteral("prefill_input_frames"),
+                        static_cast<qint64>(openSnap.prefillInputFrames));
+              ot.insert(QStringLiteral("prefill_ring_frames"),
+                        static_cast<qint64>(openSnap.prefillRingAvailAfter));
+              ot.insert(QStringLiteral("eof_before"), openSnap.eofBefore);
+              ot.insert(QStringLiteral("playing_before"),
+                        openSnap.playingBefore);
+              det.insert(QStringLiteral("open_transition"), ot);
+            }
+
+            log::LogService::instance().log(
+                QStringLiteral("FolderSession"), QStringLiteral("AutoAdvance"),
+                QStringLiteral("Success"),
+                QString("Auto-advanced Deck %1 [%2 -> %3] (seq=%4)")
+                    .arg(c)
+                    .arg(res.trackIndexFrom)
+                    .arg(res.trackIndexTo)
+                    .arg(m_advanceSeq),
+                QStringLiteral("Deck"), QString(c),
+                QString::fromUtf8(
+                    QJsonDocument(det).toJson(QJsonDocument::Compact)));
+          } else {
+            const bool completed =
+                (res.rejectReason ==
+                 engine::deck::AutoAdvanceRejectReason::EndOfFolder);
+            QJsonObject det;
+            det.insert(QStringLiteral("session_id"),
+                       log::LogService::instance().sessionId());
+            det.insert(QStringLiteral("folder_session_id"),
+                       static_cast<qint64>(res.folderSessionId));
+            det.insert(QStringLiteral("deck"), QString(c));
+            det.insert(QStringLiteral("advance_seq"),
+                       static_cast<qint64>(m_advanceSeq));
+            det.insert(QStringLiteral("playback_generation"),
+                       static_cast<qint64>(res.playbackGenerationAfter));
+            det.insert(QStringLiteral("decoder_request_id"),
+                       static_cast<qint64>(res.decoderRequestIdAfter));
+            det.insert(QStringLiteral("track_index_from"), res.trackIndexFrom);
+            det.insert(QStringLiteral("track_index_to"), res.trackIndexTo);
+            det.insert(QStringLiteral("path_from"),
+                       QString::fromStdString(res.pathFrom));
+            det.insert(QStringLiteral("path_to"),
+                       QString::fromStdString(res.pathTo));
+            det.insert(QStringLiteral("trigger"), QStringLiteral("auto_eof"));
+            det.insert(QStringLiteral("event_source"), eventSourceStr);
+            det.insert(QStringLiteral("event_timestamp"),
+                       static_cast<qint64>(res.eventTimestampMs));
+            det.insert(QStringLiteral("transition_start_timestamp"),
+                       static_cast<qint64>(res.transitionStartTimestampMs));
+            det.insert(QStringLiteral("transition_complete_timestamp"),
+                       static_cast<qint64>(res.transitionCompleteTimestampMs));
+            det.insert(QStringLiteral("result"),
+                       completed ? QStringLiteral("completed")
+                                 : QStringLiteral("failed"));
+            det.insert(QStringLiteral("failure_reason"), rejectReasonStr);
+            det.insert(QStringLiteral("reason"), rejectReasonStr);
+            det.insert(QStringLiteral("tracks_played"), res.trackIndexFrom + 1);
+            const int32_t autoAdvErrCode =
+                completed ? 0
+                          : engine::decoder::rejectedCodecErrorCodeFromError(
+                                d->lastFolderSessionError(),
+                                rejectErrorCode(res.rejectReason));
+            log::LogService::instance().log(
+                QStringLiteral("FolderSession"), QStringLiteral("AutoAdvance"),
+                completed ? QStringLiteral("Info") : QStringLiteral("Failed"),
+                completed
+                    ? QString("Folder session completed in Deck %1").arg(c)
+                    : QString(
+                          "Folder session AutoAdvance failed in Deck %1 (%2)")
+                          .arg(c, rejectReasonStr),
+                QStringLiteral("Deck"), QString(c),
+                QString::fromUtf8(
+                    QJsonDocument(det).toJson(QJsonDocument::Compact)),
+                QString(), QString(), autoAdvErrCode, 0.0);
+            if (m_pipeline && m_deckManager->activeDeckId() == c) {
+              m_pipeline->setTransportStopped(true);
+              m_pipeline->resetTruePeakHold();
+              emit dspTelemetryChanged();
+            }
           }
+          const bool trackChanged = d->checkAndResetTrackChanged();
+          if (m_waveformExtractor && !d->trackInfo().path.empty()) {
+            m_waveformExtractor->requestWaveform(d->trackInfo().path);
+          }
+          if (const auto *ra = d->folderSession().readAheadTrack()) {
+            if (m_waveformExtractor && !ra->path.empty()) {
+              m_waveformExtractor->requestWaveform(ra->path);
+            }
+          }
+          (void)trackChanged;
+          emit deckStateChanged(QString(c));
         }
-        (void)trackChanged;
-        emit deckStateChanged(QString(c));
+
+        if (d->checkAndResetTrackChanged()) {
+          if (m_waveformExtractor && !d->trackInfo().path.empty()) {
+            m_waveformExtractor->requestWaveform(d->trackInfo().path);
+          }
+          if (const auto *ra = d->folderSession().readAheadTrack()) {
+            if (m_waveformExtractor && !ra->path.empty()) {
+              m_waveformExtractor->requestWaveform(ra->path);
+            }
+          }
+          emit deckStateChanged(QString(c));
+        }
       }
-
-      if (d->checkAndResetTrackChanged()) {
-        if (m_waveformExtractor && !d->trackInfo().path.empty()) {
-          m_waveformExtractor->requestWaveform(d->trackInfo().path);
-        }
-        if (const auto *ra = d->folderSession().readAheadTrack()) {
-          if (m_waveformExtractor && !ra->path.empty()) {
-            m_waveformExtractor->requestWaveform(ra->path);
-          }
-        }
-        emit deckStateChanged(QString(c));
-      }
-    }
-  });
+    });
   }
   m_trackTimer->start(50);
 
@@ -3970,7 +3976,8 @@ QString EngineController::lastTrackLoadError() const {
 }
 
 int EngineController::lastTrackLoadErrorCode() const noexcept {
-  return static_cast<int>(m_lastTrackLoadErrorCode.load(std::memory_order_acquire));
+  return static_cast<int>(
+      m_lastTrackLoadErrorCode.load(std::memory_order_acquire));
 }
 
 void EngineController::recordTrackLoadFailure(const QString &deckId,
@@ -3997,10 +4004,10 @@ bool EngineController::loadWorkspaceTrack(const QString &deckId,
                                           const QString &relativePath) {
   auto &wsMgr = engine::workspace::WorkspaceManager::instance();
   if (!wsMgr.hasOpenWorkspace()) {
-    const QString msg =
-        tr("Cannot load workspace track into Deck %1: no workspace is open (Error %2).")
-            .arg(deckId)
-            .arg(log::ErrorCode::WorkspaceNotOpenFailClosed);
+    const QString msg = tr("Cannot load workspace track into Deck %1: no "
+                           "workspace is open (Error %2).")
+                            .arg(deckId)
+                            .arg(log::ErrorCode::WorkspaceNotOpenFailClosed);
     recordTrackLoadFailure(deckId, relativePath,
                            log::ErrorCode::WorkspaceNotOpenFailClosed, msg);
     return false;
@@ -4017,9 +4024,9 @@ bool EngineController::loadWorkspaceTrack(const QString &deckId,
     const bool isSym =
         detectSymlinkOnLoadPath(candidate, &symPath, &symTarget) ||
         wsErr.contains(QStringLiteral("Symbolic link"), Qt::CaseInsensitive);
-    const int32_t errCode =
-        isSym ? log::ErrorCode::TrackSymlinkRejected
-              : log::ErrorCode::WorkspaceContainmentViolation;
+    const int32_t errCode = isSym
+                                ? log::ErrorCode::TrackSymlinkRejected
+                                : log::ErrorCode::WorkspaceContainmentViolation;
     const QString stage = isSym ? QStringLiteral("symlink_check")
                                 : QStringLiteral("workspace_containment_check");
     const QString reason = isSym ? QStringLiteral("symlink_rejected")
@@ -4057,15 +4064,15 @@ bool EngineController::loadWorkspaceTrack(const QString &deckId,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
         QString(), QString(), errCode, 0.0);
     const QString uiMsg =
-        isSym
-            ? tr("Cannot load '%1' into Deck %2: symbolic links are not allowed (Error %3).")
-                  .arg(QFileInfo(candidate).fileName(), deckId)
-                  .arg(errCode)
-            : (wsErr.isEmpty()
-                   ? tr("Cannot load '%1' into Deck %2: path is outside the open workspace (Error %3).")
-                         .arg(relativePath, deckId)
-                         .arg(errCode)
-                   : wsErr);
+        isSym ? tr("Cannot load '%1' into Deck %2: symbolic links are not "
+                   "allowed (Error %3).")
+                    .arg(QFileInfo(candidate).fileName(), deckId)
+                    .arg(errCode)
+              : (wsErr.isEmpty() ? tr("Cannot load '%1' into Deck %2: path is "
+                                      "outside the open workspace (Error %3).")
+                                       .arg(relativePath, deckId)
+                                       .arg(errCode)
+                                 : wsErr);
     recordTrackLoadFailure(deckId, candidate, errCode, uiMsg);
     return false;
   }
@@ -4414,7 +4421,8 @@ bool EngineController::loadTrack(const QString &deckId,
         QString(), QString(), log::ErrorCode::WorkspaceLockedAccessDenied, 0.0);
     const QString uiMsg =
         blockReason.isEmpty()
-            ? tr("Cannot load '%1' into Deck %2: file belongs to a locked workspace (Error %3).")
+            ? tr("Cannot load '%1' into Deck %2: file belongs to a locked "
+                 "workspace (Error %3).")
                   .arg(QFileInfo(filePath).fileName(), deckId)
                   .arg(log::ErrorCode::WorkspaceLockedAccessDenied)
             : blockReason;
@@ -4451,10 +4459,10 @@ bool EngineController::loadTrack(const QString &deckId,
         "File", filePath,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
         QString(), QString(), log::ErrorCode::TrackSymlinkRejected, 0.0);
-    const QString uiMsg =
-        tr("Cannot load '%1' into Deck %2: symbolic links are not allowed (Error %3).")
-            .arg(QFileInfo(filePath).fileName(), deckId)
-            .arg(log::ErrorCode::TrackSymlinkRejected);
+    const QString uiMsg = tr("Cannot load '%1' into Deck %2: symbolic links "
+                             "are not allowed (Error %3).")
+                              .arg(QFileInfo(filePath).fileName(), deckId)
+                              .arg(log::ErrorCode::TrackSymlinkRejected);
     recordTrackLoadFailure(deckId, filePath,
                            log::ErrorCode::TrackSymlinkRejected, uiMsg);
     return false;
@@ -4541,7 +4549,8 @@ bool EngineController::loadTrack(const QString &deckId,
       stage = QStringLiteral("symlink_check");
       reason = QStringLiteral("symlink_rejected");
       summaryParen = QStringLiteral("symbolic link rejected");
-      uiMsg = tr("Cannot load '%1' into Deck %2: symbolic links are not allowed (Error %3).")
+      uiMsg = tr("Cannot load '%1' into Deck %2: symbolic links are not "
+                 "allowed (Error %3).")
                   .arg(fileName, deckId)
                   .arg(errCode);
     } else if (rejCodec != engine::decoder::RejectedAudioCodec::None) {
@@ -4552,17 +4561,20 @@ bool EngineController::loadTrack(const QString &deckId,
           engine::decoder::rejectedCodecLogReason(rejCodec));
       if (rejCodec == engine::decoder::RejectedAudioCodec::Wma) {
         summaryParen = QStringLiteral("WMA codec unsupported");
-        uiMsg = tr("Cannot load '%1' into Deck %2: WMA audio format is not supported due to licensing policy (Error %3).")
+        uiMsg = tr("Cannot load '%1' into Deck %2: WMA audio format is not "
+                   "supported due to licensing policy (Error %3).")
                     .arg(fileName, deckId)
                     .arg(errCode);
       } else if (rejCodec == engine::decoder::RejectedAudioCodec::Dsd) {
         summaryParen = QStringLiteral("DSD codec unsupported");
-        uiMsg = tr("Cannot load '%1' into Deck %2: DSD audio format is not supported (Error %3).")
+        uiMsg = tr("Cannot load '%1' into Deck %2: DSD audio format is not "
+                   "supported (Error %3).")
                     .arg(fileName, deckId)
                     .arg(errCode);
       } else {
         summaryParen = QStringLiteral("AAC codec unsupported");
-        uiMsg = tr("Cannot load '%1' into Deck %2: AAC audio format is not supported due to licensing policy (Error %3).")
+        uiMsg = tr("Cannot load '%1' into Deck %2: AAC audio format is not "
+                   "supported due to licensing policy (Error %3).")
                     .arg(fileName, deckId)
                     .arg(errCode);
       }
@@ -4571,7 +4583,8 @@ bool EngineController::loadTrack(const QString &deckId,
       stage = QStringLiteral("format_check");
       reason = QStringLiteral("non_stereo_rejected");
       summaryParen = QStringLiteral("non-stereo rejected");
-      uiMsg = tr("Cannot load '%1' into Deck %2: only 2-channel stereo audio is supported (Error %3).")
+      uiMsg = tr("Cannot load '%1' into Deck %2: only 2-channel stereo audio "
+                 "is supported (Error %3).")
                   .arg(fileName, deckId)
                   .arg(errCode);
     } else if (isTimeoutErr) {
@@ -4579,11 +4592,13 @@ bool EngineController::loadTrack(const QString &deckId,
       stage = QStringLiteral("open_timeout");
       reason = QStringLiteral("open_timeout");
       summaryParen = QStringLiteral("open timed out");
-      uiMsg = tr("Cannot load '%1' into Deck %2: decoder open timed out (Error %3).")
+      uiMsg = tr("Cannot load '%1' into Deck %2: decoder open timed out (Error "
+                 "%3).")
                   .arg(fileName, deckId)
                   .arg(errCode);
     } else {
-      uiMsg = tr("Failed to open '%1' into Deck %2 (Error %3: file may be corrupt, unsupported, or unreadable).")
+      uiMsg = tr("Failed to open '%1' into Deck %2 (Error %3: file may be "
+                 "corrupt, unsupported, or unreadable).")
                   .arg(fileName, deckId)
                   .arg(errCode);
     }
@@ -4737,7 +4752,8 @@ bool EngineController::startFolderSession(const QString &deckId,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
         QString(), QString(), log::ErrorCode::TrackSymlinkRejected, 0.0);
     const QString uiMsg =
-        tr("Cannot start folder session in Deck %1: symbolic links are not allowed (%2, Error %3).")
+        tr("Cannot start folder session in Deck %1: symbolic links are not "
+           "allowed (%2, Error %3).")
             .arg(deckId, QFileInfo(stripTrailingSlashes(folderPath)).fileName())
             .arg(log::ErrorCode::TrackSymlinkRejected);
     recordTrackLoadFailure(deckId, folderPath,
@@ -4751,21 +4767,26 @@ bool EngineController::startFolderSession(const QString &deckId,
     det.insert(QStringLiteral("deck"), deckId);
     det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
     det.insert(QStringLiteral("folder_path"), folderPath);
-    det.insert(QStringLiteral("stage"), QStringLiteral("workspace_containment_check"));
-    det.insert(QStringLiteral("reason"), QStringLiteral("reserved_internal_folder"));
+    det.insert(QStringLiteral("stage"),
+               QStringLiteral("workspace_containment_check"));
+    det.insert(QStringLiteral("reason"),
+               QStringLiteral("reserved_internal_folder"));
     log::LogService::instance().log(
         "FolderSession", "StartSession", "Failed",
         QString("Blocked folder session on reserved internal folder: %1")
             .arg(folderPath),
         "Folder", folderPath,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
-        QString(), QString(), log::ErrorCode::WorkspaceContainmentViolation, 0.0);
+        QString(), QString(), log::ErrorCode::WorkspaceContainmentViolation,
+        0.0);
     const QString uiMsg =
-        tr("Cannot start folder session in Deck %1: internal '.desk32' folder is reserved (Error %2).")
+        tr("Cannot start folder session in Deck %1: internal '.desk32' folder "
+           "is reserved (Error %2).")
             .arg(deckId)
             .arg(log::ErrorCode::WorkspaceContainmentViolation);
     recordTrackLoadFailure(deckId, folderPath,
-                           log::ErrorCode::WorkspaceContainmentViolation, uiMsg);
+                           log::ErrorCode::WorkspaceContainmentViolation,
+                           uiMsg);
     return false;
   }
   QString blockReason;
@@ -4776,12 +4797,14 @@ bool EngineController::startFolderSession(const QString &deckId,
         QString("Blocked folder session in locked workspace: %1")
             .arg(folderPath),
         "Folder", folderPath,
-        QString("{\"deck\":\"%1\",\"stage\":\"workspace_lock_check\",\"reason\":\"workspace_locked\"}")
+        QString("{\"deck\":\"%1\",\"stage\":\"workspace_lock_check\","
+                "\"reason\":\"workspace_locked\"}")
             .arg(deckId),
         QString(), QString(), log::ErrorCode::WorkspaceLockedAccessDenied, 0.0);
     const QString uiMsg =
         blockReason.isEmpty()
-            ? tr("Cannot start folder session in Deck %1: folder belongs to a locked workspace (Error %2).")
+            ? tr("Cannot start folder session in Deck %1: folder belongs to a "
+                 "locked workspace (Error %2).")
                   .arg(deckId)
                   .arg(log::ErrorCode::WorkspaceLockedAccessDenied)
             : blockReason;
@@ -4819,7 +4842,8 @@ bool EngineController::startFolderSession(const QString &deckId,
         continue;
       }
       const QString fullPath = dir.filePath(fn);
-      if (QFileInfo(fullPath).isSymLink() || detectSymlinkOnLoadPath(fullPath)) {
+      if (QFileInfo(fullPath).isSymLink() ||
+          detectSymlinkOnLoadPath(fullPath)) {
         ++skippedSymlinks;
         continue;
       }
@@ -4891,18 +4915,20 @@ bool EngineController::startFolderSession(const QString &deckId,
     int32_t errCode = log::ErrorCode::TrackOpenFailed;
     QString stage = QStringLiteral("open");
     QString reason = QStringLiteral("open_failed");
-    QString logMsg =
-        QString("Failed to start folder session in Deck %1 for %2")
-            .arg(deckId, folderPath);
+    QString logMsg = QString("Failed to start folder session in Deck %1 for %2")
+                         .arg(deckId, folderPath);
     QString uiMsg;
 
     if (locked) {
       errCode = log::ErrorCode::TrackLockedOrCorrupt;
       stage = QStringLiteral("deck_lock_check");
       reason = QStringLiteral("deck_locked");
-      logMsg = QString("Failed to start folder session in Deck %1 for %2 (deck locked)")
-                   .arg(deckId, folderPath);
-      uiMsg = tr("Cannot start folder session in Deck %1: Deck %1 is locked (Error %2).")
+      logMsg =
+          QString(
+              "Failed to start folder session in Deck %1 for %2 (deck locked)")
+              .arg(deckId, folderPath);
+      uiMsg = tr("Cannot start folder session in Deck %1: Deck %1 is locked "
+                 "(Error %2).")
                   .arg(deckId)
                   .arg(errCode);
     } else if (onlySymlinks) {
@@ -4913,7 +4939,8 @@ bool EngineController::startFolderSession(const QString &deckId,
                        "link(s) excluded; no regular audio files)")
                    .arg(deckId, folderPath)
                    .arg(skippedSymlinks);
-      uiMsg = tr("Cannot start folder session in Deck %1: %2 symbolic link(s) were rejected and no regular audio files remain (Error %3).")
+      uiMsg = tr("Cannot start folder session in Deck %1: %2 symbolic link(s) "
+                 "were rejected and no regular audio files remain (Error %3).")
                   .arg(deckId)
                   .arg(skippedSymlinks)
                   .arg(errCode);
@@ -4921,19 +4948,26 @@ bool EngineController::startFolderSession(const QString &deckId,
       errCode = log::ErrorCode::FolderSessionNoSupportedAudioFiles;
       stage = QStringLiteral("enumeration");
       reason = QStringLiteral("no_supported_audio_files");
-      const QString folderName = QFileInfo(stripTrailingSlashes(folderPath)).fileName();
+      const QString folderName =
+          QFileInfo(stripTrailingSlashes(folderPath)).fileName();
       if (!excludedUnsupported.empty()) {
-        logMsg = QString("Rejected folder session in Deck %1 for %2: no playable audio files found (%3 unsupported file(s) excluded)")
-                     .arg(deckId, folderPath)
-                     .arg(excludedUnsupported.size());
-        uiMsg = tr("Cannot start folder session in Deck %1: no playable audio files found in '%2'. %3 file(s) were excluded (unsupported format) (Error %4).")
+        logMsg =
+            QString("Rejected folder session in Deck %1 for %2: no playable "
+                    "audio files found (%3 unsupported file(s) excluded)")
+                .arg(deckId, folderPath)
+                .arg(excludedUnsupported.size());
+        uiMsg = tr("Cannot start folder session in Deck %1: no playable audio "
+                   "files found in '%2'. %3 file(s) were excluded (unsupported "
+                   "format) (Error %4).")
                     .arg(deckId, folderName)
                     .arg(excludedUnsupported.size())
                     .arg(errCode);
       } else {
-        logMsg = QString("Rejected folder session in Deck %1 for %2: no playable audio files found")
+        logMsg = QString("Rejected folder session in Deck %1 for %2: no "
+                         "playable audio files found")
                      .arg(deckId, folderPath);
-        uiMsg = tr("Cannot start folder session in Deck %1: no playable audio files found in '%2' (Error %3).")
+        uiMsg = tr("Cannot start folder session in Deck %1: no playable audio "
+                   "files found in '%2' (Error %3).")
                     .arg(deckId, folderName)
                     .arg(errCode);
       }
@@ -4944,21 +4978,27 @@ bool EngineController::startFolderSession(const QString &deckId,
       reason = QString::fromLatin1(
           engine::decoder::rejectedCodecLogReason(rejCodec));
       if (rejCodec == engine::decoder::RejectedAudioCodec::Wma) {
-        logMsg = QString("Rejected folder session in Deck %1 for %2 (WMA codec unsupported)")
+        logMsg = QString("Rejected folder session in Deck %1 for %2 (WMA codec "
+                         "unsupported)")
                      .arg(deckId, folderPath);
-        uiMsg = tr("Cannot start folder session in Deck %1: WMA audio format is not supported due to licensing policy (Error %2).")
+        uiMsg = tr("Cannot start folder session in Deck %1: WMA audio format "
+                   "is not supported due to licensing policy (Error %2).")
                     .arg(deckId)
                     .arg(errCode);
       } else if (rejCodec == engine::decoder::RejectedAudioCodec::Dsd) {
-        logMsg = QString("Rejected folder session in Deck %1 for %2 (DSD codec unsupported)")
+        logMsg = QString("Rejected folder session in Deck %1 for %2 (DSD codec "
+                         "unsupported)")
                      .arg(deckId, folderPath);
-        uiMsg = tr("Cannot start folder session in Deck %1: DSD audio format is not supported (Error %2).")
+        uiMsg = tr("Cannot start folder session in Deck %1: DSD audio format "
+                   "is not supported (Error %2).")
                     .arg(deckId)
                     .arg(errCode);
       } else {
-        logMsg = QString("Rejected folder session in Deck %1 for %2 (AAC codec unsupported)")
+        logMsg = QString("Rejected folder session in Deck %1 for %2 (AAC codec "
+                         "unsupported)")
                      .arg(deckId, folderPath);
-        uiMsg = tr("Cannot start folder session in Deck %1: AAC audio format is not supported due to licensing policy (Error %2).")
+        uiMsg = tr("Cannot start folder session in Deck %1: AAC audio format "
+                   "is not supported due to licensing policy (Error %2).")
                     .arg(deckId)
                     .arg(errCode);
       }
@@ -4966,15 +5006,19 @@ bool EngineController::startFolderSession(const QString &deckId,
       errCode = log::ErrorCode::TrackNonStereoRejected;
       stage = QStringLiteral("format_check");
       reason = QStringLiteral("non_stereo_rejected");
-      logMsg = QString("Rejected folder session in Deck %1 for %2 (non-stereo audio rejected)")
+      logMsg = QString("Rejected folder session in Deck %1 for %2 (non-stereo "
+                       "audio rejected)")
                    .arg(deckId, folderPath);
-      uiMsg = tr("Cannot start folder session in Deck %1: only 2-channel stereo audio is supported (Error %2).")
+      uiMsg = tr("Cannot start folder session in Deck %1: only 2-channel "
+                 "stereo audio is supported (Error %2).")
                   .arg(deckId)
                   .arg(errCode);
     } else {
-      uiMsg = tr("Failed to start folder session in Deck %1 for '%2' (Error %3).")
-                  .arg(deckId, QFileInfo(stripTrailingSlashes(folderPath)).fileName())
-                  .arg(errCode);
+      uiMsg =
+          tr("Failed to start folder session in Deck %1 for '%2' (Error %3).")
+              .arg(deckId,
+                   QFileInfo(stripTrailingSlashes(folderPath)).fileName())
+              .arg(errCode);
     }
 
     QJsonObject det;
@@ -8381,10 +8425,18 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
 
   engine::render::RenderSettings settings;
   switch (outputFormat) {
-    case 1: settings.outputFormat = engine::render::RenderOutputFormat::Flac; break;
-    case 2: settings.outputFormat = engine::render::RenderOutputFormat::Alac; break;
-    case 3: settings.outputFormat = engine::render::RenderOutputFormat::WavPack; break;
-    default: settings.outputFormat = engine::render::RenderOutputFormat::Wav; break;
+  case 1:
+    settings.outputFormat = engine::render::RenderOutputFormat::Flac;
+    break;
+  case 2:
+    settings.outputFormat = engine::render::RenderOutputFormat::Alac;
+    break;
+  case 3:
+    settings.outputFormat = engine::render::RenderOutputFormat::WavPack;
+    break;
+  default:
+    settings.outputFormat = engine::render::RenderOutputFormat::Wav;
+    break;
   }
   settings.bitDepth =
       (bitDepth == 0)
@@ -8395,9 +8447,12 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
                           ? engine::render::RenderSampleRateMode::Custom
                           : engine::render::RenderSampleRateMode::Original;
   settings.targetSampleRate = customRate > 0 ? customRate : 48000.0;
-  settings.applyDither = applyDither && (settings.bitDepth != engine::render::RenderBitDepth::Float32);
+  settings.applyDither =
+      applyDither &&
+      (settings.bitDepth != engine::render::RenderBitDepth::Float32);
   // When SYNC MASTER DSP -> RENDER is OFF, render strictly dry instead of using
-  // a hidden stale template snapshot so UI state and Render output never diverge.
+  // a hidden stale template snapshot so UI state and Render output never
+  // diverge.
   settings.enableMasterDsp = enableDsp && syncDsp;
   settings.includePeq = m_renderIncludePeq.load(std::memory_order_relaxed);
   settings.includeGeq = m_renderIncludeGeq.load(std::memory_order_relaxed);
@@ -8420,18 +8475,25 @@ QString EngineController::startTrackRender(const QString &deckId, int bitDepth,
     qDet.insert(QStringLiteral("task_id"), taskId);
     qDet.insert(QStringLiteral("deck"), deckId);
     qDet.insert(QStringLiteral("output_format"),
-                engine::render::RenderFormatConverter::extensionForFormat(settings.outputFormat));
-    qDet.insert(QStringLiteral("bit_depth"), static_cast<int>(settings.bitDepth));
-    qDet.insert(QStringLiteral("rate_mode"), static_cast<int>(settings.rateMode));
+                engine::render::RenderFormatConverter::extensionForFormat(
+                    settings.outputFormat));
+    qDet.insert(QStringLiteral("bit_depth"),
+                static_cast<int>(settings.bitDepth));
+    qDet.insert(QStringLiteral("rate_mode"),
+                static_cast<int>(settings.rateMode));
     qDet.insert(QStringLiteral("apply_dither"), settings.applyDither);
     qDet.insert(QStringLiteral("enable_master_dsp"), settings.enableMasterDsp);
     qDet.insert(QStringLiteral("sync_master_dsp"), syncDsp);
     qDet.insert(QStringLiteral("include_peq"), settings.includePeq);
-    qDet.insert(QStringLiteral("peq_bypassed"), m_peqBypassed.load(std::memory_order_relaxed));
-    qDet.insert(QStringLiteral("peq_global_bypass"), m_peqGlobalBypass.load(std::memory_order_relaxed));
-    qDet.insert(QStringLiteral("global_dsp_bypass"), m_globalDspBypass.load(std::memory_order_relaxed));
-    qDet.insert(QStringLiteral("ui_peq"),
-                engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
+    qDet.insert(QStringLiteral("peq_bypassed"),
+                m_peqBypassed.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("peq_global_bypass"),
+                m_peqGlobalBypass.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("global_dsp_bypass"),
+                m_globalDspBypass.load(std::memory_order_relaxed));
+    qDet.insert(
+        QStringLiteral("ui_peq"),
+        engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
     qDet.insert(QStringLiteral("template_peq"),
                 engine::render::RenderEngine::buildPeqDigest(postSyncSnap));
     log::LogService::instance().log(
@@ -8482,10 +8544,18 @@ QString EngineController::startAlbumRender(const QString &folderPath,
 
   engine::render::RenderSettings settings;
   switch (outputFormat) {
-    case 1: settings.outputFormat = engine::render::RenderOutputFormat::Flac; break;
-    case 2: settings.outputFormat = engine::render::RenderOutputFormat::Alac; break;
-    case 3: settings.outputFormat = engine::render::RenderOutputFormat::WavPack; break;
-    default: settings.outputFormat = engine::render::RenderOutputFormat::Wav; break;
+  case 1:
+    settings.outputFormat = engine::render::RenderOutputFormat::Flac;
+    break;
+  case 2:
+    settings.outputFormat = engine::render::RenderOutputFormat::Alac;
+    break;
+  case 3:
+    settings.outputFormat = engine::render::RenderOutputFormat::WavPack;
+    break;
+  default:
+    settings.outputFormat = engine::render::RenderOutputFormat::Wav;
+    break;
   }
   settings.bitDepth =
       (bitDepth == 0)
@@ -8496,9 +8566,12 @@ QString EngineController::startAlbumRender(const QString &folderPath,
                           ? engine::render::RenderSampleRateMode::Custom
                           : engine::render::RenderSampleRateMode::Original;
   settings.targetSampleRate = customRate > 0 ? customRate : 48000.0;
-  settings.applyDither = applyDither && (settings.bitDepth != engine::render::RenderBitDepth::Float32);
+  settings.applyDither =
+      applyDither &&
+      (settings.bitDepth != engine::render::RenderBitDepth::Float32);
   // When SYNC MASTER DSP -> RENDER is OFF, render strictly dry instead of using
-  // a hidden stale template snapshot so UI state and Render output never diverge.
+  // a hidden stale template snapshot so UI state and Render output never
+  // diverge.
   settings.enableMasterDsp = enableDsp && syncDsp;
   settings.includePeq = m_renderIncludePeq.load(std::memory_order_relaxed);
   settings.includeGeq = m_renderIncludeGeq.load(std::memory_order_relaxed);
@@ -8513,7 +8586,8 @@ QString EngineController::startAlbumRender(const QString &folderPath,
 
   const auto postSyncSnap = m_renderEngine.captureTemplateSnapshot();
   QStringList excludedFiles;
-  QString taskId = m_renderEngine.enqueueAlbumRender(folderPath, settings, &excludedFiles);
+  QString taskId =
+      m_renderEngine.enqueueAlbumRender(folderPath, settings, &excludedFiles);
 
   if (!taskId.isEmpty()) {
     const bool peqEffOn = !m_peqBypassed.load(std::memory_order_relaxed) &&
@@ -8521,25 +8595,33 @@ QString EngineController::startAlbumRender(const QString &folderPath,
     QJsonObject qDet;
     qDet.insert(QStringLiteral("task_id"), taskId);
     qDet.insert(QStringLiteral("output_format"),
-                engine::render::RenderFormatConverter::extensionForFormat(settings.outputFormat));
-    qDet.insert(QStringLiteral("bit_depth"), static_cast<int>(settings.bitDepth));
-    qDet.insert(QStringLiteral("rate_mode"), static_cast<int>(settings.rateMode));
+                engine::render::RenderFormatConverter::extensionForFormat(
+                    settings.outputFormat));
+    qDet.insert(QStringLiteral("bit_depth"),
+                static_cast<int>(settings.bitDepth));
+    qDet.insert(QStringLiteral("rate_mode"),
+                static_cast<int>(settings.rateMode));
     qDet.insert(QStringLiteral("apply_dither"), settings.applyDither);
     qDet.insert(QStringLiteral("enable_master_dsp"), settings.enableMasterDsp);
     qDet.insert(QStringLiteral("sync_master_dsp"), syncDsp);
     qDet.insert(QStringLiteral("include_peq"), settings.includePeq);
-    qDet.insert(QStringLiteral("peq_bypassed"), m_peqBypassed.load(std::memory_order_relaxed));
-    qDet.insert(QStringLiteral("peq_global_bypass"), m_peqGlobalBypass.load(std::memory_order_relaxed));
-    qDet.insert(QStringLiteral("global_dsp_bypass"), m_globalDspBypass.load(std::memory_order_relaxed));
-    qDet.insert(QStringLiteral("ui_peq"),
-                engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
+    qDet.insert(QStringLiteral("peq_bypassed"),
+                m_peqBypassed.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("peq_global_bypass"),
+                m_peqGlobalBypass.load(std::memory_order_relaxed));
+    qDet.insert(QStringLiteral("global_dsp_bypass"),
+                m_globalDspBypass.load(std::memory_order_relaxed));
+    qDet.insert(
+        QStringLiteral("ui_peq"),
+        engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
     qDet.insert(QStringLiteral("template_peq"),
                 engine::render::RenderEngine::buildPeqDigest(postSyncSnap));
-    qDet.insert(QStringLiteral("excluded_unsupported_count"), excludedFiles.size());
+    qDet.insert(QStringLiteral("excluded_unsupported_count"),
+                excludedFiles.size());
     if (!excludedFiles.isEmpty()) {
-      qDet.insert(
-          QStringLiteral("excluded_unsupported_files"),
-          engine::render::RenderEngine::buildExcludedUnsupportedJson(excludedFiles));
+      qDet.insert(QStringLiteral("excluded_unsupported_files"),
+                  engine::render::RenderEngine::buildExcludedUnsupportedJson(
+                      excludedFiles));
     }
     log::LogService::instance().log(
         "Render", "QueueAlbumRender", "Success",
@@ -8799,14 +8881,15 @@ bool EngineController::saveSessionState(const QString &filePath) const {
   }
   root["decks"] = decksArr;
 
-  const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+  const QByteArray payload =
+      QJsonDocument(root).toJson(QJsonDocument::Indented);
   const QString dirPath = QFileInfo(targetPath).absolutePath();
   const QString tmpPath =
       dirPath + QStringLiteral("/.session_state.json.tmp.%1")
                     .arg(QUuid::createUuid().toString(QUuid::Id128).left(12));
   const QByteArray tmpEnc = QFile::encodeName(tmpPath);
-  const int fd = ::open(tmpEnc.constData(),
-                        O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  const int fd =
+      ::open(tmpEnc.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
   if (fd < 0) {
     return false;
   }
@@ -9764,10 +9847,13 @@ bool EngineController::applyValidatedDspPresetDocument(
     const bool peqEffOn = !m_peqBypassed.load(std::memory_order_relaxed) &&
                           !m_peqGlobalBypass.load(std::memory_order_relaxed);
     det.insert(QStringLiteral("sync_master_dsp"), syncOn);
-    det.insert(QStringLiteral("include_peq"), m_renderIncludePeq.load(std::memory_order_relaxed));
+    det.insert(QStringLiteral("include_peq"),
+               m_renderIncludePeq.load(std::memory_order_relaxed));
     det.insert(QStringLiteral("enable_master_dsp"), syncOn && !globalByp);
-    det.insert(QStringLiteral("peq_bypassed"), m_peqBypassed.load(std::memory_order_relaxed));
-    det.insert(QStringLiteral("peq_global_bypass"), m_peqGlobalBypass.load(std::memory_order_relaxed));
+    det.insert(QStringLiteral("peq_bypassed"),
+               m_peqBypassed.load(std::memory_order_relaxed));
+    det.insert(QStringLiteral("peq_global_bypass"),
+               m_peqGlobalBypass.load(std::memory_order_relaxed));
     det.insert(QStringLiteral("global_dsp_bypass"), globalByp);
     det.insert(QStringLiteral("ui_peq"),
                engine::render::RenderEngine::buildPeqDigest(m_uiPeq, peqEffOn));
@@ -10150,7 +10236,8 @@ void EngineController::beginAudioFadeOutForShutdown() {
     const auto st = m_insertNode->bridge().state();
     if (st != engine::insert::InsertState::NotConfigured &&
         st != engine::insert::InsertState::Disconnected) {
-      // Transition bridge safely to Disconnected without terminating external host process
+      // Transition bridge safely to Disconnected without terminating external
+      // host process
       m_insertNode->bridge().handleDisconnect();
       syncExternalInsertBypassToPipeline(true);
       emit externalInsertStatusChanged();
@@ -10266,8 +10353,9 @@ void EngineController::stopBackgroundWorkersWithTimeout(
 
 void EngineController::destroyManagedResourcesForShutdown() {
   stopTimersForShutdown();
-  // Destroy in strict reverse ownership order (skip immediate delete if a worker
-  // timed out and had to detach so it cannot suffer UAF while finishing).
+  // Destroy in strict reverse ownership order (skip immediate delete if a
+  // worker timed out and had to detach so it cannot suffer UAF while
+  // finishing).
   m_audioControlManager.reset();
   m_audioOutput.reset();
   m_insertTransport.reset();
