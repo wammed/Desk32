@@ -257,7 +257,8 @@ Popup {
                         return qsTr("CANCEL")
                     }
                     implicitHeight: 34
-                    leftPadding: 14; rightPadding: 14
+                    Layout.minimumWidth: 116
+                    leftPadding: 20; rightPadding: 20
                     fontSize: 12
                     accentColor: "#9AA9B8"
                     function moveToConfirm(event) {
@@ -301,7 +302,8 @@ Popup {
                     activeFocusOnTab: true
                     text: qsTr("Keep Waiting")
                     implicitHeight: 34
-                    leftPadding: 14; rightPadding: 14
+                    Layout.minimumWidth: 116
+                    leftPadding: 20; rightPadding: 20
                     fontSize: 12
                     accentColor: "#00E5FF"
                     function moveToConfirm(event) {
@@ -352,7 +354,8 @@ Popup {
                         return qsTr("CONFIRM")
                     }
                     implicitHeight: 34
-                    leftPadding: 16; rightPadding: 16
+                    Layout.minimumWidth: 116
+                    leftPadding: 20; rightPadding: 20
                     fontSize: 12
                     anodizedFill: exitModal.phase === 3 || exitModal.phase === 4 || exitModal.phase === 6
                     anodizedTop: "#B33339"
