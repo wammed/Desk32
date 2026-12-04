@@ -54,39 +54,62 @@ int64_t DecoderWorker::steadyNowNs() noexcept {
       .count();
 }
 
-void DecoderWorker::publishOpenTransition(const OpenTransitionSnapshot &snap) noexcept {
+void DecoderWorker::publishOpenTransition(
+    const OpenTransitionSnapshot &snap) noexcept {
   const uint64_t seq = m_openTelemSeq.load(std::memory_order_relaxed);
   m_openTelemSeq.store(seq + 1, std::memory_order_release);
   m_openTelemData.openSeq.store(snap.openSeq, std::memory_order_relaxed);
   m_openTelemData.requestId.store(snap.requestId, std::memory_order_relaxed);
-  m_openTelemData.openRequestedNs.store(snap.openRequestedNs, std::memory_order_relaxed);
-  m_openTelemData.cmdNotifiedNs.store(snap.cmdNotifiedNs, std::memory_order_relaxed);
-  m_openTelemData.workerWokeNs.store(snap.workerWokeNs, std::memory_order_relaxed);
-  m_openTelemData.openProcessStartNs.store(snap.openProcessStartNs, std::memory_order_relaxed);
-  m_openTelemData.decoderOpenStartNs.store(snap.decoderOpenStartNs, std::memory_order_relaxed);
-  m_openTelemData.decoderOpenEndNs.store(snap.decoderOpenEndNs, std::memory_order_relaxed);
-  m_openTelemData.stateCommitStartNs.store(snap.stateCommitStartNs, std::memory_order_relaxed);
-  m_openTelemData.ringResetNs.store(snap.ringResetNs, std::memory_order_relaxed);
-  m_openTelemData.eofClearedNs.store(snap.eofClearedNs, std::memory_order_relaxed);
-  m_openTelemData.resamplerConfigStartNs.store(snap.resamplerConfigStartNs, std::memory_order_relaxed);
-  m_openTelemData.resamplerConfigEndNs.store(snap.resamplerConfigEndNs, std::memory_order_relaxed);
-  m_openTelemData.playingClearedNs.store(snap.playingClearedNs, std::memory_order_relaxed);
-  m_openTelemData.stateCommitEndNs.store(snap.stateCommitEndNs, std::memory_order_relaxed);
-  m_openTelemData.prefillStartNs.store(snap.prefillStartNs, std::memory_order_relaxed);
-  m_openTelemData.firstPcmSupplyNs.store(snap.firstPcmSupplyNs, std::memory_order_relaxed);
-  m_openTelemData.prefillEndNs.store(snap.prefillEndNs, std::memory_order_relaxed);
-  m_openTelemData.openCompleteNs.store(snap.openCompleteNs, std::memory_order_relaxed);
-  m_openTelemData.prefillInputFrames.store(snap.prefillInputFrames, std::memory_order_relaxed);
-  m_openTelemData.prefillRingAvailAfter.store(snap.prefillRingAvailAfter, std::memory_order_relaxed);
+  m_openTelemData.openRequestedNs.store(snap.openRequestedNs,
+                                        std::memory_order_relaxed);
+  m_openTelemData.cmdNotifiedNs.store(snap.cmdNotifiedNs,
+                                      std::memory_order_relaxed);
+  m_openTelemData.workerWokeNs.store(snap.workerWokeNs,
+                                     std::memory_order_relaxed);
+  m_openTelemData.openProcessStartNs.store(snap.openProcessStartNs,
+                                           std::memory_order_relaxed);
+  m_openTelemData.decoderOpenStartNs.store(snap.decoderOpenStartNs,
+                                           std::memory_order_relaxed);
+  m_openTelemData.decoderOpenEndNs.store(snap.decoderOpenEndNs,
+                                         std::memory_order_relaxed);
+  m_openTelemData.stateCommitStartNs.store(snap.stateCommitStartNs,
+                                           std::memory_order_relaxed);
+  m_openTelemData.ringResetNs.store(snap.ringResetNs,
+                                    std::memory_order_relaxed);
+  m_openTelemData.eofClearedNs.store(snap.eofClearedNs,
+                                     std::memory_order_relaxed);
+  m_openTelemData.resamplerConfigStartNs.store(snap.resamplerConfigStartNs,
+                                               std::memory_order_relaxed);
+  m_openTelemData.resamplerConfigEndNs.store(snap.resamplerConfigEndNs,
+                                             std::memory_order_relaxed);
+  m_openTelemData.playingClearedNs.store(snap.playingClearedNs,
+                                         std::memory_order_relaxed);
+  m_openTelemData.stateCommitEndNs.store(snap.stateCommitEndNs,
+                                         std::memory_order_relaxed);
+  m_openTelemData.prefillStartNs.store(snap.prefillStartNs,
+                                       std::memory_order_relaxed);
+  m_openTelemData.firstPcmSupplyNs.store(snap.firstPcmSupplyNs,
+                                         std::memory_order_relaxed);
+  m_openTelemData.prefillEndNs.store(snap.prefillEndNs,
+                                     std::memory_order_relaxed);
+  m_openTelemData.openCompleteNs.store(snap.openCompleteNs,
+                                       std::memory_order_relaxed);
+  m_openTelemData.prefillInputFrames.store(snap.prefillInputFrames,
+                                           std::memory_order_relaxed);
+  m_openTelemData.prefillRingAvailAfter.store(snap.prefillRingAvailAfter,
+                                              std::memory_order_relaxed);
   m_openTelemData.eofBefore.store(snap.eofBefore, std::memory_order_relaxed);
   m_openTelemData.eofAfter.store(snap.eofAfter, std::memory_order_relaxed);
-  m_openTelemData.playingBefore.store(snap.playingBefore, std::memory_order_relaxed);
-  m_openTelemData.playingAfter.store(snap.playingAfter, std::memory_order_relaxed);
+  m_openTelemData.playingBefore.store(snap.playingBefore,
+                                      std::memory_order_relaxed);
+  m_openTelemData.playingAfter.store(snap.playingAfter,
+                                     std::memory_order_relaxed);
   m_openTelemData.valid.store(snap.valid, std::memory_order_relaxed);
   m_openTelemSeq.store(seq + 2, std::memory_order_release);
 }
 
-OpenTransitionSnapshot DecoderWorker::readOpenTransitionSnapshot() const noexcept {
+OpenTransitionSnapshot
+DecoderWorker::readOpenTransitionSnapshot() const noexcept {
   OpenTransitionSnapshot snap{};
   for (int attempt = 0; attempt < 64; ++attempt) {
     const uint64_t s1 = m_openTelemSeq.load(std::memory_order_acquire);
@@ -95,34 +118,57 @@ OpenTransitionSnapshot DecoderWorker::readOpenTransitionSnapshot() const noexcep
     }
     snap.openSeq = m_openTelemData.openSeq.load(std::memory_order_relaxed);
     snap.requestId = m_openTelemData.requestId.load(std::memory_order_relaxed);
-    snap.openRequestedNs = m_openTelemData.openRequestedNs.load(std::memory_order_relaxed);
-    snap.cmdNotifiedNs = m_openTelemData.cmdNotifiedNs.load(std::memory_order_relaxed);
-    snap.workerWokeNs = m_openTelemData.workerWokeNs.load(std::memory_order_relaxed);
-    snap.openProcessStartNs = m_openTelemData.openProcessStartNs.load(std::memory_order_relaxed);
-    snap.decoderOpenStartNs = m_openTelemData.decoderOpenStartNs.load(std::memory_order_relaxed);
-    snap.decoderOpenEndNs = m_openTelemData.decoderOpenEndNs.load(std::memory_order_relaxed);
-    snap.stateCommitStartNs = m_openTelemData.stateCommitStartNs.load(std::memory_order_relaxed);
-    snap.ringResetNs = m_openTelemData.ringResetNs.load(std::memory_order_relaxed);
-    snap.eofClearedNs = m_openTelemData.eofClearedNs.load(std::memory_order_relaxed);
-    snap.resamplerConfigStartNs = m_openTelemData.resamplerConfigStartNs.load(std::memory_order_relaxed);
-    snap.resamplerConfigEndNs = m_openTelemData.resamplerConfigEndNs.load(std::memory_order_relaxed);
-    snap.playingClearedNs = m_openTelemData.playingClearedNs.load(std::memory_order_relaxed);
-    snap.stateCommitEndNs = m_openTelemData.stateCommitEndNs.load(std::memory_order_relaxed);
-    snap.prefillStartNs = m_openTelemData.prefillStartNs.load(std::memory_order_relaxed);
-    snap.firstPcmSupplyNs = m_openTelemData.firstPcmSupplyNs.load(std::memory_order_relaxed);
-    snap.prefillEndNs = m_openTelemData.prefillEndNs.load(std::memory_order_relaxed);
-    snap.openCompleteNs = m_openTelemData.openCompleteNs.load(std::memory_order_relaxed);
-    snap.prefillInputFrames = m_openTelemData.prefillInputFrames.load(std::memory_order_relaxed);
-    snap.prefillRingAvailAfter = m_openTelemData.prefillRingAvailAfter.load(std::memory_order_relaxed);
+    snap.openRequestedNs =
+        m_openTelemData.openRequestedNs.load(std::memory_order_relaxed);
+    snap.cmdNotifiedNs =
+        m_openTelemData.cmdNotifiedNs.load(std::memory_order_relaxed);
+    snap.workerWokeNs =
+        m_openTelemData.workerWokeNs.load(std::memory_order_relaxed);
+    snap.openProcessStartNs =
+        m_openTelemData.openProcessStartNs.load(std::memory_order_relaxed);
+    snap.decoderOpenStartNs =
+        m_openTelemData.decoderOpenStartNs.load(std::memory_order_relaxed);
+    snap.decoderOpenEndNs =
+        m_openTelemData.decoderOpenEndNs.load(std::memory_order_relaxed);
+    snap.stateCommitStartNs =
+        m_openTelemData.stateCommitStartNs.load(std::memory_order_relaxed);
+    snap.ringResetNs =
+        m_openTelemData.ringResetNs.load(std::memory_order_relaxed);
+    snap.eofClearedNs =
+        m_openTelemData.eofClearedNs.load(std::memory_order_relaxed);
+    snap.resamplerConfigStartNs =
+        m_openTelemData.resamplerConfigStartNs.load(std::memory_order_relaxed);
+    snap.resamplerConfigEndNs =
+        m_openTelemData.resamplerConfigEndNs.load(std::memory_order_relaxed);
+    snap.playingClearedNs =
+        m_openTelemData.playingClearedNs.load(std::memory_order_relaxed);
+    snap.stateCommitEndNs =
+        m_openTelemData.stateCommitEndNs.load(std::memory_order_relaxed);
+    snap.prefillStartNs =
+        m_openTelemData.prefillStartNs.load(std::memory_order_relaxed);
+    snap.firstPcmSupplyNs =
+        m_openTelemData.firstPcmSupplyNs.load(std::memory_order_relaxed);
+    snap.prefillEndNs =
+        m_openTelemData.prefillEndNs.load(std::memory_order_relaxed);
+    snap.openCompleteNs =
+        m_openTelemData.openCompleteNs.load(std::memory_order_relaxed);
+    snap.prefillInputFrames =
+        m_openTelemData.prefillInputFrames.load(std::memory_order_relaxed);
+    snap.prefillRingAvailAfter =
+        m_openTelemData.prefillRingAvailAfter.load(std::memory_order_relaxed);
     snap.eofBefore = m_openTelemData.eofBefore.load(std::memory_order_relaxed);
     snap.eofAfter = m_openTelemData.eofAfter.load(std::memory_order_relaxed);
-    snap.playingBefore = m_openTelemData.playingBefore.load(std::memory_order_relaxed);
-    snap.playingAfter = m_openTelemData.playingAfter.load(std::memory_order_relaxed);
+    snap.playingBefore =
+        m_openTelemData.playingBefore.load(std::memory_order_relaxed);
+    snap.playingAfter =
+        m_openTelemData.playingAfter.load(std::memory_order_relaxed);
     snap.valid = m_openTelemData.valid.load(std::memory_order_relaxed);
     const uint64_t s2 = m_openTelemSeq.load(std::memory_order_acquire);
     if (s1 == s2) {
-      const int64_t playNs = m_lastPlayRequestedNs.load(std::memory_order_acquire);
-      const uint64_t playReqId = m_lastPlayRequestId.load(std::memory_order_acquire);
+      const int64_t playNs =
+          m_lastPlayRequestedNs.load(std::memory_order_acquire);
+      const uint64_t playReqId =
+          m_lastPlayRequestId.load(std::memory_order_acquire);
       if (snap.valid && playReqId == snap.requestId && playNs > 0) {
         snap.playRequestedNs = playNs;
       }
@@ -135,17 +181,28 @@ OpenTransitionSnapshot DecoderWorker::readOpenTransitionSnapshot() const noexcep
 void DecoderWorker::publishDecodePerf(const DecodePerfStats &stats) noexcept {
   const uint64_t seq = m_perfSeq.load(std::memory_order_relaxed);
   m_perfSeq.store(seq + 1, std::memory_order_release);
-  m_perfData.lastChunkTotalNs.store(stats.lastChunkTotalNs, std::memory_order_relaxed);
-  m_perfData.maxChunkTotalNs.store(stats.maxChunkTotalNs, std::memory_order_relaxed);
-  m_perfData.lastReadFramesNs.store(stats.lastReadFramesNs, std::memory_order_relaxed);
-  m_perfData.maxReadFramesNs.store(stats.maxReadFramesNs, std::memory_order_relaxed);
-  m_perfData.lastFileReadPacketNs.store(stats.lastFileReadPacketNs, std::memory_order_relaxed);
-  m_perfData.maxFileReadPacketNs.store(stats.maxFileReadPacketNs, std::memory_order_relaxed);
-  m_perfData.lastResampleNs.store(stats.lastResampleNs, std::memory_order_relaxed);
-  m_perfData.maxResampleNs.store(stats.maxResampleNs, std::memory_order_relaxed);
-  m_perfData.lastWorkerIterIntervalNs.store(stats.lastWorkerIterIntervalNs, std::memory_order_relaxed);
-  m_perfData.maxWorkerIterIntervalNs.store(stats.maxWorkerIterIntervalNs, std::memory_order_relaxed);
-  m_perfData.totalChunksDecoded.store(stats.totalChunksDecoded, std::memory_order_relaxed);
+  m_perfData.lastChunkTotalNs.store(stats.lastChunkTotalNs,
+                                    std::memory_order_relaxed);
+  m_perfData.maxChunkTotalNs.store(stats.maxChunkTotalNs,
+                                   std::memory_order_relaxed);
+  m_perfData.lastReadFramesNs.store(stats.lastReadFramesNs,
+                                    std::memory_order_relaxed);
+  m_perfData.maxReadFramesNs.store(stats.maxReadFramesNs,
+                                   std::memory_order_relaxed);
+  m_perfData.lastFileReadPacketNs.store(stats.lastFileReadPacketNs,
+                                        std::memory_order_relaxed);
+  m_perfData.maxFileReadPacketNs.store(stats.maxFileReadPacketNs,
+                                       std::memory_order_relaxed);
+  m_perfData.lastResampleNs.store(stats.lastResampleNs,
+                                  std::memory_order_relaxed);
+  m_perfData.maxResampleNs.store(stats.maxResampleNs,
+                                 std::memory_order_relaxed);
+  m_perfData.lastWorkerIterIntervalNs.store(stats.lastWorkerIterIntervalNs,
+                                            std::memory_order_relaxed);
+  m_perfData.maxWorkerIterIntervalNs.store(stats.maxWorkerIterIntervalNs,
+                                           std::memory_order_relaxed);
+  m_perfData.totalChunksDecoded.store(stats.totalChunksDecoded,
+                                      std::memory_order_relaxed);
   m_perfSeq.store(seq + 2, std::memory_order_release);
 }
 
@@ -156,17 +213,28 @@ DecodePerfStats DecoderWorker::readDecodePerfStats() const noexcept {
     if ((s1 & 1ULL) != 0ULL) {
       continue;
     }
-    stats.lastChunkTotalNs = m_perfData.lastChunkTotalNs.load(std::memory_order_relaxed);
-    stats.maxChunkTotalNs = m_perfData.maxChunkTotalNs.load(std::memory_order_relaxed);
-    stats.lastReadFramesNs = m_perfData.lastReadFramesNs.load(std::memory_order_relaxed);
-    stats.maxReadFramesNs = m_perfData.maxReadFramesNs.load(std::memory_order_relaxed);
-    stats.lastFileReadPacketNs = m_perfData.lastFileReadPacketNs.load(std::memory_order_relaxed);
-    stats.maxFileReadPacketNs = m_perfData.maxFileReadPacketNs.load(std::memory_order_relaxed);
-    stats.lastResampleNs = m_perfData.lastResampleNs.load(std::memory_order_relaxed);
-    stats.maxResampleNs = m_perfData.maxResampleNs.load(std::memory_order_relaxed);
-    stats.lastWorkerIterIntervalNs = m_perfData.lastWorkerIterIntervalNs.load(std::memory_order_relaxed);
-    stats.maxWorkerIterIntervalNs = m_perfData.maxWorkerIterIntervalNs.load(std::memory_order_relaxed);
-    stats.totalChunksDecoded = m_perfData.totalChunksDecoded.load(std::memory_order_relaxed);
+    stats.lastChunkTotalNs =
+        m_perfData.lastChunkTotalNs.load(std::memory_order_relaxed);
+    stats.maxChunkTotalNs =
+        m_perfData.maxChunkTotalNs.load(std::memory_order_relaxed);
+    stats.lastReadFramesNs =
+        m_perfData.lastReadFramesNs.load(std::memory_order_relaxed);
+    stats.maxReadFramesNs =
+        m_perfData.maxReadFramesNs.load(std::memory_order_relaxed);
+    stats.lastFileReadPacketNs =
+        m_perfData.lastFileReadPacketNs.load(std::memory_order_relaxed);
+    stats.maxFileReadPacketNs =
+        m_perfData.maxFileReadPacketNs.load(std::memory_order_relaxed);
+    stats.lastResampleNs =
+        m_perfData.lastResampleNs.load(std::memory_order_relaxed);
+    stats.maxResampleNs =
+        m_perfData.maxResampleNs.load(std::memory_order_relaxed);
+    stats.lastWorkerIterIntervalNs =
+        m_perfData.lastWorkerIterIntervalNs.load(std::memory_order_relaxed);
+    stats.maxWorkerIterIntervalNs =
+        m_perfData.maxWorkerIterIntervalNs.load(std::memory_order_relaxed);
+    stats.totalChunksDecoded =
+        m_perfData.totalChunksDecoded.load(std::memory_order_relaxed);
     const uint64_t s2 = m_perfSeq.load(std::memory_order_acquire);
     if (s1 == s2) {
       return stats;
@@ -394,8 +462,9 @@ void DecoderWorker::closeTrack() {
 void DecoderWorker::play() noexcept {
   {
     std::lock_guard<std::mutex> lock(m_cmdMutex);
-    m_lastPlayRequestId.store(m_committedRequestId.load(std::memory_order_acquire),
-                              std::memory_order_release);
+    m_lastPlayRequestId.store(
+        m_committedRequestId.load(std::memory_order_acquire),
+        std::memory_order_release);
     m_lastPlayRequestedNs.store(steadyNowNs(), std::memory_order_release);
     m_isPlaying.store(true, std::memory_order_release);
     WorkerCommand cmd;
@@ -498,9 +567,9 @@ SeekResult DecoderWorker::seekWithResult(int64_t targetFrame) noexcept {
   }
 
   // Wait for worker to process seek and prime buffer. Every exit path of
-  // WorkerCommandType::Seek publishes m_seekCompleted = seq (including EOF/error);
-  // never short-circuit on m_isEof because pre-decoding a short track can reach
-  // EOF before this seek command is even dequeued.
+  // WorkerCommandType::Seek publishes m_seekCompleted = seq (including
+  // EOF/error); never short-circuit on m_isEof because pre-decoding a short
+  // track can reach EOF before this seek command is even dequeued.
   auto start = std::chrono::steady_clock::now();
   while (m_seekCompleted.load(std::memory_order_acquire) < seq &&
          m_running.load(std::memory_order_acquire)) {
@@ -511,8 +580,7 @@ SeekResult DecoderWorker::seekWithResult(int64_t targetFrame) noexcept {
       break;
     }
   }
-  const bool timedOut =
-      (m_seekCompleted.load(std::memory_order_acquire) < seq);
+  const bool timedOut = (m_seekCompleted.load(std::memory_order_acquire) < seq);
 
   if (timedOut) {
     res.success = false;
@@ -581,9 +649,10 @@ size_t DecoderWorker::readAudioBlock(double *outLeft, double *outRight,
           m_eofDeliveredEpoch.load(std::memory_order_relaxed) != epoch) {
         m_eofDeliveredEpoch.store(epoch, std::memory_order_release);
         m_eofRequestId.store(reqId, std::memory_order_release);
-        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::system_clock::now().time_since_epoch())
-                               .count();
+        const auto nowMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count();
         m_eofEmittedTimestampMs.store(nowMs, std::memory_order_release);
         m_eofDelivered.store(true, std::memory_order_release);
       }
@@ -597,7 +666,8 @@ size_t DecoderWorker::readAudioBlock(double *outLeft, double *outRight,
         slot.steadyNs = steadyNowNs();
         slot.underrunTotal = newTotal;
         slot.requestId = reqId;
-        slot.activeRequestId = m_activeRequestId.load(std::memory_order_acquire);
+        slot.activeRequestId =
+            m_activeRequestId.load(std::memory_order_acquire);
         slot.openSeq = m_openSeqCounter.load(std::memory_order_acquire);
         slot.eofEpoch = epoch;
         slot.ringCapacityFrames = m_ringBuffer.capacity();
@@ -765,13 +835,15 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
       break;
     }
 
-    const uint64_t openSeq = m_openSeqCounter.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const uint64_t openSeq =
+        m_openSeqCounter.fetch_add(1, std::memory_order_acq_rel) + 1;
     const int64_t savedWorkerWokeNs = m_workerOpenTelem.workerWokeNs;
     m_workerOpenTelem = OpenTransitionSnapshot{};
     m_workerOpenTelem.openSeq = openSeq;
     m_workerOpenTelem.requestId = cmd.requestId;
     m_workerOpenTelem.openRequestedNs = cmd.requestedNs;
-    m_workerOpenTelem.cmdNotifiedNs = m_lastCmdNotifiedNs.load(std::memory_order_acquire);
+    m_workerOpenTelem.cmdNotifiedNs =
+        m_lastCmdNotifiedNs.load(std::memory_order_acquire);
     m_workerOpenTelem.workerWokeNs = savedWorkerWokeNs;
     m_workerOpenTelem.openProcessStartNs = steadyNowNs();
     m_openPhase.store(static_cast<uint8_t>(OpenTransitionPhase::DecoderOpening),
@@ -807,12 +879,14 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
         if (cmd.requestId != 0 &&
             cmd.requestId ==
                 m_activeRequestId.load(std::memory_order_acquire)) {
-          m_openPhase.store(static_cast<uint8_t>(OpenTransitionPhase::StateCommitStart),
-                            std::memory_order_release);
+          m_openPhase.store(
+              static_cast<uint8_t>(OpenTransitionPhase::StateCommitStart),
+              std::memory_order_release);
           m_workerOpenTelem.stateCommitStartNs = steadyNowNs();
           StateTransitionGuard transitionGuard(m_stateTransitionSeq);
 
-          m_workerOpenTelem.playingBefore = m_isPlaying.load(std::memory_order_relaxed);
+          m_workerOpenTelem.playingBefore =
+              m_isPlaying.load(std::memory_order_relaxed);
           m_isPlaying.store(false, std::memory_order_release);
           m_workerOpenTelem.playingAfter = false;
           m_workerOpenTelem.playingClearedNs = steadyNowNs();
@@ -831,7 +905,8 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
           m_workerOpenTelem.eofAfter = false;
           m_workerOpenTelem.eofClearedNs = steadyNowNs();
           m_openPhase.store(
-              static_cast<uint8_t>(OpenTransitionPhase::AfterEofClearedBeforePlayCleared),
+              static_cast<uint8_t>(
+                  OpenTransitionPhase::AfterEofClearedBeforePlayCleared),
               std::memory_order_release);
 
           m_eofDelivered.store(false, std::memory_order_release);
@@ -861,15 +936,16 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
               static_cast<int64_t>(std::max<int64_t>(0, info.totalFrames)),
               std::memory_order_release);
           m_graphRate.store(cmd.graphRate, std::memory_order_release);
-          m_activeGraphRate.store(
-              m_resampler.isBypass() ? info.sampleRate : cmd.graphRate,
-              std::memory_order_release);
+          m_activeGraphRate.store(m_resampler.isBypass() ? info.sampleRate
+                                                         : cmd.graphRate,
+                                  std::memory_order_release);
           m_playheadAnchorFrame.store(0, std::memory_order_release);
           m_graphFramesConsumed.store(0, std::memory_order_release);
           m_playhead.store(0, std::memory_order_release);
           m_isOpen.store(true, std::memory_order_release);
-          m_openPhase.store(static_cast<uint8_t>(OpenTransitionPhase::AfterPlayCleared),
-                            std::memory_order_release);
+          m_openPhase.store(
+              static_cast<uint8_t>(OpenTransitionPhase::AfterPlayCleared),
+              std::memory_order_release);
 
           m_committedRequestId.store(cmd.requestId, std::memory_order_release);
           m_lastOpenStatus.store(OpenStatus::Success,
@@ -946,13 +1022,15 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
       break;
     }
 
-    const uint64_t openSeq = m_openSeqCounter.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const uint64_t openSeq =
+        m_openSeqCounter.fetch_add(1, std::memory_order_acq_rel) + 1;
     const int64_t savedWorkerWokeNs = m_workerOpenTelem.workerWokeNs;
     m_workerOpenTelem = OpenTransitionSnapshot{};
     m_workerOpenTelem.openSeq = openSeq;
     m_workerOpenTelem.requestId = cmd.requestId;
     m_workerOpenTelem.openRequestedNs = cmd.requestedNs;
-    m_workerOpenTelem.cmdNotifiedNs = m_lastCmdNotifiedNs.load(std::memory_order_acquire);
+    m_workerOpenTelem.cmdNotifiedNs =
+        m_lastCmdNotifiedNs.load(std::memory_order_acquire);
     m_workerOpenTelem.workerWokeNs = savedWorkerWokeNs;
     m_workerOpenTelem.openProcessStartNs = steadyNowNs();
     m_openPhase.store(static_cast<uint8_t>(OpenTransitionPhase::DecoderOpening),
@@ -998,12 +1076,14 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
       std::lock_guard<std::mutex> lock(m_trackMutex);
       if (cmd.requestId != 0 &&
           cmd.requestId == m_activeRequestId.load(std::memory_order_acquire)) {
-        m_openPhase.store(static_cast<uint8_t>(OpenTransitionPhase::StateCommitStart),
-                          std::memory_order_release);
+        m_openPhase.store(
+            static_cast<uint8_t>(OpenTransitionPhase::StateCommitStart),
+            std::memory_order_release);
         m_workerOpenTelem.stateCommitStartNs = steadyNowNs();
         StateTransitionGuard transitionGuard(m_stateTransitionSeq);
 
-        m_workerOpenTelem.playingBefore = m_isPlaying.load(std::memory_order_relaxed);
+        m_workerOpenTelem.playingBefore =
+            m_isPlaying.load(std::memory_order_relaxed);
         m_isPlaying.store(false, std::memory_order_release);
         m_workerOpenTelem.playingAfter = false;
         m_workerOpenTelem.playingClearedNs = steadyNowNs();
@@ -1021,7 +1101,8 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
         m_workerOpenTelem.eofAfter = false;
         m_workerOpenTelem.eofClearedNs = steadyNowNs();
         m_openPhase.store(
-            static_cast<uint8_t>(OpenTransitionPhase::AfterEofClearedBeforePlayCleared),
+            static_cast<uint8_t>(
+                OpenTransitionPhase::AfterEofClearedBeforePlayCleared),
             std::memory_order_release);
 
         m_eofDelivered.store(false, std::memory_order_release);
@@ -1051,8 +1132,9 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
         m_graphFramesConsumed.store(0, std::memory_order_release);
         m_playhead.store(0, std::memory_order_release);
         m_isOpen.store(true, std::memory_order_release);
-        m_openPhase.store(static_cast<uint8_t>(OpenTransitionPhase::AfterPlayCleared),
-                          std::memory_order_release);
+        m_openPhase.store(
+            static_cast<uint8_t>(OpenTransitionPhase::AfterPlayCleared),
+            std::memory_order_release);
 
         m_committedRequestId.store(cmd.requestId, std::memory_order_release);
         m_lastOpenStatus.store(OpenStatus::Success, std::memory_order_release);
@@ -1251,7 +1333,8 @@ void DecoderWorker::processCommand(const WorkerCommand &cmd) {
           m_isEof.store(false, std::memory_order_release);
           m_eofDelivered.store(false, std::memory_order_release);
           m_eofEpoch.fetch_add(1, std::memory_order_acq_rel);
-          const int64_t resumeFrame = std::max<int64_t>(0, m_playhead.load(std::memory_order_acquire));
+          const int64_t resumeFrame =
+              std::max<int64_t>(0, m_playhead.load(std::memory_order_acquire));
           m_playheadAnchorFrame.store(resumeFrame, std::memory_order_release);
           m_graphFramesConsumed.store(0, std::memory_order_release);
           m_playhead.store(resumeFrame, std::memory_order_release);
@@ -1462,7 +1545,8 @@ void DecoderWorker::doDecodeChunk() {
   recordChunkEnd();
 }
 
-void DecoderWorker::simulateMidStreamDecodeErrorForTesting(const std::string& msg) {
+void DecoderWorker::simulateMidStreamDecodeErrorForTesting(
+    const std::string &msg) {
   {
     std::lock_guard<std::mutex> lock(m_trackMutex);
     m_lastDecodeErrorMessage = msg;
@@ -1483,10 +1567,12 @@ std::string DecoderWorker::lastOpenError() const {
 
 void DecoderWorker::reloadMetadata() {
   std::lock_guard<std::mutex> lock(m_trackMutex);
-  if (m_trackInfo.path.empty() || m_isSynthetic.load(std::memory_order_acquire)) {
+  if (m_trackInfo.path.empty() ||
+      m_isSynthetic.load(std::memory_order_acquire)) {
     return;
   }
-  metadata::TrackMetadata updated = metadata::MetadataReader::parseTags(m_trackInfo.path);
+  metadata::TrackMetadata updated =
+      metadata::MetadataReader::parseTags(m_trackInfo.path);
   if (updated.sampleRate <= 0.0 && m_trackInfo.sampleRate > 0.0) {
     updated.sampleRate = m_trackInfo.sampleRate;
   }
@@ -1496,8 +1582,10 @@ void DecoderWorker::reloadMetadata() {
   if (updated.totalFrames == 0 && m_trackInfo.totalFrames > 0) {
     updated.totalFrames = m_trackInfo.totalFrames;
   }
-  if (updated.durationSeconds <= 0.0 && m_trackInfo.sampleRate > 0.0 && m_trackInfo.totalFrames > 0) {
-    updated.durationSeconds = static_cast<double>(m_trackInfo.totalFrames) / m_trackInfo.sampleRate;
+  if (updated.durationSeconds <= 0.0 && m_trackInfo.sampleRate > 0.0 &&
+      m_trackInfo.totalFrames > 0) {
+    updated.durationSeconds =
+        static_cast<double>(m_trackInfo.totalFrames) / m_trackInfo.sampleRate;
   }
   if (updated.codecName.empty() && m_metadata) {
     updated.codecName = m_metadata->codecName;

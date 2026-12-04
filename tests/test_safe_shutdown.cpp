@@ -51,7 +51,8 @@ QByteArray sha256OfFile(const QString &path) {
   if (!f.open(QIODevice::ReadOnly)) {
     return {};
   }
-  return QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256).toHex();
+  return QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256)
+      .toHex();
 }
 
 } // namespace
@@ -84,14 +85,16 @@ private:
   QString m_activeDbPath;
 };
 
-QString TestSafeShutdown::createTestWav(const QString &path, double durationSec) {
+QString TestSafeShutdown::createTestWav(const QString &path,
+                                        double durationSec) {
   QProcess ff;
-  ff.start(QStringLiteral("ffmpeg"),
-           {QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("lavfi"),
-            QStringLiteral("-i"),
-            QString("sine=frequency=440:duration=%1").arg(durationSec, 0, 'f', 2),
-            QStringLiteral("-ar"), QStringLiteral("48000"),
-            QStringLiteral("-ac"), QStringLiteral("2"), path});
+  ff.start(
+      QStringLiteral("ffmpeg"),
+      {QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("lavfi"),
+       QStringLiteral("-i"),
+       QString("sine=frequency=440:duration=%1").arg(durationSec, 0, 'f', 2),
+       QStringLiteral("-ar"), QStringLiteral("48000"), QStringLiteral("-ac"),
+       QStringLiteral("2"), path});
   if (!ff.waitForFinished(10000) || ff.exitCode() != 0) {
     return {};
   }
@@ -185,8 +188,8 @@ void TestSafeShutdown::testQmlTopBarAndModalCompilationAndLayout() {
 
   QQmlComponent topBarComp(
       m_qmlEngine.get(),
-      QUrl::fromLocalFile(
-          QStringLiteral(DESK32_SOURCE_DIR "/qml/components/TopConsoleBar.qml")));
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR
+                                         "/qml/components/TopConsoleBar.qml")));
   std::unique_ptr<QObject> topBarObj(topBarComp.create());
   QVERIFY(topBarObj != nullptr);
   auto *topBarItem = qobject_cast<QQuickItem *>(topBarObj.get());
@@ -195,7 +198,8 @@ void TestSafeShutdown::testQmlTopBarAndModalCompilationAndLayout() {
   topBarItem->setHeight(56);
   QCoreApplication::processEvents();
 
-  auto *exitBtn = topBarObj->findChild<QQuickItem *>(QStringLiteral("safeExitButton"));
+  auto *exitBtn =
+      topBarObj->findChild<QQuickItem *>(QStringLiteral("safeExitButton"));
   QVERIFY(exitBtn != nullptr);
   QVERIFY(exitBtn->property("enabled").toBool());
   QVERIFY(exitBtn->implicitWidth() >= 80.0);
@@ -209,7 +213,8 @@ void TestSafeShutdown::testNormalAndPlayingShutdownFadeLogAndLockRelease() {
   auto &ctrl = EngineController::instance();
   auto &sc = ShutdownController::instance();
 
-  // Open a workspace so we verify exclusive flock release & unchanged permissions
+  // Open a workspace so we verify exclusive flock release & unchanged
+  // permissions
   const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_lock_test");
   QVERIFY(QDir().mkpath(wsDir));
   QString wsErr;
@@ -232,9 +237,11 @@ void TestSafeShutdown::testNormalAndPlayingShutdownFadeLogAndLockRelease() {
   ctrl.play(QStringLiteral("A"));
   QVERIFY(ctrl.isAnyDeckPlaying());
 
-  // Request shutdown -> State 3 ConfirmNormal with playbackActiveAtPrompt == true
+  // Request shutdown -> State 3 ConfirmNormal with playbackActiveAtPrompt ==
+  // true
   sc.requestShutdown(QStringLiteral("ui_button"));
-  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmNormal));
+  QCOMPARE(sc.phase(),
+           static_cast<int>(ShutdownController::ShutdownPhase::ConfirmNormal));
   QVERIFY(sc.isDialogOpen());
   QVERIFY(sc.playbackActiveAtPrompt());
   QVERIFY(!sc.isShuttingDown());
@@ -265,8 +272,10 @@ void TestSafeShutdown::testNormalAndPlayingShutdownFadeLogAndLockRelease() {
   QCOMPARE(wsStatAfter.st_gid, wsStatBefore.st_gid);
 
   // Verify another process / fd can acquire flock immediately (no lock leak)
-  const QString lockFilePath = wsDir + QStringLiteral("/.desk32/workspace.lock");
-  const int probeFd = ::open(lockFilePath.toUtf8().constData(), O_RDWR | O_CLOEXEC);
+  const QString lockFilePath =
+      wsDir + QStringLiteral("/.desk32/workspace.lock");
+  const int probeFd =
+      ::open(lockFilePath.toUtf8().constData(), O_RDWR | O_CLOEXEC);
   QVERIFY(probeFd >= 0);
   QCOMPARE(::flock(probeFd, LOCK_EX | LOCK_NB), 0);
   ::flock(probeFd, LOCK_UN);
@@ -310,7 +319,8 @@ void TestSafeShutdown::testDirectModeShutdownFade() {
   QVERIFY(deckA->loadTrack(synInfo, 48000.0));
   ctrl.play(QStringLiteral("A"));
 
-  // Engage shutdown mute and render blocks in Direct Mode; amplitude must ramp to 0
+  // Engage shutdown mute and render blocks in Direct Mode; amplitude must ramp
+  // to 0
   ctrl.beginAudioFadeOutForShutdown();
   std::vector<float> buf(4096 * 2, 0.0f);
   ctrl.renderOfflineBlock(buf.data(), 4096);
@@ -318,7 +328,8 @@ void TestSafeShutdown::testDirectModeShutdownFade() {
   for (size_t i = 4000 * 2; i < buf.size(); ++i) {
     tailPeak = std::max(tailPeak, std::abs(buf[i]));
   }
-  QVERIFY2(tailPeak < 1e-4f, "Direct Mode output must fade smoothly to silence on shutdown");
+  QVERIFY2(tailPeak < 1e-4f,
+           "Direct Mode output must fade smoothly to silence on shutdown");
 }
 
 void TestSafeShutdown::testReentrancyAndWindowCloseInterception() {
@@ -327,18 +338,21 @@ void TestSafeShutdown::testReentrancyAndWindowCloseInterception() {
 
   QSignalSpy stateSpy(&sc, &ShutdownController::stateChanged);
   sc.requestShutdown(QStringLiteral("window_close"));
-  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmNormal));
+  QCOMPARE(sc.phase(),
+           static_cast<int>(ShutdownController::ShutdownPhase::ConfirmNormal));
   QCOMPARE(stateSpy.count(), 1);
   QVERIFY(!sc.allowWindowClose());
 
-  // Pressing EXIT or Ctrl+Q repeatedly while dialog is open must not duplicate dialogs
+  // Pressing EXIT or Ctrl+Q repeatedly while dialog is open must not duplicate
+  // dialogs
   sc.requestShutdown(QStringLiteral("ui_button"));
   sc.requestShutdown(QStringLiteral("shortcut_ctrl_q"));
   QCOMPARE(stateSpy.count(), 1);
   QCOMPARE(sc.shutdownReason(), QStringLiteral("window_close"));
 
   sc.cancelShutdownRequest();
-  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::Idle));
+  QCOMPARE(sc.phase(),
+           static_cast<int>(ShutdownController::ShutdownPhase::Idle));
 
   QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
   sc.requestShutdown(QStringLiteral("shortcut_ctrl_q"));
@@ -356,10 +370,12 @@ void TestSafeShutdown::testRenderInProgressAbortAndRollback() {
   auto &sc = ShutdownController::instance();
 
   const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_render_abort");
-  const QString srcDir = m_tempDir->path() + QStringLiteral("/src_render_abort");
+  const QString srcDir =
+      m_tempDir->path() + QStringLiteral("/src_render_abort");
   QVERIFY(QDir().mkpath(wsDir));
   QVERIFY(QDir().mkpath(srcDir));
-  const QString origWav = createTestWav(srcDir + QStringLiteral("/master.wav"), 3.0);
+  const QString origWav =
+      createTestWav(srcDir + QStringLiteral("/master.wav"), 3.0);
   QVERIFY(!origWav.isEmpty());
   const QByteArray origHash = sha256OfFile(origWav);
 
@@ -376,7 +392,9 @@ void TestSafeShutdown::testRenderInProgressAbortAndRollback() {
 
   // Request shutdown -> State 2 ConfirmCancellable
   sc.requestShutdown(QStringLiteral("ui_button"));
-  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmCancellable));
+  QCOMPARE(
+      sc.phase(),
+      static_cast<int>(ShutdownController::ShutdownPhase::ConfirmCancellable));
   QVERIFY(sc.renderActiveAtPrompt());
 
   QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
@@ -387,13 +405,14 @@ void TestSafeShutdown::testRenderInProgressAbortAndRollback() {
   QCOMPARE(sha256OfFile(origWav), origHash);
 
   // No staging dirs or partial render output directories left inside workspace
-  const QStringList leftEntries = QDir(wsDir).entryList(
-      QDir::Dirs | QDir::NoDotAndDotDot);
+  const QStringList leftEntries =
+      QDir(wsDir).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
   for (const QString &entry : leftEntries) {
     QVERIFY2(!entry.startsWith(QStringLiteral(".desk32_staging_")),
              qPrintable("Staging dir left behind: " + entry));
-    QVERIFY2(!entry.contains(QStringLiteral("master")),
-             qPrintable("Aborted render output dir should not exist: " + entry));
+    QVERIFY2(
+        !entry.contains(QStringLiteral("master")),
+        qPrintable("Aborted render output dir should not exist: " + entry));
   }
 }
 
@@ -403,12 +422,12 @@ void TestSafeShutdown::testFolderImportAbortDiscardsTempAndKeepsCommitted() {
   auto &sc = ShutdownController::instance();
 
   const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_import_abort");
-  const QString srcDir = m_tempDir->path() + QStringLiteral("/src_import_folder");
+  const QString srcDir =
+      m_tempDir->path() + QStringLiteral("/src_import_folder");
   QVERIFY(QDir().mkpath(wsDir));
   QVERIFY(QDir().mkpath(srcDir));
   for (int i = 1; i <= 6; ++i) {
-    QVERIFY(!createTestWav(
-                 srcDir + QStringLiteral("/track_%1.wav").arg(i), 0.2)
+    QVERIFY(!createTestWav(srcDir + QStringLiteral("/track_%1.wav").arg(i), 0.2)
                  .isEmpty());
   }
 
@@ -419,7 +438,9 @@ void TestSafeShutdown::testFolderImportAbortDiscardsTempAndKeepsCommitted() {
   QVERIFY(ws.isFolderImportInProgress());
 
   sc.requestShutdown(QStringLiteral("ui_button"));
-  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmCancellable));
+  QCOMPARE(
+      sc.phase(),
+      static_cast<int>(ShutdownController::ShutdownPhase::ConfirmCancellable));
   QVERIFY(sc.folderImportActiveAtPrompt());
 
   QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
@@ -445,18 +466,22 @@ void TestSafeShutdown::testAtomicWorkspaceOpWaitAndAutoExit() {
 
   // State 1: warning dialog (cannot force-abort)
   sc.requestShutdown(QStringLiteral("ui_button"));
-  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmAtomic));
+  QCOMPARE(sc.phase(),
+           static_cast<int>(ShutdownController::ShutdownPhase::ConfirmAtomic));
   QCOMPARE(sc.activeAtomicOperation(), QStringLiteral("Rollback"));
 
   sc.confirmWaitForAtomicAndExit();
-  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::WaitingForAtomic));
+  QCOMPARE(
+      sc.phase(),
+      static_cast<int>(ShutdownController::ShutdownPhase::WaitingForAtomic));
   QVERIFY(sc.isWaitingForAtomic());
   QVERIFY(!sc.isShuttingDown());
 
   // Wait past extreme hang threshold (80ms for test) -> ExtremeAtomicHangPrompt
   QTRY_COMPARE_WITH_TIMEOUT(
       sc.phase(),
-      static_cast<int>(ShutdownController::ShutdownPhase::ExtremeAtomicHangPrompt),
+      static_cast<int>(
+          ShutdownController::ShutdownPhase::ExtremeAtomicHangPrompt),
       1000);
   QVERIFY(sc.isForceExitOptionAvailable());
 

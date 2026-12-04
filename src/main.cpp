@@ -193,10 +193,11 @@ int main(int argc, char *argv[]) {
   if (ssIdx >= 0 && ssIdx + 1 < appArgs.size()) {
     screenshotPath = appArgs.at(ssIdx + 1);
   }
-  const bool offlineMode =
-      appArgs.contains(QStringLiteral("--offline")) || !screenshotPath.isEmpty();
+  const bool offlineMode = appArgs.contains(QStringLiteral("--offline")) ||
+                           !screenshotPath.isEmpty();
 
-  // Initialize Engine Controller & Subsystems (skip audio init during headless prototype screenshot)
+  // Initialize Engine Controller & Subsystems (skip audio init during headless
+  // prototype screenshot)
   if (!(prototypeMode && !screenshotPath.isEmpty())) {
     desk32::core::EngineController::instance().initialize(offlineMode);
     if (screenshotPath.isEmpty() && !prototypeMode &&
@@ -270,7 +271,8 @@ int main(int argc, char *argv[]) {
                   res.data(), &QQuickItemGrabResult::ready,
                   [res, screenshotPath]() {
                     const QImage img = res->image();
-                    const bool saved = !img.isNull() && img.save(screenshotPath);
+                    const bool saved =
+                        !img.isNull() && img.save(screenshotPath);
                     std::fprintf(stderr,
                                  "[desk32] grabToImage ready (%dx%d, ok=%d)\n",
                                  img.width(), img.height(), saved ? 1 : 0);
@@ -328,11 +330,13 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [screenshotPath, prototypeMode]() {
-    const bool skipPersistence = !screenshotPath.isEmpty() || prototypeMode;
-    desk32::core::ShutdownController::instance().handleAboutToQuitFallback(
-        skipPersistence);
-  });
+  QObject::connect(
+      &app, &QCoreApplication::aboutToQuit, &app,
+      [screenshotPath, prototypeMode]() {
+        const bool skipPersistence = !screenshotPath.isEmpty() || prototypeMode;
+        desk32::core::ShutdownController::instance().handleAboutToQuitFallback(
+            skipPersistence);
+      });
 
   if (!screenshotPath.isEmpty()) {
     std::fprintf(stderr, "[desk32] entering app.exec()\n");
