@@ -3289,6 +3289,22 @@ PRESERVE</source>
         <source>WS: READ-ONLY</source>
         <translation>WS: 読取専用</translation>
     </message>
+    <message>
+        <source>Safely exit application (Ctrl+Q)</source>
+        <translation>アプリケーションを安全に終了 (Ctrl+Q)</translation>
+    </message>
+    <message>
+        <source>Shutting down...</source>
+        <translation>終了中...</translation>
+    </message>
+    <message>
+        <source>Waiting...</source>
+        <translation>待機中...</translation>
+    </message>
+    <message>
+        <source>EXIT</source>
+        <translation>EXIT</translation>
+    </message>
 </context>
 <context>
     <name>WorkspacePanel</name>
@@ -4409,6 +4425,22 @@ PRESERVE</source>
         <source>Workspace (External): Copied or moved into the workspace externally</source>
         <translation>ワークスペース内（外部配置）: 外部操作によりコピーまたは移動された音源（来歴なし）</translation>
     </message>
+    <message>
+        <source>Rolling back workspace to %1...</source>
+        <translation>ワークスペースを %1 へロールバック中...</translation>
+    </message>
+    <message>
+        <source>Creating checkpoint...</source>
+        <translation>チェックポイントを作成中...</translation>
+    </message>
+    <message>
+        <source>Running garbage collection...</source>
+        <translation>ガベージコレクションを実行中...</translation>
+    </message>
+    <message>
+        <source>Importing folder into workspace...</source>
+        <translation>フォルダをワークスペースへ取り込み中...</translation>
+    </message>
 </context>
 <context>
     <name>desk32::core::EngineController</name>
@@ -4601,6 +4633,130 @@ PRESERVE</source>
     <message>
         <source>Cannot start album render: no renderable audio files found in &apos;%1&apos; (Error %2).</source>
         <translation>アルバムレンダーを開始できません: &apos;%1&apos; 内にレンダー可能な音声ファイルがありません（エラー %2）。</translation>
+    </message>
+</context>
+<context>
+    <name>SafeExitModal</name>
+    <message>
+        <source>WORKSPACE OPERATION IN PROGRESS</source>
+        <translation>ワークスペース処理が進行中です</translation>
+    </message>
+    <message>
+        <source>WAITING FOR WORKSPACE OPERATION</source>
+        <translation>ワークスペース処理の完了待機中</translation>
+    </message>
+    <message>
+        <source>ACTIVE JOB IN PROGRESS</source>
+        <translation>ジョブ実行中です</translation>
+    </message>
+    <message>
+        <source>EXIT DESK32</source>
+        <translation>Desk32 の終了</translation>
+    </message>
+    <message>
+        <source>SHUTTING DOWN</source>
+        <translation>終了処理中</translation>
+    </message>
+    <message>
+        <source>EXTENDED WORKSPACE WAIT</source>
+        <translation>ワークスペース処理の長時間待機</translation>
+    </message>
+    <message>
+        <source>A workspace operation is in progress. To protect data integrity, Desk32 will exit after the operation completes.</source>
+        <translation>ワークスペース処理が進行中です。データ保護のため処理完了後に終了します。</translation>
+    </message>
+    <message>
+        <source>Waiting for the active workspace operation to finish safely before exiting...</source>
+        <translation>データ保護のため、進行中のワークスペース処理が完了するまで待機しています...</translation>
+    </message>
+    <message>
+        <source>Render and folder import jobs are currently running. Abort them and exit safely?</source>
+        <translation>Render およびフォルダ取り込みが実行中です。中断して安全に終了しますか？</translation>
+    </message>
+    <message>
+        <source>A Render job is currently running. Abort it and exit safely?
+Newly created render output files will be rolled back completely.</source>
+        <translation>Render が実行中です。中断して安全に終了しますか？
+当該ジョブが新規作成した出力ファイルのみ完全にロールバックされます。</translation>
+    </message>
+    <message>
+        <source>A folder import is currently running. Abort it and exit safely?
+The current file&apos;s temporary copy will be discarded while already committed files are preserved.</source>
+        <translation>フォルダ一括取り込みが実行中です。中断して安全に終了しますか？
+現在のファイルの一時ファイルは破棄され、確定済みの取り込みは維持されます。</translation>
+    </message>
+    <message>
+        <source>Exit Desk32?
+Playback is currently active and will be stopped safely before exiting.</source>
+        <translation>Desk32 を終了しますか？
+再生を停止して終了します。</translation>
+    </message>
+    <message>
+        <source>Exit Desk32?</source>
+        <translation>Desk32 を終了しますか？</translation>
+    </message>
+    <message>
+        <source>Shutting down...</source>
+        <translation>終了中...</translation>
+    </message>
+    <message>
+        <source>The workspace operation is taking longer than expected. Continue waiting safely, or force exit?</source>
+        <translation>ワークスペース処理に通常より時間がかかっています。完了待機を続けますか、それとも強制終了しますか？</translation>
+    </message>
+    <message>
+        <source>Active operation: %1</source>
+        <translation>進行中の処理: %1</translation>
+    </message>
+    <message>
+        <source>Stopping audio streams, flushing operation logs, and releasing workspace locks...</source>
+        <translation>音声ストリームの停止、操作ログのフラッシュ、ワークスペースロックの解放を行っています...</translation>
+    </message>
+    <message>
+        <source>Cancel (Esc)</source>
+        <translation>キャンセル (Esc)</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>キャンセル（終了を取りやめる）</translation>
+    </message>
+    <message>
+        <source>Keep Waiting</source>
+        <translation>待機を続ける</translation>
+    </message>
+    <message>
+        <source>Wait &amp; Exit</source>
+        <translation>完了を待って終了</translation>
+    </message>
+    <message>
+        <source>Abort &amp; Exit</source>
+        <translation>中断して終了</translation>
+    </message>
+    <message>
+        <source>Force Exit</source>
+        <translation>強制終了</translation>
+    </message>
+    <message>
+        <source>Exit (Enter)</source>
+        <translation>終了 (Enter)</translation>
+    </message>
+</context>
+<context>
+    <name>desk32::core::ShutdownController</name>
+    <message>
+        <source>Waiting for workspace operation to complete...</source>
+        <translation>ワークスペース処理の完了を待機しています...</translation>
+    </message>
+    <message>
+        <source>Workspace operation is taking longer than expected.</source>
+        <translation>ワークスペース処理に時間がかかっています。</translation>
+    </message>
+    <message>
+        <source>Forcing exit...</source>
+        <translation>強制終了しています...</translation>
+    </message>
+    <message>
+        <source>Shutting down...</source>
+        <translation>終了中...</translation>
     </message>
 </context>
 </TS>

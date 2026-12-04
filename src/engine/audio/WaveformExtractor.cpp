@@ -204,11 +204,37 @@ WaveformExtractor::WaveformExtractor() {
 }
 
 WaveformExtractor::~WaveformExtractor() {
-    m_stop.store(true, std::memory_order_release);
-    m_cv.notify_all();
+    requestStop();
     if (m_worker.joinable()) {
         m_worker.join();
     }
+}
+
+void WaveformExtractor::requestStop() {
+    m_stop.store(true, std::memory_order_release);
+    m_cv.notify_all();
+}
+
+bool WaveformExtractor::waitForStop(uint32_t timeoutMs) {
+    requestStop();
+    auto exitSync = m_exitSync;
+    bool exited = false;
+    {
+        std::unique_lock<std::mutex> lock(exitSync->mutex);
+        exited = exitSync->cv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&exitSync]() {
+            return exitSync->exited;
+        });
+    }
+    if (exited) {
+        if (m_worker.joinable()) {
+            m_worker.join();
+        }
+        return true;
+    }
+    if (m_worker.joinable()) {
+        m_worker.detach();
+    }
+    return false;
 }
 
 void WaveformExtractor::setReadyCallback(ReadyCallback cb) {
@@ -597,6 +623,7 @@ bool WaveformExtractor::clearDiskCache() {
 }
 
 void WaveformExtractor::workerLoop() {
+    auto exitSync = m_exitSync;
     while (true) {
         std::string jobPath;
         {
@@ -605,7 +632,7 @@ void WaveformExtractor::workerLoop() {
                 return m_stop.load(std::memory_order_acquire) || !m_queue.empty();
             });
             if (m_stop.load(std::memory_order_acquire)) {
-                return;
+                break;
             }
             jobPath = std::move(m_queue.front());
             m_queue.pop_front();
@@ -635,6 +662,17 @@ void WaveformExtractor::workerLoop() {
             cb(jobPath, ok);
         }
     }
+
+    const uint32_t delayMs = m_testStopDelayMs.load(std::memory_order_acquire);
+    if (delayMs > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(exitSync->mutex);
+        exitSync->exited = true;
+    }
+    exitSync->cv.notify_all();
 }
 
 } // namespace desk32::engine::audio

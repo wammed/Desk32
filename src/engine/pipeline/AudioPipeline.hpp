@@ -80,6 +80,8 @@ public:
         m_listeningVolSmoother.configure(graphSampleRate, 10.0);
         m_renderMonVolSmoother.configure(graphSampleRate, 10.0);
         m_levelMatchSmoother.configure(graphSampleRate, 10.0);
+        m_shutdownFadeSmoother.configure(graphSampleRate, 1.5);
+        m_shutdownFadeSmoother.reset(1.0);
         m_cachedTelemetry.graphSampleRate = graphSampleRate;
         for (auto& buf : m_telemetryBuffers) {
             buf.graphSampleRate = graphSampleRate;
@@ -121,6 +123,7 @@ public:
         m_listeningVolSmoother.configure(sampleRate, 10.0);
         m_renderMonVolSmoother.configure(sampleRate, 10.0);
         m_levelMatchSmoother.configure(sampleRate, 10.0);
+        m_shutdownFadeSmoother.configure(sampleRate, 1.5);
         prepareTruePeakDetector(sampleRate, m_truePeakMaxBlockSize.load(std::memory_order_relaxed));
 
         // Safely deep-clone Master Chain under ReadGuard protection, then configure and swap
@@ -172,6 +175,10 @@ public:
     /// Internal temporary monitor mute used during hardware latency calibration (smooth 10ms ramp, preserves user mute state).
     [[nodiscard]] bool calibrationMonitorMute() const noexcept { return m_calibrationMonitorMute.load(std::memory_order_acquire); }
     void setCalibrationMonitorMute(bool muted) noexcept { m_calibrationMonitorMute.store(muted, std::memory_order_release); }
+
+    /// RT-safe shutdown fade-out mute (15ms ramp to zero across all paths including Direct Mode).
+    [[nodiscard]] bool shutdownMute() const noexcept { return m_shutdownMute.load(std::memory_order_acquire); }
+    void setShutdownMute(bool muted) noexcept { m_shutdownMute.store(muted, std::memory_order_release); }
 
     [[nodiscard]] bool liveDitherEnabled() const noexcept { return m_liveDitherEnabled.load(std::memory_order_relaxed); }
     void setLiveDitherEnabled(bool enabled) noexcept { m_liveDitherEnabled.store(enabled, std::memory_order_relaxed); }
@@ -631,11 +638,24 @@ public:
         double tapPeakL = 0.0;
         double tapPeakR = 0.0;
 
+        const bool shutdownMuted = m_shutdownMute.load(std::memory_order_acquire);
+        m_shutdownFadeSmoother.setTarget(shutdownMuted ? 0.0 : 1.0);
+        const bool applyShutdownFade =
+            shutdownMuted || m_shutdownFadeSmoother.isSmoothing() ||
+            m_shutdownFadeSmoother.current() < 0.999999;
+
         if (directModeBypass) {
             // Spec §2.6 Direct Mode: Bypass all DSP, External Insert, Listening Correction, dither, and software gain/mute.
             // Keep any connected live External Insert transport rings phase-locked with silence without touching dry buffers.
             if (masterGuard.chain) {
                 masterGuard.chain->maintainBypassedTransports(frameCount);
+            }
+            if (applyShutdownFade) {
+                for (size_t i = 0; i < frameCount; ++i) {
+                    const double fade = m_shutdownFadeSmoother.next();
+                    left[i] *= fade;
+                    right[i] *= fade;
+                }
             }
             for (size_t i = 0; i < frameCount; ++i) {
                 tapPeakL = std::max(tapPeakL, std::abs(left[i]));
@@ -713,6 +733,14 @@ public:
                 const double smoothedLevelMatch = m_levelMatchSmoother.next();
                 left[i]  *= masterGainL * smoothedLevelMatch * smoothedListen;
                 right[i] *= masterGainR * smoothedLevelMatch * smoothedListen;
+            }
+        }
+
+        if (applyShutdownFade) {
+            for (size_t i = 0; i < frameCount; ++i) {
+                const double fade = m_shutdownFadeSmoother.next();
+                left[i] *= fade;
+                right[i] *= fade;
             }
         }
 
@@ -1236,6 +1264,7 @@ private:
     std::atomic<bool> m_renderMonitorMuted{false};
     std::atomic<bool> m_monitorDimEnabled{false};
     std::atomic<bool> m_calibrationMonitorMute{false};
+    std::atomic<bool> m_shutdownMute{false};
     std::atomic<bool> m_liveDitherEnabled{true};
 
     dsp::ParameterCommandQueue m_paramQueue;
@@ -1259,6 +1288,7 @@ private:
     dsp::ParameterSmoother m_listeningVolSmoother{1.0, 10.0, 48000.0};
     dsp::ParameterSmoother m_renderMonVolSmoother{1.0, 10.0, 48000.0};
     dsp::ParameterSmoother m_levelMatchSmoother{1.0, 10.0, 48000.0};
+    dsp::ParameterSmoother m_shutdownFadeSmoother{1.0, 1.5, 48000.0};
     std::atomic<bool> m_smoothersInitialized{false};
     std::atomic<bool> m_hasProcessedAnyBlock{false};
     alignas(64) std::array<double, MAX_LEVEL1_FRAMES> m_level1RefL{};

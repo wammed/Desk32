@@ -56,6 +56,37 @@ ApplicationWindow {
         bitPerfectPopup.open()
     }
 
+    function isModalInputActive() {
+        if (ShutdownController.isTextInputFocused(mainWindow)) {
+            return true
+        }
+        if (renderPopup.opened || bitPerfectPopup.opened ||
+                importErrorPopup.opened || safeExitModal.opened ||
+                deckFileDialog.visible || deckFolderDialog.visible ||
+                bitPerfectExportDialog.visible) {
+            return true
+        }
+        if (Overlay.overlay) {
+            var kids = Overlay.overlay.children
+            for (var i = 0; i < kids.length; ++i) {
+                var child = kids[i]
+                if (child && child.visible && child.modal) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    onClosing: function(close) {
+        if (ShutdownController.allowWindowClose) {
+            close.accepted = true
+            return
+        }
+        close.accepted = false
+        ShutdownController.requestShutdown("window_close")
+    }
+
     Component.onCompleted: {
         if (Qt.application.arguments.indexOf("--open-render") >= 0) {
             renderPopup.open()
@@ -72,6 +103,13 @@ ApplicationWindow {
                 mainWindow.showFullScreen()
             }
         }
+    }
+
+    // Ctrl+Q Safe Exit Shortcut (suppressed during modal input)
+    Shortcut {
+        sequence: "Ctrl+Q"
+        enabled: !mainWindow.isModalInputActive() && !ShutdownController.shuttingDown
+        onActivated: ShutdownController.requestShutdown("shortcut_ctrl_q")
     }
 
     // -------------------------------------------------------------------------
@@ -328,6 +366,10 @@ ApplicationWindow {
             color: "#F0F4F8"
             wrapMode: Text.WordWrap
         }
+    }
+
+    SafeExitModal {
+        id: safeExitModal
     }
 
     Connections {

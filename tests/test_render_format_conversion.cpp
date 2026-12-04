@@ -30,6 +30,7 @@ extern "C" {
 #include "core/EngineController.hpp"
 #include "core/LanguageManager.hpp"
 #include "core/SettingsManager.hpp"
+#include "core/ShutdownController.hpp"
 #include "core/log/LogService.hpp"
 #include "engine/metadata/TrackMetadata.hpp"
 #include "engine/render/RenderEngine.hpp"
@@ -367,6 +368,7 @@ void TestRenderFormatConversion::initTestCase() {
     qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "EngineController", &EngineController::instance());
     qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LogService", &desk32::core::log::LogService::instance());
     qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "WorkspaceManager", &WorkspaceManager::instance());
+    qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "ShutdownController", &ShutdownController::instance());
     // Share a single QQmlEngine across test slots (mirrors main.cpp & test_output_device_ui.cpp
     // and avoids repeated QQmlThread/QQuickWindow creation under TSan).
     m_qmlEngine = std::make_unique<QQmlEngine>();

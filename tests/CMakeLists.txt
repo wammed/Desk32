@@ -627,6 +627,7 @@ add_executable(test_output_device_ui
     test_output_device_ui.cpp
     ../src/core/SettingsManager.cpp
     ../src/core/LanguageManager.cpp
+    ../src/core/ShutdownController.cpp
     ../src/core/EngineController.cpp
     ../src/engine/audio/WaveformExtractor.cpp
     ../src/core/log/LogService.cpp
@@ -1010,6 +1011,7 @@ add_executable(test_render_format_conversion
     test_render_format_conversion.cpp
     ../src/core/SettingsManager.cpp
     ../src/core/LanguageManager.cpp
+    ../src/core/ShutdownController.cpp
     ../src/core/EngineController.cpp
     ../src/engine/audio/WaveformExtractor.cpp
     ../src/core/log/LogService.cpp
@@ -1102,6 +1104,106 @@ add_test(NAME test_render_format_conversion COMMAND test_render_format_conversio
 set_tests_properties(test_render_format_conversion PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     TIMEOUT 300
+)
+
+# Safe Exit / Shutdown Coordinator Verification
+add_executable(test_safe_shutdown
+    test_safe_shutdown.cpp
+    ../src/core/SettingsManager.cpp
+    ../src/core/LanguageManager.cpp
+    ../src/core/ShutdownController.cpp
+    ../src/core/EngineController.cpp
+    ../src/engine/audio/WaveformExtractor.cpp
+    ../src/core/log/LogService.cpp
+    ../src/engine/preset/DspPresetSerializer.cpp
+    ../src/engine/preset/BuiltInDspPresets.cpp
+    ../src/engine/preset/PresetManager.cpp
+    ../src/engine/metadata/TrackMetadata.cpp
+    ../src/engine/workspace/WorkspaceManager.cpp
+    ../src/engine/decoder/DecoderWorker.cpp
+    ../src/engine/decoder/FFmpegAudioDecoder.cpp
+    ../src/engine/backend/PipeWireAudioOutput.cpp
+    ../src/engine/backend/PipeWireControlAdapter.cpp
+    ../src/engine/backend/JackAudioOutput.cpp
+    ../src/engine/backend/JackControlAdapter.cpp
+    ../src/engine/insert/PipeWireInsertTransport.cpp
+    ../src/engine/insert/JackInsertTransport.cpp
+    ../src/engine/render/RenderEngine.cpp
+    ../src/engine/render/RenderFormatConverter.cpp
+    ../src/engine/render/RenderSequenceManager.cpp
+    ../src/engine/session/FolderSession.cpp
+    ../src/engine/deck/ReferenceDeck.cpp
+    ../src/engine/deck/DeckManager.cpp
+)
+
+target_compile_definitions(test_safe_shutdown PRIVATE
+    DESK32_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+
+target_link_libraries(test_safe_shutdown PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Test
+    Qt6::Sql
+    Qt6::Qml
+    Qt6::Quick
+    Qt6::QuickControls2
+    ${PIPEWIRE_LIBRARIES}
+    ${JACK_LIBRARIES}
+    ${SOXR_LIBRARIES}
+    ${AVFORMAT_LIBRARIES}
+    ${AVCODEC_LIBRARIES}
+    ${SWRESAMPLE_LIBRARIES}
+    ${AVUTIL_LIBRARIES}
+    ${TAGLIB_LIBRARIES}
+    ALSA::ALSA
+)
+
+target_include_directories(test_safe_shutdown PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${SOXR_INCLUDE_DIRS}
+)
+
+target_include_directories(test_safe_shutdown SYSTEM PRIVATE
+    ${PIPEWIRE_INCLUDE_DIRS}
+    ${JACK_INCLUDE_DIRS}
+    ${AVFORMAT_INCLUDE_DIRS}
+    ${AVCODEC_INCLUDE_DIRS}
+    ${SWRESAMPLE_INCLUDE_DIRS}
+    ${AVUTIL_INCLUDE_DIRS}
+    ${TAGLIB_INCLUDE_DIRS}
+)
+target_compile_options(test_safe_shutdown PRIVATE ${TAGLIB_CFLAGS_OTHER})
+
+add_dependencies(test_safe_shutdown desk32_git_version)
+qt_add_resources(test_safe_shutdown "desk32_safe_shutdown_ui_resources"
+    PREFIX "/Desk32"
+    BASE "${CMAKE_SOURCE_DIR}"
+    FILES
+        "${CMAKE_SOURCE_DIR}/images/Desk32-Banner.jpeg"
+        "${CMAKE_SOURCE_DIR}/images/Desk32-Icon.svg"
+        "${CMAKE_SOURCE_DIR}/images/Desk32-Blur.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/brushed_metal_tile.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/fader_cap_console.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/fader_cap_shadow.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/glow_radial_amber.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/glow_radial_cyan.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/glow_radial_red.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/glow_slot_amber.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/glow_slot_cyan.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/glow_slot_red.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/knob_cast_shadow.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/knob_metal_base.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/knob_metal_cap.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/knob_pointer.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/panel_shadow_9slice.png"
+        "${CMAKE_SOURCE_DIR}/resources/ui/screw_hex_dark.png"
+        "${CMAKE_SOURCE_DIR}/resources/shaders/panel_surface.frag.qsb"
+)
+add_test(NAME test_safe_shutdown COMMAND test_safe_shutdown)
+set_tests_properties(test_safe_shutdown PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    TIMEOUT 120
 )
 
 

@@ -1,0 +1,539 @@
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMetaObject>
+#include <QProcess>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QUrl>
+
+#include <csignal>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "core/EngineController.hpp"
+#include "core/LanguageManager.hpp"
+#include "core/SettingsManager.hpp"
+#include "core/ShutdownController.hpp"
+#include "core/log/LogRepository.hpp"
+#include "core/log/LogService.hpp"
+#include "engine/preset/PresetManager.hpp"
+#include "engine/render/RenderEngine.hpp"
+#include "engine/render/RenderSequenceManager.hpp"
+#include "engine/workspace/WorkspaceManager.hpp"
+
+using desk32::core::EngineController;
+using desk32::core::SettingsManager;
+using desk32::core::ShutdownController;
+using desk32::core::log::LogFilter;
+using desk32::core::log::LogRepository;
+using desk32::core::log::LogService;
+using desk32::engine::preset::PresetManager;
+using desk32::engine::render::RenderEngine;
+using desk32::engine::workspace::WorkspaceManager;
+
+namespace {
+
+QByteArray sha256OfFile(const QString &path) {
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) {
+    return {};
+  }
+  return QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256).toHex();
+}
+
+} // namespace
+
+class TestSafeShutdown : public QObject {
+  Q_OBJECT
+
+private slots:
+  void initTestCase();
+  void cleanupTestCase();
+  void init();
+  void cleanup();
+
+  void testQmlTopBarAndModalCompilationAndLayout();
+  void testNormalAndPlayingShutdownFadeLogAndLockRelease();
+  void testDirectModeShutdownFade();
+  void testReentrancyAndWindowCloseInterception();
+  void testRenderInProgressAbortAndRollback();
+  void testFolderImportAbortDiscardsTempAndKeepsCommitted();
+  void testAtomicWorkspaceOpWaitAndAutoExit();
+  void testTimeoutDefenseLogsWarningAndCompletes();
+  void testUnixSignalSigtermTriggersSafeShutdown();
+
+private:
+  void reinitEngineAndLogs(const QString &tag);
+  QString createTestWav(const QString &path, double durationSec = 0.5);
+
+  std::unique_ptr<QTemporaryDir> m_tempDir;
+  std::unique_ptr<QQmlEngine> m_qmlEngine;
+  QString m_activeDbPath;
+};
+
+QString TestSafeShutdown::createTestWav(const QString &path, double durationSec) {
+  QProcess ff;
+  ff.start(QStringLiteral("ffmpeg"),
+           {QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"),
+            QString("sine=frequency=440:duration=%1").arg(durationSec, 0, 'f', 2),
+            QStringLiteral("-ar"), QStringLiteral("48000"),
+            QStringLiteral("-ac"), QStringLiteral("2"), path});
+  if (!ff.waitForFinished(10000) || ff.exitCode() != 0) {
+    return {};
+  }
+  return path;
+}
+
+void TestSafeShutdown::reinitEngineAndLogs(const QString &tag) {
+  ShutdownController::instance().resetForTesting();
+  ShutdownController::instance().setSkipAppQuitForTesting(true);
+
+  m_activeDbPath = m_tempDir->path() + QStringLiteral("/%1_logs.db").arg(tag);
+  LogService::instance().stop();
+  QVERIFY(LogService::instance().start(m_activeDbPath));
+
+  SettingsManager::instance().resetForTesting();
+  SettingsManager::instance().setConfigFilePathForTesting(
+      m_tempDir->path() + QStringLiteral("/%1_settings.json").arg(tag));
+  QVERIFY(SettingsManager::instance().load());
+
+  PresetManager::instance().setCustomRootPath(
+      m_tempDir->path() + QStringLiteral("/%1_presets").arg(tag));
+  RenderEngine::instance().restartForTesting();
+  WorkspaceManager::instance().setConfigFilePathForTesting(
+      m_tempDir->path() + QStringLiteral("/%1_workspaces.json").arg(tag));
+  WorkspaceManager::instance().resetForTesting();
+
+  QVERIFY(EngineController::instance().initialize(/*offlineMode=*/true));
+}
+
+void TestSafeShutdown::cleanupTestCase() {
+  m_qmlEngine.reset();
+  RenderEngine::instance().stop();
+  WorkspaceManager::instance().closeWorkspaceForShutdown();
+  LogService::instance().stop();
+}
+
+void TestSafeShutdown::initTestCase() {
+  QQuickStyle::setStyle(QStringLiteral("Basic"));
+  m_tempDir = std::make_unique<QTemporaryDir>();
+  QVERIFY(m_tempDir->isValid());
+
+  qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "SettingsManager",
+                               &SettingsManager::instance());
+  qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LanguageManager",
+                               &LanguageManager::instance());
+  qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "EngineController",
+                               &EngineController::instance());
+  qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "LogService",
+                               &LogService::instance());
+  qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "WorkspaceManager",
+                               &WorkspaceManager::instance());
+  qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "ShutdownController",
+                               &ShutdownController::instance());
+
+  reinitEngineAndLogs(QStringLiteral("bootstrap"));
+  m_qmlEngine = std::make_unique<QQmlEngine>();
+}
+
+void TestSafeShutdown::init() {
+  ShutdownController::instance().resetForTesting();
+  ShutdownController::instance().setSkipAppQuitForTesting(true);
+}
+
+void TestSafeShutdown::cleanup() {
+  EngineController::instance().setTestAudioShutdownDelayMs(0);
+  RenderEngine::instance().resetTaskInfo();
+}
+
+void TestSafeShutdown::testQmlTopBarAndModalCompilationAndLayout() {
+  const QStringList qmlPaths = {
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/TopConsoleBar.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/SafeExitModal.qml"),
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml"),
+  };
+  for (const QString &path : qmlPaths) {
+    QQmlComponent comp(m_qmlEngine.get(), QUrl::fromLocalFile(path));
+    if (comp.isError()) {
+      qWarning() << path << comp.errors();
+    }
+    QVERIFY2(comp.status() == QQmlComponent::Ready,
+             qPrintable(path + ": " + comp.errorString()));
+
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString src = QString::fromUtf8(f.readAll());
+    QVERIFY(!src.contains(QStringLiteral("NumberAnimation")));
+    QVERIFY(!src.contains(QStringLiteral("ColorAnimation")));
+    QVERIFY(!src.contains(QStringLiteral("FastBlur")));
+    QVERIFY(!src.contains(QStringLiteral("GaussianBlur")));
+  }
+
+  QQmlComponent topBarComp(
+      m_qmlEngine.get(),
+      QUrl::fromLocalFile(
+          QStringLiteral(DESK32_SOURCE_DIR "/qml/components/TopConsoleBar.qml")));
+  std::unique_ptr<QObject> topBarObj(topBarComp.create());
+  QVERIFY(topBarObj != nullptr);
+  auto *topBarItem = qobject_cast<QQuickItem *>(topBarObj.get());
+  QVERIFY(topBarItem != nullptr);
+  topBarItem->setWidth(2560);
+  topBarItem->setHeight(56);
+  QCoreApplication::processEvents();
+
+  auto *exitBtn = topBarObj->findChild<QQuickItem *>(QStringLiteral("safeExitButton"));
+  QVERIFY(exitBtn != nullptr);
+  QVERIFY(exitBtn->property("enabled").toBool());
+  QVERIFY(exitBtn->implicitWidth() >= 80.0);
+  QVERIFY(exitBtn->x() + exitBtn->width() <= 2560.0);
+  QVERIFY(exitBtn->x() > 2000.0); // Rightmost end of WQHD top bar
+}
+
+void TestSafeShutdown::testNormalAndPlayingShutdownFadeLogAndLockRelease() {
+  reinitEngineAndLogs(QStringLiteral("normal_play"));
+  auto &ws = WorkspaceManager::instance();
+  auto &ctrl = EngineController::instance();
+  auto &sc = ShutdownController::instance();
+
+  // Open a workspace so we verify exclusive flock release & unchanged permissions
+  const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_lock_test");
+  QVERIFY(QDir().mkpath(wsDir));
+  QString wsErr;
+  QVERIFY2(ws.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+  QVERIFY(ws.hasOpenWorkspace());
+
+  struct stat wsStatBefore{};
+  QVERIFY(::stat(wsDir.toUtf8().constData(), &wsStatBefore) == 0);
+
+  // Start playback on Deck A using synthetic track
+  QVERIFY(ctrl.deckManager() != nullptr);
+  auto *deckA = ctrl.deckManager()->deck('A');
+  QVERIFY(deckA != nullptr);
+  desk32::engine::deck::TrackInfo synInfo;
+  synInfo.path = "synthetic://sine";
+  synInfo.sampleRate = 48000.0;
+  synInfo.channels = 2;
+  synInfo.totalFrames = 48000;
+  QVERIFY(deckA->loadTrack(synInfo, 48000.0));
+  ctrl.play(QStringLiteral("A"));
+  QVERIFY(ctrl.isAnyDeckPlaying());
+
+  // Request shutdown -> State 3 ConfirmNormal with playbackActiveAtPrompt == true
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmNormal));
+  QVERIFY(sc.isDialogOpen());
+  QVERIFY(sc.playbackActiveAtPrompt());
+  QVERIFY(!sc.isShuttingDown());
+
+  // Confirm normal exit
+  QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+  sc.confirmNormalExit();
+  QVERIFY(sc.isShuttingDown());
+
+  // Pipeline shutdown mute must be engaged immediately (anti-pop)
+  QVERIFY(ctrl.pipeline() == nullptr || ctrl.pipeline()->shutdownMute());
+
+  QVERIFY(doneSpy.wait(5000));
+  QVERIFY(sc.hasCompletedShutdown());
+  QVERIFY(sc.allowWindowClose());
+  QVERIFY(!ws.hasOpenWorkspace());
+  QVERIFY(ctrl.deckManager() == nullptr);
+  QVERIFY(ctrl.audioOutput() == nullptr);
+
+  // Verify settings file was written atomically to disk
+  QVERIFY(QFileInfo::exists(SettingsManager::instance().configFilePath()));
+
+  // Verify workspace directory permissions/owner are unchanged
+  struct stat wsStatAfter{};
+  QVERIFY(::stat(wsDir.toUtf8().constData(), &wsStatAfter) == 0);
+  QCOMPARE(wsStatAfter.st_mode, wsStatBefore.st_mode);
+  QCOMPARE(wsStatAfter.st_uid, wsStatBefore.st_uid);
+  QCOMPARE(wsStatAfter.st_gid, wsStatBefore.st_gid);
+
+  // Verify another process / fd can acquire flock immediately (no lock leak)
+  const QString lockFilePath = wsDir + QStringLiteral("/.desk32/workspace.lock");
+  const int probeFd = ::open(lockFilePath.toUtf8().constData(), O_RDWR | O_CLOEXEC);
+  QVERIFY(probeFd >= 0);
+  QCOMPARE(::flock(probeFd, LOCK_EX | LOCK_NB), 0);
+  ::flock(probeFd, LOCK_UN);
+  ::close(probeFd);
+
+  // Verify SessionEnd event was flushed and committed in SQLite
+  {
+    LogRepository repo(QStringLiteral("VerifyNormalShutdownLogConn"));
+    QVERIFY(repo.open(m_activeDbPath));
+    LogFilter f;
+    f.category = "Session";
+    const auto events = repo.queryEvents(f);
+    bool foundSessionEnd = false;
+    for (const auto &ev : events) {
+      if (ev.operation == "SessionEnd") {
+        foundSessionEnd = true;
+        QCOMPARE(QString::fromStdString(ev.status), QStringLiteral("Success"));
+        const QJsonObject det =
+            QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson))
+                .object();
+        QCOMPARE(det.value(QStringLiteral("reason")).toString(),
+                 QStringLiteral("ui_button"));
+      }
+    }
+    QVERIFY(foundSessionEnd);
+    repo.close();
+  }
+}
+
+void TestSafeShutdown::testDirectModeShutdownFade() {
+  reinitEngineAndLogs(QStringLiteral("direct_fade"));
+  auto &ctrl = EngineController::instance();
+  ctrl.setDirectModeEnabled(true);
+  auto *deckA = ctrl.deckManager()->deck('A');
+  QVERIFY(deckA != nullptr);
+  desk32::engine::deck::TrackInfo synInfo;
+  synInfo.path = "synthetic://sine";
+  synInfo.sampleRate = 48000.0;
+  synInfo.channels = 2;
+  synInfo.totalFrames = 48000;
+  QVERIFY(deckA->loadTrack(synInfo, 48000.0));
+  ctrl.play(QStringLiteral("A"));
+
+  // Engage shutdown mute and render blocks in Direct Mode; amplitude must ramp to 0
+  ctrl.beginAudioFadeOutForShutdown();
+  std::vector<float> buf(4096 * 2, 0.0f);
+  ctrl.renderOfflineBlock(buf.data(), 4096);
+  float tailPeak = 0.0f;
+  for (size_t i = 4000 * 2; i < buf.size(); ++i) {
+    tailPeak = std::max(tailPeak, std::abs(buf[i]));
+  }
+  QVERIFY2(tailPeak < 1e-4f, "Direct Mode output must fade smoothly to silence on shutdown");
+}
+
+void TestSafeShutdown::testReentrancyAndWindowCloseInterception() {
+  reinitEngineAndLogs(QStringLiteral("reentrancy"));
+  auto &sc = ShutdownController::instance();
+
+  QSignalSpy stateSpy(&sc, &ShutdownController::stateChanged);
+  sc.requestShutdown(QStringLiteral("window_close"));
+  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmNormal));
+  QCOMPARE(stateSpy.count(), 1);
+  QVERIFY(!sc.allowWindowClose());
+
+  // Pressing EXIT or Ctrl+Q repeatedly while dialog is open must not duplicate dialogs
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  sc.requestShutdown(QStringLiteral("shortcut_ctrl_q"));
+  QCOMPARE(stateSpy.count(), 1);
+  QCOMPARE(sc.shutdownReason(), QStringLiteral("window_close"));
+
+  sc.cancelShutdownRequest();
+  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::Idle));
+
+  QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+  sc.requestShutdown(QStringLiteral("shortcut_ctrl_q"));
+  sc.confirmNormalExit();
+  // Further requests during ShuttingDown are ignored cleanly
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QVERIFY(doneSpy.wait(5000));
+  QVERIFY(sc.allowWindowClose());
+}
+
+void TestSafeShutdown::testRenderInProgressAbortAndRollback() {
+  reinitEngineAndLogs(QStringLiteral("render_abort"));
+  auto &ws = WorkspaceManager::instance();
+  auto &ctrl = EngineController::instance();
+  auto &sc = ShutdownController::instance();
+
+  const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_render_abort");
+  const QString srcDir = m_tempDir->path() + QStringLiteral("/src_render_abort");
+  QVERIFY(QDir().mkpath(wsDir));
+  QVERIFY(QDir().mkpath(srcDir));
+  const QString origWav = createTestWav(srcDir + QStringLiteral("/master.wav"), 3.0);
+  QVERIFY(!origWav.isEmpty());
+  const QByteArray origHash = sha256OfFile(origWav);
+
+  QString wsErr;
+  QVERIFY2(ws.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+  const auto imp = ws.importFile(origWav);
+  QCOMPARE(static_cast<int>(imp.status), 0);
+  QVERIFY(ctrl.loadTrack(QStringLiteral("A"), imp.destPath));
+
+  // Start a real render task
+  const QString taskId = ctrl.startTrackRender(QStringLiteral("A"));
+  QVERIFY(!taskId.isEmpty());
+  QTRY_VERIFY_WITH_TIMEOUT(ctrl.isRendering(), 2000);
+
+  // Request shutdown -> State 2 ConfirmCancellable
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmCancellable));
+  QVERIFY(sc.renderActiveAtPrompt());
+
+  QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+  sc.confirmAbortJobsAndExit();
+  QVERIFY(doneSpy.wait(5000));
+
+  // Original file outside workspace (SYS-08) must be untouched
+  QCOMPARE(sha256OfFile(origWav), origHash);
+
+  // No staging dirs or partial render output directories left inside workspace
+  const QStringList leftEntries = QDir(wsDir).entryList(
+      QDir::Dirs | QDir::NoDotAndDotDot);
+  for (const QString &entry : leftEntries) {
+    QVERIFY2(!entry.startsWith(QStringLiteral(".desk32_staging_")),
+             qPrintable("Staging dir left behind: " + entry));
+    QVERIFY2(!entry.contains(QStringLiteral("master")),
+             qPrintable("Aborted render output dir should not exist: " + entry));
+  }
+}
+
+void TestSafeShutdown::testFolderImportAbortDiscardsTempAndKeepsCommitted() {
+  reinitEngineAndLogs(QStringLiteral("import_abort"));
+  auto &ws = WorkspaceManager::instance();
+  auto &sc = ShutdownController::instance();
+
+  const QString wsDir = m_tempDir->path() + QStringLiteral("/ws_import_abort");
+  const QString srcDir = m_tempDir->path() + QStringLiteral("/src_import_folder");
+  QVERIFY(QDir().mkpath(wsDir));
+  QVERIFY(QDir().mkpath(srcDir));
+  for (int i = 1; i <= 6; ++i) {
+    QVERIFY(!createTestWav(
+                 srcDir + QStringLiteral("/track_%1.wav").arg(i), 0.2)
+                 .isEmpty());
+  }
+
+  QString wsErr;
+  QVERIFY2(ws.registerAndOpenWorkspace(wsDir, wsErr), qPrintable(wsErr));
+
+  ws.startImportFolderAsync(srcDir);
+  QVERIFY(ws.isFolderImportInProgress());
+
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmCancellable));
+  QVERIFY(sc.folderImportActiveAtPrompt());
+
+  QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+  sc.confirmAbortJobsAndExit();
+  QVERIFY(doneSpy.wait(5000));
+
+  // Temp directory inside .desk32/tmp must not contain leftover import_* files
+  const QString tmpDir = wsDir + QStringLiteral("/.desk32/tmp");
+  const QStringList leftovers = QDir(tmpDir).entryList(
+      QStringList{QStringLiteral("import_*")}, QDir::Files);
+  QVERIFY(leftovers.isEmpty());
+  QVERIFY(!ws.hasOpenWorkspace());
+}
+
+void TestSafeShutdown::testAtomicWorkspaceOpWaitAndAutoExit() {
+  reinitEngineAndLogs(QStringLiteral("atomic_wait"));
+  auto &ws = WorkspaceManager::instance();
+  auto &sc = ShutdownController::instance();
+  sc.setTimeoutsForTesting(3000, 3000, 80);
+
+  ws.beginSimulatedAtomicOpForTesting(QStringLiteral("Rollback"));
+  QVERIFY(ws.isAtomicOperationInProgress());
+
+  // State 1: warning dialog (cannot force-abort)
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::ConfirmAtomic));
+  QCOMPARE(sc.activeAtomicOperation(), QStringLiteral("Rollback"));
+
+  sc.confirmWaitForAtomicAndExit();
+  QCOMPARE(sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::WaitingForAtomic));
+  QVERIFY(sc.isWaitingForAtomic());
+  QVERIFY(!sc.isShuttingDown());
+
+  // Wait past extreme hang threshold (80ms for test) -> ExtremeAtomicHangPrompt
+  QTRY_COMPARE_WITH_TIMEOUT(
+      sc.phase(),
+      static_cast<int>(ShutdownController::ShutdownPhase::ExtremeAtomicHangPrompt),
+      1000);
+  QVERIFY(sc.isForceExitOptionAvailable());
+
+  // Completing the atomic op still automatically transitions into safe shutdown
+  QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+  ws.endSimulatedAtomicOpForTesting();
+  QVERIFY(doneSpy.wait(5000));
+  QVERIFY(sc.hasCompletedShutdown());
+}
+
+void TestSafeShutdown::testTimeoutDefenseLogsWarningAndCompletes() {
+  reinitEngineAndLogs(QStringLiteral("timeout_def"));
+  auto &ctrl = EngineController::instance();
+  auto &sc = ShutdownController::instance();
+
+  // Simulate hung audio output & decoder worker exceeding 50ms test timeout
+  sc.setTimeoutsForTesting(50, 50, 15000);
+  ctrl.setTestAudioShutdownDelayMs(200);
+  if (auto *deckA = ctrl.deckManager()->deck('A')) {
+    deckA->setWorkerTestStopDelayMs(200);
+  }
+
+  QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+  sc.requestShutdown(QStringLiteral("ui_button"));
+  sc.confirmNormalExit();
+  QVERIFY(doneSpy.wait(5000));
+  QVERIFY(sc.hasCompletedShutdown());
+
+  // Allow detached test-delay threads to finish cleanly before temp dir cleanup
+  QTest::qWait(250);
+
+  // Verify Warning ShutdownTimeout logs were written before LogService closed
+  LogRepository repo(QStringLiteral("VerifyTimeoutLogConn"));
+  QVERIFY(repo.open(m_activeDbPath));
+  LogFilter f;
+  f.status = "Warning";
+  const auto warnings = repo.queryEvents(f);
+  int timeoutLogCount = 0;
+  for (const auto &ev : warnings) {
+    if (ev.operation == "ShutdownTimeout") {
+      ++timeoutLogCount;
+    }
+  }
+  QVERIFY(timeoutLogCount >= 2);
+  repo.close();
+}
+
+void TestSafeShutdown::testUnixSignalSigtermTriggersSafeShutdown() {
+  reinitEngineAndLogs(QStringLiteral("sigterm"));
+  auto &sc = ShutdownController::instance();
+  sc.installSignalHandlers();
+
+  QSignalSpy doneSpy(&sc, &ShutdownController::shutdownCompleted);
+  ::raise(SIGTERM);
+  QVERIFY(doneSpy.wait(5000));
+  QVERIFY(sc.hasCompletedShutdown());
+
+  LogRepository repo(QStringLiteral("VerifySigtermLogConn"));
+  QVERIFY(repo.open(m_activeDbPath));
+  LogFilter f;
+  f.category = "Session";
+  const auto events = repo.queryEvents(f);
+  bool foundSigtermEnd = false;
+  for (const auto &ev : events) {
+    if (ev.operation == "SessionEnd") {
+      const QJsonObject det =
+          QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson))
+              .object();
+      if (det.value(QStringLiteral("reason")).toString() ==
+          QStringLiteral("signal_sigterm")) {
+        foundSigtermEnd = true;
+      }
+    }
+  }
+  QVERIFY(foundSigtermEnd);
+  repo.close();
+}
+
+QTEST_MAIN(TestSafeShutdown)
+#include "test_safe_shutdown.moc"

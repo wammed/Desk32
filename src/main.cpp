@@ -1,6 +1,7 @@
 #include "core/EngineController.hpp"
 #include "core/LanguageManager.hpp"
 #include "core/SettingsManager.hpp"
+#include "core/ShutdownController.hpp"
 #include "core/log/LogErrorCodes.hpp"
 #include "core/log/LogService.hpp"
 #include "engine/render/RenderEngine.hpp"
@@ -233,6 +234,12 @@ int main(int argc, char *argv[]) {
   qmlRegisterSingletonInstance(
       "Desk32.Core", 1, 0, "WorkspaceManager",
       &desk32::engine::workspace::WorkspaceManager::instance());
+  qmlRegisterSingletonInstance("Desk32.Core", 1, 0, "ShutdownController",
+                               &desk32::core::ShutdownController::instance());
+
+  if (screenshotPath.isEmpty() && !prototypeMode) {
+    desk32::core::ShutdownController::instance().installSignalHandlers();
+  }
 
   const QUrl url(prototypeMode
                      ? QStringLiteral("qrc:/Desk32/qml/PrototypeGallery.qml")
@@ -322,19 +329,9 @@ int main(int argc, char *argv[]) {
   }
 
   QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [screenshotPath, prototypeMode]() {
-    if (screenshotPath.isEmpty() && !prototypeMode) {
-      if (desk32::core::SettingsManager::instance().isLoaded()) {
-        desk32::core::SettingsManager::instance().save();
-      }
-      desk32::core::EngineController::instance().saveSessionState();
-    }
-    desk32::engine::render::RenderEngine::instance().stop();
-    desk32::engine::render::RenderSequenceManager::instance().close();
-    desk32::engine::workspace::WorkspaceManager::instance()
-        .closeWorkspaceForShutdown();
-    desk32::core::EngineController::instance().recordSessionEnd(
-        QStringLiteral("normal_quit"));
-    desk32::core::log::LogService::instance().stop();
+    const bool skipPersistence = !screenshotPath.isEmpty() || prototypeMode;
+    desk32::core::ShutdownController::instance().handleAboutToQuitFallback(
+        skipPersistence);
   });
 
   if (!screenshotPath.isEmpty()) {

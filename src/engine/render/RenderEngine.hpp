@@ -157,6 +157,8 @@ public:
 
     /// Stop background worker thread safely
     void stop();
+    bool stopWithTimeout(uint32_t timeoutMs = 3000);
+    void restartForTesting();
 
     /// Reset task info and clear status
     void resetTaskInfo();
@@ -274,6 +276,9 @@ private:
     std::atomic<bool> m_stopWorker{false};
     std::atomic<uint64_t> m_nextTaskSeq{1};
     std::atomic<qint64> m_classicWavLimitBytes{MAX_CLASSIC_WAV_BYTES};
+    mutable std::mutex m_exitMutex;
+    std::condition_variable m_exitCv;
+    bool m_workerExited{false};
     std::thread m_workerThread;
 
     mutable std::mutex m_testHookMutex;

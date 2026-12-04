@@ -52,13 +52,11 @@ Item {
     }
 
     function adoptSaveByIdFromUi(saveId) {
-        var r = WorkspaceManager.adoptSaveFromUi(saveId)
-        if (r.success) {
-            wsRoot.setNotice(qsTr("Rolled back workspace to %1 (auto-save backup: %2)").arg(saveId).arg(r.autoSaveId || "-"), "success")
-        } else {
-            wsRoot.setNotice(r.errorMessage || qsTr("Rollback failed"), "error")
+        if (WorkspaceManager.atomicOperationInProgress || WorkspaceManager.folderImportInProgress) {
+            return
         }
-        wsRoot.refresh()
+        wsRoot.setNotice(qsTr("Rolling back workspace to %1...").arg(saveId), "info")
+        WorkspaceManager.startAdoptSaveAsync(saveId)
     }
 
     function deleteSaveByIdFromUi(saveId) {
@@ -305,6 +303,31 @@ Item {
         function onWorkspaceStateChanged() { wsRoot.refresh() }
         function onWorkspaceContentsChanged() { wsRoot.refresh() }
         function onExternalModificationDetected() { wsRoot.refresh() }
+        function onAdoptSaveAsyncFinished(r) {
+            if (r && r.success) {
+                wsRoot.setNotice(qsTr("Rolled back workspace to %1 (auto-save backup: %2)").arg(wsRoot.selectedSaveId || "-").arg(r.autoSaveId || "-"), "success")
+            } else {
+                wsRoot.setNotice((r && r.errorMessage) ? r.errorMessage : qsTr("Rollback failed"), "error")
+            }
+            wsRoot.refresh()
+        }
+        function onCreateSaveAsyncFinished(sid, err) {
+            if (sid && sid.length > 0) {
+                checkpointNameField.text = ""
+                wsRoot.setNotice(qsTr("Created checkpoint %1").arg(sid), "success")
+            } else {
+                wsRoot.setNotice(err && err.length > 0 ? err : WorkspaceManager.lastError(), "error")
+            }
+            wsRoot.refresh()
+        }
+        function onGarbageCollectionAsyncFinished(removed) {
+            wsRoot.setNotice(qsTr("Garbage collector purged %1 unreferenced object(s)").arg(removed), "info")
+            wsRoot.refresh()
+        }
+        function onFolderImportAsyncFinished(results) {
+            wsRoot.handleImportFolderResults(results || [])
+            wsRoot.refresh()
+        }
     }
 
     Connections {
@@ -1345,26 +1368,19 @@ Item {
                                 ConsoleButton {
                                     text: qsTr("CREATE CHECKPOINT")
                                     implicitWidth: 156; implicitHeight: 32; fontSize: 10; accentColor: "#00E676"
-                                    enabled: WorkspaceManager.hasOpenWorkspace
+                                    enabled: WorkspaceManager.hasOpenWorkspace && !WorkspaceManager.atomicOperationInProgress
                                     onClicked: {
-                                        var sid = WorkspaceManager.createSaveFromUi(checkpointNameField.text.trim())
-                                        if (sid.length > 0) {
-                                            checkpointNameField.text = ""
-                                            wsRoot.setNotice(qsTr("Created checkpoint %1").arg(sid), "success")
-                                        } else {
-                                            wsRoot.setNotice(WorkspaceManager.lastError(), "error")
-                                        }
-                                        wsRoot.refresh()
+                                        wsRoot.setNotice(qsTr("Creating checkpoint..."), "info")
+                                        WorkspaceManager.startCreateSaveAsync(checkpointNameField.text.trim())
                                     }
                                 }
                                 ConsoleButton {
                                     text: qsTr("RUN GC")
                                     implicitWidth: 84; implicitHeight: 32; fontSize: 10; accentColor: "#F5B841"
-                                    enabled: WorkspaceManager.hasOpenWorkspace
+                                    enabled: WorkspaceManager.hasOpenWorkspace && !WorkspaceManager.atomicOperationInProgress
                                     onClicked: {
-                                        var removed = WorkspaceManager.runGarbageCollectionFromUi()
-                                        wsRoot.setNotice(qsTr("Garbage collector purged %1 unreferenced object(s)").arg(removed), "info")
-                                        wsRoot.refresh()
+                                        wsRoot.setNotice(qsTr("Running garbage collection..."), "info")
+                                        WorkspaceManager.startGarbageCollectionAsync()
                                     }
                                 }
                             }
@@ -1736,9 +1752,8 @@ Item {
             var p = decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, ""))
             if (p.length > 0) {
                 var sub = (wsRoot.activeFolderFilter !== "" && wsRoot.activeFolderFilter !== "/") ? wsRoot.activeFolderFilter : ""
-                var results = WorkspaceManager.importFolderFromUi(p, sub) || []
-                wsRoot.handleImportFolderResults(results)
-                wsRoot.refresh()
+                wsRoot.setNotice(qsTr("Importing folder into workspace..."), "info")
+                WorkspaceManager.startImportFolderAsync(p, sub)
             }
         }
     }

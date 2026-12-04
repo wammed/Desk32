@@ -125,6 +125,10 @@ public:
   void close() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_db.isOpen()) {
+      {
+        QSqlQuery ck(m_db);
+        ck.exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE);"));
+      }
       m_db.close();
     }
     m_db = QSqlDatabase();

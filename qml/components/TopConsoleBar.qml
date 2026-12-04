@@ -176,5 +176,188 @@ BrushedMetalPanel {
                 }
             }
         }
+
+        // Physical separation (16px spacing via RowLayout + 1px vertical separator + 16px spacing)
+        Rectangle {
+            Layout.alignment: Qt.AlignVCenter
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: 28
+            width: 1
+            height: 28
+            color: "#323b48"
+        }
+
+        // Rightmost: Safe Exit Switch (Spec §1.1–§1.2)
+        Button {
+            id: safeExitButton
+            objectName: "safeExitButton"
+            Layout.alignment: Qt.AlignVCenter
+
+            readonly property bool isShuttingDown: ShutdownController.shuttingDown
+            readonly property bool isWaitingAtomic: ShutdownController.waitingForAtomic
+            readonly property bool isCrimsonLit: enabled && (hovered || down)
+
+            enabled: !isShuttingDown && !isWaitingAtomic
+            implicitWidth: Math.max(82, exitContentRow.implicitWidth + 22)
+            implicitHeight: 38
+            leftPadding: 10
+            rightPadding: 10
+            topPadding: 3
+            bottomPadding: 5
+
+            onClicked: ShutdownController.requestShutdown("ui_button")
+
+            ConsoleToolTip {
+                visible: safeExitButton.hovered
+                text: qsTr("Safely exit application (Ctrl+Q)")
+            }
+
+            contentItem: Item {
+                implicitWidth: exitContentRow.implicitWidth
+                implicitHeight: exitContentRow.implicitHeight
+
+                RowLayout {
+                    id: exitContentRow
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: safeExitButton.down ? 1 : -1
+                    spacing: 6
+
+                    // Vector IEC 5009 Power Symbol (⏻) — avoids font glyph issues
+                    Canvas {
+                        id: powerIconCanvas
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.preferredWidth: 14
+                        Layout.preferredHeight: 14
+                        width: 14
+                        height: 14
+
+                        readonly property color strokeColor: !safeExitButton.enabled
+                                                             ? "#7E8B99"
+                                                             : (safeExitButton.isCrimsonLit ? "#FF4D5A" : "#C99B52")
+                        onStrokeColorChanged: requestPaint()
+                        onPaint: {
+                            var ctx = getContext("2d")
+                            ctx.reset()
+                            ctx.strokeStyle = strokeColor
+                            ctx.lineWidth = 1.75
+                            ctx.lineCap = "round"
+
+                            var cx = width * 0.5
+                            var cy = height * 0.54
+                            var r = 4.6
+                            ctx.beginPath()
+                            ctx.arc(cx, cy, r, -Math.PI * 0.30, Math.PI * 1.30, false)
+                            ctx.stroke()
+
+                            ctx.beginPath()
+                            ctx.moveTo(cx, cy - r - 1.4)
+                            ctx.lineTo(cx, cy - 0.5)
+                            ctx.stroke()
+                        }
+                    }
+
+                    Label {
+                        id: exitLabel
+                        Layout.alignment: Qt.AlignVCenter
+                        text: safeExitButton.isShuttingDown
+                              ? qsTr("Shutting down...")
+                              : (safeExitButton.isWaitingAtomic ? qsTr("Waiting...") : qsTr("EXIT"))
+                        font.family: "Monospace"
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: !safeExitButton.enabled
+                               ? "#9AA7B5"
+                               : (safeExitButton.isCrimsonLit ? "#FECACA" : "#E6EDF5")
+                    }
+                }
+            }
+
+            background: Item {
+                // Cast shadow
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.leftMargin: -1
+                    anchors.rightMargin: -1
+                    anchors.topMargin: 1
+                    anchors.bottomMargin: safeExitButton.down ? -1 : -3
+                    radius: 6
+                    color: "#52000000"
+                }
+
+                // Subdued amber glow on Idle; bright crimson glow on Hover/Press
+                Image {
+                    visible: safeExitButton.enabled
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    source: safeExitButton.isCrimsonLit
+                            ? "qrc:/Desk32/resources/ui/glow_radial_red.png"
+                            : "qrc:/Desk32/resources/ui/glow_radial_amber.png"
+                    smooth: true
+                    mipmap: true
+                    opacity: safeExitButton.isCrimsonLit ? 0.62 : 0.10
+                }
+
+                // Recessed socket well
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 5
+                    color: "#07090C"
+                    border.color: safeExitButton.isCrimsonLit ? "#EF4444" : "#2D3440"
+                    border.width: safeExitButton.isCrimsonLit ? 1.5 : 1
+                }
+
+                // 3D Extruded Bottom Chamfer Lip
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    radius: 4
+                    color: "#0A0D12"
+                }
+
+                // Sculpted Dark Gunmetal Keycap Face
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 1.5
+                    anchors.rightMargin: 1.5
+                    anchors.topMargin: safeExitButton.down ? 2.5 : 1.5
+                    anchors.bottomMargin: safeExitButton.down ? 1.5 : 3.5
+                    radius: 4
+                    border.color: !safeExitButton.enabled
+                                  ? "#28303B"
+                                  : (safeExitButton.isCrimsonLit ? "#EF4444" : "#444F5E")
+                    border.width: 1
+
+                    gradient: Gradient {
+                        GradientStop {
+                            position: 0.0
+                            color: !safeExitButton.enabled
+                                   ? "#222730"
+                                   : (safeExitButton.down
+                                      ? "#220D10"
+                                      : (safeExitButton.hovered ? "#3E1A1F" : "#2B323D"))
+                        }
+                        GradientStop {
+                            position: 0.5
+                            color: !safeExitButton.enabled
+                                   ? "#1A1E25"
+                                   : (safeExitButton.down
+                                      ? "#1B090C"
+                                      : (safeExitButton.hovered ? "#2B1216" : "#1E242D"))
+                        }
+                        GradientStop {
+                            position: 1.0
+                            color: !safeExitButton.enabled
+                                   ? "#14181E"
+                                   : (safeExitButton.down
+                                      ? "#140709"
+                                      : (safeExitButton.hovered ? "#1D0B0E" : "#14181F"))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

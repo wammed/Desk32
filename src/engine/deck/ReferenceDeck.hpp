@@ -1197,6 +1197,10 @@ public:
     [[nodiscard]] decoder::DecoderWorker& worker() noexcept { return m_worker; }
     [[nodiscard]] const decoder::DecoderWorker& worker() const noexcept { return m_worker; }
 
+    void requestWorkerStop() noexcept { m_worker.requestStop(); }
+    bool waitForWorkerStop(uint32_t timeoutMs = 3000) { return m_worker.waitForStop(timeoutMs); }
+    void setWorkerTestStopDelayMs(uint32_t delayMs) noexcept { m_worker.setTestStopDelayMs(delayMs); }
+
     void seek(int64_t targetFrame) noexcept {
         std::lock_guard<std::mutex> lock(m_controlMutex);
         m_playbackGeneration.fetch_add(1, std::memory_order_acq_rel);

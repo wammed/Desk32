@@ -514,6 +514,19 @@ public:
     Q_INVOKABLE bool restoreSessionState(const QString& filePath = QString());
     void applyInitialSettingsIfLoaded();
 
+    // Safe Exit / Shutdown Coordinator support (Spec §4 / §4.1)
+    [[nodiscard]] bool isAnyDeckPlaying() const noexcept;
+    [[nodiscard]] bool isAudioOutputRunningLive() const noexcept;
+    void stopTimersForShutdown();
+    void beginAudioFadeOutForShutdown();
+    void stopAllDecksForShutdown(const QString& reason = QStringLiteral("app_shutdown"));
+    bool shutdownAudioOutputWithTimeout(uint32_t timeoutMs = 3000, QString* outBackendName = nullptr);
+    void stopBackgroundWorkersWithTimeout(uint32_t timeoutMs = 3000, QStringList* outTimedOutWorkers = nullptr);
+    void destroyManagedResourcesForShutdown();
+    void setTestAudioShutdownDelayMs(uint32_t delayMs) noexcept {
+        m_testAudioShutdownDelayMs.store(delayMs, std::memory_order_release);
+    }
+
     // Direct access to nodes and engine components for testing
     [[nodiscard]] std::shared_ptr<engine::insert::ExternalInsertNode> insertNode() const noexcept { return m_insertNode; }
     [[nodiscard]] engine::preset::PresetManager& presetManager() noexcept { return m_presetManager; }
@@ -766,6 +779,11 @@ private:
     int m_lastDirectModeStatus{-1};
     int m_lastLoggedBitPerfectModeState{-1};
     QTimer* m_settingsSaveDebounceTimer{nullptr};
+    QTimer* m_trackTimer{nullptr};
+    QTimer* m_dspTimer{nullptr};
+    std::atomic<uint32_t> m_testAudioShutdownDelayMs{0};
+    std::atomic<bool> m_hasDetachedDecoder{false};
+    std::atomic<bool> m_hasDetachedWaveform{false};
     int m_healthCheckTick{0};
     std::array<uint64_t, 4> m_lastDeckUnderruns{0, 0, 0, 0};
     size_t m_lastDroppedLogCount{0};

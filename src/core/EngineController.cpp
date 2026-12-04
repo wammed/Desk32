@@ -16,13 +16,17 @@
 #include <QSysInfo>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
+#include <future>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace desk32::core {
 
@@ -256,6 +260,7 @@ EngineController::EngineController(QObject *parent)
 }
 
 EngineController::~EngineController() {
+  stopTimersForShutdown();
   m_waveformExtractor.reset();
   m_levelMatchCancel.store(true, std::memory_order_release);
   if (m_levelMatchThread.joinable()) {
@@ -268,6 +273,11 @@ EngineController::~EngineController() {
 
 bool EngineController::initialize(bool offlineMode) {
   m_offlineMode = offlineMode;
+  m_sessionStartRecorded = false;
+  m_sessionEndRecorded = false;
+  m_hasDetachedDecoder.store(false, std::memory_order_release);
+  m_hasDetachedWaveform.store(false, std::memory_order_release);
+  stopTimersForShutdown();
   // Reset bypass states to defaults matching node construction
   m_peqBypassed.store(true, std::memory_order_relaxed);
   m_peqGlobalBypass.store(false, std::memory_order_relaxed);
@@ -625,8 +635,9 @@ bool EngineController::initialize(bool offlineMode) {
 
   // Periodic check for seamless track auto-advancement in Folder Sessions
   // (P0-10)
-  auto *trackTimer = new QTimer(this);
-  connect(trackTimer, &QTimer::timeout, this, [this]() {
+  if (!m_trackTimer) {
+    m_trackTimer = new QTimer(this);
+    connect(m_trackTimer, &QTimer::timeout, this, [this]() {
     if (!m_deckManager)
       return;
     for (char c : {'A', 'B', 'C', 'D'}) {
@@ -934,22 +945,25 @@ bool EngineController::initialize(bool offlineMode) {
       }
     }
   });
-  trackTimer->start(50);
+  }
+  m_trackTimer->start(50);
 
   // Periodic check for dynamic DSP telemetry (Compressor / Limiter GR, VU
   // levels) & audio health
-  auto *dspTimer = new QTimer(this);
-  connect(dspTimer, &QTimer::timeout, this, [this]() {
-    emit dspTelemetryChanged();
-    emit diagnosticsChanged();
-    checkBitPerfectVerificationTransition();
-    pollExternalInsertHealth();
-    if (++m_healthCheckTick >= 30) { // ~1 second interval
-      m_healthCheckTick = 0;
-      checkAudioHealthAndGraph();
-    }
-  });
-  dspTimer->start(33); // ~30 fps telemetry updates
+  if (!m_dspTimer) {
+    m_dspTimer = new QTimer(this);
+    connect(m_dspTimer, &QTimer::timeout, this, [this]() {
+      emit dspTelemetryChanged();
+      emit diagnosticsChanged();
+      checkBitPerfectVerificationTransition();
+      pollExternalInsertHealth();
+      if (++m_healthCheckTick >= 30) { // ~1 second interval
+        m_healthCheckTick = 0;
+        checkAudioHealthAndGraph();
+      }
+    });
+  }
+  m_dspTimer->start(33); // ~30 fps telemetry updates
 
   // 6. Initialize Logging Service & baseline session metrics
   log::LogService::instance().start();
@@ -1474,7 +1488,7 @@ void EngineController::recordSessionEnd(const QString &reason) {
 
   log::LogService::instance().log(
       QStringLiteral("Session"), QStringLiteral("SessionEnd"),
-      QStringLiteral("Info"),
+      QStringLiteral("Success"),
       QString("Session ended (%1, uptime=%2 ms, auto_advance=%3, xruns=%4)")
           .arg(reason)
           .arg(uptimeMs, 0, 'f', 0)
@@ -8785,12 +8799,49 @@ bool EngineController::saveSessionState(const QString &filePath) const {
   }
   root["decks"] = decksArr;
 
-  QSaveFile save(targetPath);
-  if (!save.open(QIODevice::WriteOnly)) {
+  const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+  const QString dirPath = QFileInfo(targetPath).absolutePath();
+  const QString tmpPath =
+      dirPath + QStringLiteral("/.session_state.json.tmp.%1")
+                    .arg(QUuid::createUuid().toString(QUuid::Id128).left(12));
+  const QByteArray tmpEnc = QFile::encodeName(tmpPath);
+  const int fd = ::open(tmpEnc.constData(),
+                        O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  if (fd < 0) {
     return false;
   }
-  save.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-  return save.commit();
+  qsizetype writtenTotal = 0;
+  bool writeOk = true;
+  while (writtenTotal < payload.size()) {
+    const ssize_t w =
+        ::write(fd, payload.constData() + writtenTotal,
+                static_cast<size_t>(payload.size() - writtenTotal));
+    if (w < 0) {
+      if (errno == EINTR)
+        continue;
+      writeOk = false;
+      break;
+    }
+    writtenTotal += w;
+  }
+  if (writeOk && ::fsync(fd) != 0) {
+    writeOk = false;
+  }
+  if (::close(fd) != 0) {
+    writeOk = false;
+  }
+  if (!writeOk) {
+    QFile::remove(tmpPath);
+    return false;
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmpEnc.constData(),
+                          QFile::encodeName(targetPath).constData(), ec);
+  if (ec) {
+    QFile::remove(tmpPath);
+    return false;
+  }
+  return true;
 }
 
 bool EngineController::restoreSessionState(const QString &filePath) {
@@ -10052,6 +10103,182 @@ bool EngineController::deleteUserDspPreset(const QString &kind,
 QVariantMap EngineController::lastDspPresetReport() const {
   std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
   return m_lastDspPresetReport.toVariantMap();
+}
+
+bool EngineController::isAnyDeckPlaying() const noexcept {
+  if (!m_deckManager) {
+    return false;
+  }
+  for (char cid : {'A', 'B', 'C', 'D'}) {
+    if (const auto *d = m_deckManager->deck(cid)) {
+      if (d->isPlaying()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool EngineController::isAudioOutputRunningLive() const noexcept {
+  return m_audioOutput && !m_audioOutput->isOfflineSimulationMode() &&
+         m_audioOutput->isRunning();
+}
+
+void EngineController::stopTimersForShutdown() {
+  if (m_trackTimer) {
+    m_trackTimer->stop();
+  }
+  if (m_dspTimer) {
+    m_dspTimer->stop();
+  }
+  if (m_calProbeTimer) {
+    m_calProbeTimer->stop();
+  }
+  if (m_settingsSaveDebounceTimer) {
+    m_settingsSaveDebounceTimer->stop();
+  }
+}
+
+void EngineController::beginAudioFadeOutForShutdown() {
+  if (m_pipeline) {
+    m_pipeline->setShutdownMute(true);
+  }
+  if (m_calActive) {
+    finishHardwareCalibration(false, true);
+  }
+  if (m_insertNode) {
+    const auto st = m_insertNode->bridge().state();
+    if (st != engine::insert::InsertState::NotConfigured &&
+        st != engine::insert::InsertState::Disconnected) {
+      // Transition bridge safely to Disconnected without terminating external host process
+      m_insertNode->bridge().handleDisconnect();
+      syncExternalInsertBypassToPipeline(true);
+      emit externalInsertStatusChanged();
+    }
+  }
+}
+
+void EngineController::stopAllDecksForShutdown(const QString &reason) {
+  if (!m_deckManager) {
+    return;
+  }
+  const std::string r = reason.toStdString();
+  for (char cid : {'A', 'B', 'C', 'D'}) {
+    if (auto *d = m_deckManager->deck(cid)) {
+      d->stop(r);
+      emit deckStateChanged(QString(cid));
+    }
+  }
+}
+
+bool EngineController::shutdownAudioOutputWithTimeout(uint32_t timeoutMs,
+                                                      QString *outBackendName) {
+  if (outBackendName) {
+    *outBackendName = m_activeAudioBackend;
+  }
+  m_audioControlManager.reset();
+  if (!m_audioOutput) {
+    return true;
+  }
+  const uint32_t testDelayMs =
+      m_testAudioShutdownDelayMs.load(std::memory_order_acquire);
+  std::shared_ptr<engine::backend::AudioOutput> sharedOut =
+      std::move(m_audioOutput);
+  auto donePromise = std::make_shared<std::promise<void>>();
+  auto doneFuture = donePromise->get_future();
+  std::thread stopThread([sharedOut, testDelayMs, donePromise]() mutable {
+    if (testDelayMs > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(testDelayMs));
+    }
+    sharedOut->shutdown();
+    sharedOut.reset();
+    donePromise->set_value();
+  });
+
+  if (doneFuture.wait_for(std::chrono::milliseconds(timeoutMs)) ==
+      std::future_status::ready) {
+    if (stopThread.joinable()) {
+      stopThread.join();
+    }
+    return true;
+  }
+
+  // Timeout exceeded: detach hung shutdown thread; sharedOut keeps AudioOutput
+  // alive until the detached thread completes without UAF or leaks.
+  if (stopThread.joinable()) {
+    stopThread.detach();
+  }
+  return false;
+}
+
+void EngineController::stopBackgroundWorkersWithTimeout(
+    uint32_t timeoutMs, QStringList *outTimedOutWorkers) {
+  // 1. Level-match worker thread
+  m_levelMatchCancel.store(true, std::memory_order_release);
+  if (m_levelMatchThread.joinable()) {
+    auto donePromise = std::make_shared<std::promise<void>>();
+    auto doneFuture = donePromise->get_future();
+    std::thread joinThread(
+        [t = std::move(m_levelMatchThread), donePromise]() mutable {
+          if (t.joinable()) {
+            t.join();
+          }
+          donePromise->set_value();
+        });
+    if (doneFuture.wait_for(std::chrono::milliseconds(timeoutMs)) ==
+        std::future_status::ready) {
+      if (joinThread.joinable()) {
+        joinThread.join();
+      }
+    } else {
+      if (joinThread.joinable()) {
+        joinThread.detach();
+      }
+      if (outTimedOutWorkers) {
+        outTimedOutWorkers->append(QStringLiteral("LevelMatchWorker"));
+      }
+    }
+  }
+
+  // 2. Decoder worker threads (Decks A-D)
+  if (m_deckManager) {
+    std::vector<char> timedOutDecks;
+    if (!m_deckManager->stopAllWorkersWithTimeout(timeoutMs, &timedOutDecks)) {
+      m_hasDetachedDecoder.store(true, std::memory_order_release);
+      if (outTimedOutWorkers) {
+        for (char c : timedOutDecks) {
+          outTimedOutWorkers->append(QStringLiteral("DecoderWorker_%1").arg(c));
+        }
+      }
+    }
+  }
+
+  // 3. Waveform extractor background thread
+  if (m_waveformExtractor) {
+    if (!m_waveformExtractor->waitForStop(timeoutMs)) {
+      m_hasDetachedWaveform.store(true, std::memory_order_release);
+      if (outTimedOutWorkers) {
+        outTimedOutWorkers->append(QStringLiteral("WaveformExtractor"));
+      }
+    }
+  }
+}
+
+void EngineController::destroyManagedResourcesForShutdown() {
+  stopTimersForShutdown();
+  // Destroy in strict reverse ownership order (skip immediate delete if a worker
+  // timed out and had to detach so it cannot suffer UAF while finishing).
+  m_audioControlManager.reset();
+  m_audioOutput.reset();
+  m_insertTransport.reset();
+  m_insertNode.reset();
+  m_pipeline.reset();
+  if (!m_hasDetachedDecoder.load(std::memory_order_acquire)) {
+    m_deckManager.reset();
+  }
+  if (!m_hasDetachedWaveform.load(std::memory_order_acquire)) {
+    m_waveformExtractor.reset();
+  }
 }
 
 } // namespace desk32::core

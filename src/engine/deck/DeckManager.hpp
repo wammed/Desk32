@@ -226,6 +226,27 @@ public:
         return 0;
     }
 
+    /// Cooperative stop & join of all 4 deck decoder workers with per-worker timeout (Spec §4 / §4.1).
+    /// Returns true if all workers stopped within timeoutMsPerDeck, false if any timed out.
+    bool stopAllWorkersWithTimeout(uint32_t timeoutMsPerDeck = 3000,
+                                   std::vector<char>* outTimedOutDecks = nullptr) {
+        for (auto& d : m_decks) {
+            if (d) {
+                d->requestWorkerStop();
+            }
+        }
+        bool allJoined = true;
+        for (size_t i = 0; i < m_decks.size(); ++i) {
+            if (m_decks[i] && !m_decks[i]->waitForWorkerStop(timeoutMsPerDeck)) {
+                allJoined = false;
+                if (outTimedOutDecks) {
+                    outTimedOutDecks->push_back(static_cast<char>('A' + i));
+                }
+            }
+        }
+        return allJoined;
+    }
+
 private:
     void pauseOtherDecks(const ReferenceDeck* target, bool markFolderSwitch) {
         for (auto& d : m_decks) {

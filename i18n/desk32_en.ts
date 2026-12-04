@@ -3221,6 +3221,22 @@ PRESERVE</source>
         <source>WS: READ-ONLY</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Safely exit application (Ctrl+Q)</source>
+        <translation>Safely exit application (Ctrl+Q)</translation>
+    </message>
+    <message>
+        <source>Shutting down...</source>
+        <translation>Shutting down...</translation>
+    </message>
+    <message>
+        <source>Waiting...</source>
+        <translation>Waiting...</translation>
+    </message>
+    <message>
+        <source>EXIT</source>
+        <translation>EXIT</translation>
+    </message>
 </context>
 <context>
     <name>WorkspacePanel</name>
@@ -4341,6 +4357,22 @@ PRESERVE</source>
         <source>Folder import finished: %1/%2 file(s) verified, %3 excluded (unsupported format)</source>
         <translation>Folder import finished: %1/%2 file(s) verified, %3 excluded (unsupported format)</translation>
     </message>
+    <message>
+        <source>Rolling back workspace to %1...</source>
+        <translation>Rolling back workspace to %1...</translation>
+    </message>
+    <message>
+        <source>Creating checkpoint...</source>
+        <translation>Creating checkpoint...</translation>
+    </message>
+    <message>
+        <source>Running garbage collection...</source>
+        <translation>Running garbage collection...</translation>
+    </message>
+    <message>
+        <source>Importing folder into workspace...</source>
+        <translation>Importing folder into workspace...</translation>
+    </message>
 </context>
 <context>
     <name>desk32::core::EngineController</name>
@@ -4533,6 +4565,130 @@ PRESERVE</source>
     <message>
         <source>Cannot start album render: no renderable audio files found in &apos;%1&apos; (Error %2).</source>
         <translation>Cannot start album render: no renderable audio files found in &apos;%1&apos; (Error %2).</translation>
+    </message>
+</context>
+<context>
+    <name>SafeExitModal</name>
+    <message>
+        <source>WORKSPACE OPERATION IN PROGRESS</source>
+        <translation>WORKSPACE OPERATION IN PROGRESS</translation>
+    </message>
+    <message>
+        <source>WAITING FOR WORKSPACE OPERATION</source>
+        <translation>WAITING FOR WORKSPACE OPERATION</translation>
+    </message>
+    <message>
+        <source>ACTIVE JOB IN PROGRESS</source>
+        <translation>ACTIVE JOB IN PROGRESS</translation>
+    </message>
+    <message>
+        <source>EXIT DESK32</source>
+        <translation>EXIT DESK32</translation>
+    </message>
+    <message>
+        <source>SHUTTING DOWN</source>
+        <translation>SHUTTING DOWN</translation>
+    </message>
+    <message>
+        <source>EXTENDED WORKSPACE WAIT</source>
+        <translation>EXTENDED WORKSPACE WAIT</translation>
+    </message>
+    <message>
+        <source>A workspace operation is in progress. To protect data integrity, Desk32 will exit after the operation completes.</source>
+        <translation>A workspace operation is in progress. To protect data integrity, Desk32 will exit after the operation completes.</translation>
+    </message>
+    <message>
+        <source>Waiting for the active workspace operation to finish safely before exiting...</source>
+        <translation>Waiting for the active workspace operation to finish safely before exiting...</translation>
+    </message>
+    <message>
+        <source>Render and folder import jobs are currently running. Abort them and exit safely?</source>
+        <translation>Render and folder import jobs are currently running. Abort them and exit safely?</translation>
+    </message>
+    <message>
+        <source>A Render job is currently running. Abort it and exit safely?
+Newly created render output files will be rolled back completely.</source>
+        <translation>A Render job is currently running. Abort it and exit safely?
+Newly created render output files will be rolled back completely.</translation>
+    </message>
+    <message>
+        <source>A folder import is currently running. Abort it and exit safely?
+The current file&apos;s temporary copy will be discarded while already committed files are preserved.</source>
+        <translation>A folder import is currently running. Abort it and exit safely?
+The current file&apos;s temporary copy will be discarded while already committed files are preserved.</translation>
+    </message>
+    <message>
+        <source>Exit Desk32?
+Playback is currently active and will be stopped safely before exiting.</source>
+        <translation>Exit Desk32?
+Playback is currently active and will be stopped safely before exiting.</translation>
+    </message>
+    <message>
+        <source>Exit Desk32?</source>
+        <translation>Exit Desk32?</translation>
+    </message>
+    <message>
+        <source>Shutting down...</source>
+        <translation>Shutting down...</translation>
+    </message>
+    <message>
+        <source>The workspace operation is taking longer than expected. Continue waiting safely, or force exit?</source>
+        <translation>The workspace operation is taking longer than expected. Continue waiting safely, or force exit?</translation>
+    </message>
+    <message>
+        <source>Active operation: %1</source>
+        <translation>Active operation: %1</translation>
+    </message>
+    <message>
+        <source>Stopping audio streams, flushing operation logs, and releasing workspace locks...</source>
+        <translation>Stopping audio streams, flushing operation logs, and releasing workspace locks...</translation>
+    </message>
+    <message>
+        <source>Cancel (Esc)</source>
+        <translation>Cancel (Esc)</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>Keep Waiting</source>
+        <translation>Keep Waiting</translation>
+    </message>
+    <message>
+        <source>Wait &amp; Exit</source>
+        <translation>Wait &amp; Exit</translation>
+    </message>
+    <message>
+        <source>Abort &amp; Exit</source>
+        <translation>Abort &amp; Exit</translation>
+    </message>
+    <message>
+        <source>Force Exit</source>
+        <translation>Force Exit</translation>
+    </message>
+    <message>
+        <source>Exit (Enter)</source>
+        <translation>Exit (Enter)</translation>
+    </message>
+</context>
+<context>
+    <name>desk32::core::ShutdownController</name>
+    <message>
+        <source>Waiting for workspace operation to complete...</source>
+        <translation>Waiting for workspace operation to complete...</translation>
+    </message>
+    <message>
+        <source>Workspace operation is taking longer than expected.</source>
+        <translation>Workspace operation is taking longer than expected.</translation>
+    </message>
+    <message>
+        <source>Forcing exit...</source>
+        <translation>Forcing exit...</translation>
+    </message>
+    <message>
+        <source>Shutting down...</source>
+        <translation>Shutting down...</translation>
     </message>
 </context>
 </TS>

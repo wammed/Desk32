@@ -90,8 +90,7 @@ QString displayNameForProbedCodec(const std::string &codecName) {
       lower == QStringLiteral("pcm_s32le") ||
       lower == QStringLiteral("pcm_f32le") ||
       lower == QStringLiteral("pcm_f64le") ||
-      lower == QStringLiteral("pcm_u8") ||
-      lower == QStringLiteral("pcm_s8")) {
+      lower == QStringLiteral("pcm_u8") || lower == QStringLiteral("pcm_s8")) {
     return QStringLiteral("WAV");
   }
   if (lower.startsWith(QStringLiteral("pcm_"))) {
@@ -313,6 +312,101 @@ void WorkspaceManager::stopWorkerThread() {
   m_workerThreadId = std::thread::id{};
 }
 
+void WorkspaceManager::stopWatcherForShutdown() { clearWatcherPaths(); }
+
+void WorkspaceManager::stopWorkerThreadForShutdown() { stopWorkerThread(); }
+
+bool WorkspaceManager::isAtomicOperationInProgress() const noexcept {
+  return m_atomicOpCount.load(std::memory_order_acquire) > 0;
+}
+
+QString WorkspaceManager::activeAtomicOperationName() const {
+  std::lock_guard<std::mutex> lock(m_opMutex);
+  return m_activeAtomicOpName;
+}
+
+bool WorkspaceManager::isFolderImportInProgress() const noexcept {
+  return m_folderImportCount.load(std::memory_order_acquire) > 0;
+}
+
+void WorkspaceManager::cancelFolderImport() {
+  m_cancelFolderImport.store(true, std::memory_order_release);
+}
+
+void WorkspaceManager::pushAtomicOp(const QString &opName) {
+  {
+    std::lock_guard<std::mutex> lock(m_opMutex);
+    m_activeAtomicOpName = opName;
+  }
+  m_atomicOpCount.fetch_add(1, std::memory_order_acq_rel);
+  if (QThread::currentThread() == this->thread()) {
+    emit activeOperationsChanged();
+  } else if (QCoreApplication::instance()) {
+    QMetaObject::invokeMethod(
+        this, [this]() { emit activeOperationsChanged(); },
+        Qt::QueuedConnection);
+  }
+}
+
+void WorkspaceManager::popAtomicOp() {
+  const int prev = m_atomicOpCount.fetch_sub(1, std::memory_order_acq_rel);
+  const bool finishedAll = (prev <= 1);
+  if (finishedAll) {
+    std::lock_guard<std::mutex> lock(m_opMutex);
+    m_activeAtomicOpName.clear();
+  }
+  if (QThread::currentThread() == this->thread()) {
+    emit activeOperationsChanged();
+    if (finishedAll) {
+      emit atomicOperationFinished();
+    }
+  } else if (QCoreApplication::instance()) {
+    QMetaObject::invokeMethod(
+        this,
+        [this, finishedAll]() {
+          emit activeOperationsChanged();
+          if (finishedAll) {
+            emit atomicOperationFinished();
+          }
+        },
+        Qt::QueuedConnection);
+  }
+}
+
+void WorkspaceManager::pushFolderImport() {
+  const int prev = m_folderImportCount.fetch_add(1, std::memory_order_acq_rel);
+  if (prev == 0) {
+    m_cancelFolderImport.store(false, std::memory_order_release);
+  }
+  if (QThread::currentThread() == this->thread()) {
+    emit activeOperationsChanged();
+  } else if (QCoreApplication::instance()) {
+    QMetaObject::invokeMethod(
+        this, [this]() { emit activeOperationsChanged(); },
+        Qt::QueuedConnection);
+  }
+}
+
+void WorkspaceManager::popFolderImport() {
+  const int prev = m_folderImportCount.fetch_sub(1, std::memory_order_acq_rel);
+  if (prev <= 1) {
+    m_cancelFolderImport.store(false, std::memory_order_release);
+  }
+  if (QThread::currentThread() == this->thread()) {
+    emit activeOperationsChanged();
+  } else if (QCoreApplication::instance()) {
+    QMetaObject::invokeMethod(
+        this, [this]() { emit activeOperationsChanged(); },
+        Qt::QueuedConnection);
+  }
+}
+
+void WorkspaceManager::beginSimulatedAtomicOpForTesting(const QString &opName) {
+  pushAtomicOp(opName);
+}
+
+void WorkspaceManager::endSimulatedAtomicOpForTesting() { popAtomicOp(); }
+
 void WorkspaceManager::setConfigFilePathForTesting(const QString &path) {
   std::lock_guard<std::mutex> lock(m_stateMutex);
   m_customConfigPath = path;
@@ -333,6 +427,14 @@ QString WorkspaceManager::configFilePath() const {
 
 void WorkspaceManager::resetForTesting() {
   closeWorkspaceForShutdown();
+  startWorkerThread();
+  {
+    std::lock_guard<std::mutex> lock(m_opMutex);
+    m_atomicOpCount.store(0, std::memory_order_release);
+    m_folderImportCount.store(0, std::memory_order_release);
+    m_cancelFolderImport.store(false, std::memory_order_release);
+    m_activeAtomicOpName.clear();
+  }
   {
     std::lock_guard<std::mutex> lock(m_stateMutex);
     m_selectionFinalized = false;
@@ -355,6 +457,7 @@ void WorkspaceManager::resetForTesting() {
 
 void WorkspaceManager::simulateAppRestartForTesting() {
   closeWorkspaceForShutdown();
+  startWorkerThread();
   {
     std::lock_guard<std::mutex> lock(m_stateMutex);
     m_selectionFinalized = false;
@@ -573,11 +676,10 @@ bool WorkspaceManager::checkRegularNoHardlink(const QString &absPath,
   return true;
 }
 
-bool WorkspaceManager::copyFileReadOnlyVerified(const QString &srcAbsPath,
-                                                const QString &dstAbsPath,
-                                                const QString &expectedSha256,
-                                                QString &outActualSha256,
-                                                QString &outError) {
+bool WorkspaceManager::copyFileReadOnlyVerified(
+    const QString &srcAbsPath, const QString &dstAbsPath,
+    const QString &expectedSha256, QString &outActualSha256, QString &outError,
+    const std::atomic<bool> *cancelFlag) {
   outActualSha256.clear();
   outError.clear();
 
@@ -629,6 +731,11 @@ bool WorkspaceManager::copyFileReadOnlyVerified(const QString &srcAbsPath,
   std::array<char, 65536> buf{};
   bool ioOk = true;
   while (true) {
+    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+      outError = QStringLiteral("Import cancelled during file copy.");
+      ioOk = false;
+      break;
+    }
     const ssize_t n = ::read(srcFd, buf.data(), buf.size());
     if (n > 0) {
       writeHash.addData(QByteArrayView(buf.data(), static_cast<qsizetype>(n)));
@@ -2020,7 +2127,8 @@ WorkspaceManager::listWorkspaceFiles(const QString &relativeSubDir) const {
                 e.logOnlyProvenance || it->second.logOnlyProvenance;
           }
           e.externallyAdded = extAdded;
-          e.origin = classifyOriginFromState(e.metadata, logOnlyImported, extAdded);
+          e.origin =
+              classifyOriginFromState(e.metadata, logOnlyImported, extAdded);
           if (it != prevIndex.end() && it->second.sha256 != e.sha256) {
             e.externallyModified = true;
             e.externalChangeDetail =
@@ -2176,17 +2284,17 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
       return res;
     }
 
-    // Extension gate + codec policy (A1: probe known unsupported audio extensions
-    // so genuine .aac/.wma/.dsf/.dff return 1006/1007/1008; non-audio or
-    // unreadable non-supported extensions fail with 7016).
+    // Extension gate + codec policy (A1: probe known unsupported audio
+    // extensions so genuine .aac/.wma/.dsf/.dff return 1006/1007/1008;
+    // non-audio or unreadable non-supported extensions fail with 7016).
     const QString extLower = QFileInfo(sourceCanon).suffix().toLower();
     const bool supportedExt = isSupportedAudioFileName(sourceCanon);
     const bool knownUnsupAudioExt =
         session::FolderSession::isKnownUnsupportedAudioExtension(extLower);
     auto rejectUnsupportedExtension = [&]() -> ImportResult {
       const QString extLabel = extLower.isEmpty()
-          ? QFileInfo(sourceCanon).fileName()
-          : (QStringLiteral(".") + extLower);
+                                   ? QFileInfo(sourceCanon).fileName()
+                                   : (QStringLiteral(".") + extLower);
       res.status = ImportResultStatus::Failed;
       res.message =
           tr("Unsupported audio file format '%1' (Error %2).")
@@ -2196,13 +2304,14 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
       QJsonObject det;
       det.insert(QStringLiteral("source_path"), sourceCanon);
       det.insert(QStringLiteral("extension"), extLower);
-      det.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
+      det.insert(QStringLiteral("reason"),
+                 QStringLiteral("unsupported_format"));
       core::log::LogService::instance().log(
           "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
           sourceCanon,
           QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
-          "", "",
-          core::log::ErrorCode::WorkspaceImportExcludedUnsupported, 0.0);
+          "", "", core::log::ErrorCode::WorkspaceImportExcludedUnsupported,
+          0.0);
       return res;
     };
 
@@ -2222,27 +2331,27 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
               rejCodec, core::log::ErrorCode::TrackOpenFailed);
           res.status = ImportResultStatus::Failed;
           if (rejCodec == decoder::RejectedAudioCodec::Wma) {
-            res.message =
-                tr("WMA audio format is not supported due to licensing policy (Error %1).")
-                    .arg(rejCode);
+            res.message = tr("WMA audio format is not supported due to "
+                             "licensing policy (Error %1).")
+                              .arg(rejCode);
           } else if (rejCodec == decoder::RejectedAudioCodec::Dsd) {
-            res.message =
-                tr("DSD audio format is not supported (Error %1).")
-                    .arg(rejCode);
+            res.message = tr("DSD audio format is not supported (Error %1).")
+                              .arg(rejCode);
           } else {
-            res.message =
-                tr("AAC audio format is not supported due to licensing policy (Error %1).")
-                    .arg(rejCode);
+            res.message = tr("AAC audio format is not supported due to "
+                             "licensing policy (Error %1).")
+                              .arg(rejCode);
           }
           setLastError(res.message);
           QJsonObject rejDet;
-          rejDet.insert(QStringLiteral("reason"),
-                        QString::fromLatin1(
-                            decoder::rejectedCodecLogReason(rejCodec)));
+          rejDet.insert(
+              QStringLiteral("reason"),
+              QString::fromLatin1(decoder::rejectedCodecLogReason(rejCodec)));
           core::log::LogService::instance().log(
               "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
               sourceCanon,
-              QString::fromUtf8(QJsonDocument(rejDet).toJson(QJsonDocument::Compact)),
+              QString::fromUtf8(
+                  QJsonDocument(rejDet).toJson(QJsonDocument::Compact)),
               "", "", rejCode, 0.0);
           return res;
         }
@@ -2260,25 +2369,27 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
               core::log::ErrorCode::WorkspaceNonStereoRejected, 0.0);
           return res;
         }
-        const QString errDetail = decErr.empty()
-            ? QStringLiteral("Decoder failed to open audio file.")
-            : QString::fromStdString(decErr);
+        const QString errDetail =
+            decErr.empty()
+                ? QStringLiteral("Decoder failed to open audio file.")
+                : QString::fromStdString(decErr);
         res.status = ImportResultStatus::Failed;
-        res.message =
-            tr("Cannot import '%1': audio file could not be opened by decoder (%2) (Error %3).")
-                .arg(QFileInfo(sourceCanon).fileName(), errDetail)
-                .arg(core::log::ErrorCode::TrackOpenFailed);
+        res.message = tr("Cannot import '%1': audio file could not be opened "
+                         "by decoder (%2) (Error %3).")
+                          .arg(QFileInfo(sourceCanon).fileName(), errDetail)
+                          .arg(core::log::ErrorCode::TrackOpenFailed);
         setLastError(res.message);
         QJsonObject det;
         det.insert(QStringLiteral("source_path"), sourceCanon);
-        det.insert(QStringLiteral("reason"), QStringLiteral("decoder_open_failed"));
+        det.insert(QStringLiteral("reason"),
+                   QStringLiteral("decoder_open_failed"));
         det.insert(QStringLiteral("decoder_error"), errDetail);
         core::log::LogService::instance().log(
             "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
             sourceCanon,
-            QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
-            "", "",
-            core::log::ErrorCode::TrackOpenFailed, 0.0);
+            QString::fromUtf8(
+                QJsonDocument(det).toJson(QJsonDocument::Compact)),
+            "", "", core::log::ErrorCode::TrackOpenFailed, 0.0);
         return res;
       } else if (probeDecoder.formatInfo().channels != 2) {
         res.status = ImportResultStatus::Failed;
@@ -2305,8 +2416,8 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
                "unsupported '%3' extension. Rename the file to match its "
                "actual format (Error %4).")
                 .arg(fileName, detectedLabel, extLabel,
-                     QString::number(
-                         core::log::ErrorCode::WorkspaceImportExcludedUnsupported));
+                     QString::number(core::log::ErrorCode::
+                                         WorkspaceImportExcludedUnsupported));
         setLastError(res.message);
         QJsonObject det;
         det.insert(QStringLiteral("source_path"), sourceCanon);
@@ -2318,9 +2429,10 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
         core::log::LogService::instance().log(
             "Workspace", "ImportFile", "Failed", res.message, "AudioFile",
             sourceCanon,
-            QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
-            "", "",
-            core::log::ErrorCode::WorkspaceImportExcludedUnsupported, 0.0);
+            QString::fromUtf8(
+                QJsonDocument(det).toJson(QJsonDocument::Compact)),
+            "", "", core::log::ErrorCode::WorkspaceImportExcludedUnsupported,
+            0.0);
         return res;
       }
     }
@@ -2460,8 +2572,12 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
 
     QString actualTmpSha;
     QString copyErr;
+    const std::atomic<bool> *activeCancelFlag =
+        (m_folderImportCount.load(std::memory_order_acquire) > 0)
+            ? &m_cancelFolderImport
+            : nullptr;
     if (!copyFileReadOnlyVerified(sourceCanon, tmpAbsPath, origSha,
-                                  actualTmpSha, copyErr)) {
+                                  actualTmpSha, copyErr, activeCancelFlag)) {
       res.status = ImportResultStatus::Failed;
       res.message = copyErr;
       setLastError(copyErr);
@@ -2530,6 +2646,16 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
               ? QString("Destination appeared concurrently during import: %1")
                     .arg(destRelPath)
               : contErr;
+      setLastError(res.message);
+      return res;
+    }
+
+    if (m_folderImportCount.load(std::memory_order_acquire) > 0 &&
+        m_cancelFolderImport.load(std::memory_order_acquire)) {
+      QFile::remove(tmpAbsPath);
+      res.status = ImportResultStatus::Failed;
+      res.message =
+          QStringLiteral("Folder import cancelled; temporary file discarded.");
       setLastError(res.message);
       return res;
     }
@@ -2640,12 +2766,24 @@ WorkspaceManager::importFolder(const QString &sourceFolderPath,
   const QDir baseDir(dir.absolutePath());
   int candidateAudioCount = 0;
 
+  pushFolderImport();
+  struct FolderImportScopeExit {
+    WorkspaceManager *self;
+    ~FolderImportScopeExit() { self->popFolderImport(); }
+  } folderGuard{this};
+
   std::function<void(const QString &, const QString &)> importRecursive =
       [&](const QString &srcDir, const QString &curRelDest) {
+        if (m_cancelFolderImport.load(std::memory_order_acquire)) {
+          return;
+        }
         QDir d(srcDir);
         const QFileInfoList items = d.entryInfoList(
             QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
         for (const QFileInfo &fi : items) {
+          if (m_cancelFolderImport.load(std::memory_order_acquire)) {
+            break;
+          }
           if (fi.fileName().startsWith(QStringLiteral(".desk32")))
             continue;
           if (fi.isSymLink())
@@ -2659,8 +2797,10 @@ WorkspaceManager::importFolder(const QString &sourceFolderPath,
               results.push_back(importFile(fi.absoluteFilePath(), curRelDest));
             } else {
               const QString extLower = fi.suffix().toLower();
-              if (session::FolderSession::isKnownUnsupportedAudioExtension(extLower)) {
-                const QString relInFolder = baseDir.relativeFilePath(fi.absoluteFilePath());
+              if (session::FolderSession::isKnownUnsupportedAudioExtension(
+                      extLower)) {
+                const QString relInFolder =
+                    baseDir.relativeFilePath(fi.absoluteFilePath());
                 ImportResult excl;
                 excl.status = ImportResultStatus::ExcludedUnsupported;
                 excl.sourcePath = fi.absoluteFilePath();
@@ -2668,18 +2808,23 @@ WorkspaceManager::importFolder(const QString &sourceFolderPath,
                                    .arg(extLower, relInFolder);
 
                 QJsonObject exclDet;
-                exclDet.insert(QStringLiteral("source_path"), fi.absoluteFilePath());
+                exclDet.insert(QStringLiteral("source_path"),
+                               fi.absoluteFilePath());
                 exclDet.insert(QStringLiteral("relative_path"), relInFolder);
                 exclDet.insert(QStringLiteral("extension"), extLower);
-                exclDet.insert(QStringLiteral("reason"), QStringLiteral("unsupported_format"));
+                exclDet.insert(QStringLiteral("reason"),
+                               QStringLiteral("unsupported_format"));
                 core::log::LogService::instance().log(
                     "Workspace", "ImportFile", "Warning",
-                    QString("Excluded unsupported audio file during folder import: %1")
+                    QString("Excluded unsupported audio file during folder "
+                            "import: %1")
                         .arg(fi.absoluteFilePath()),
                     "AudioFile", fi.absoluteFilePath(),
-                    QString::fromUtf8(QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
+                    QString::fromUtf8(
+                        QJsonDocument(exclDet).toJson(QJsonDocument::Compact)),
                     QString(), QString(),
-                    core::log::ErrorCode::WorkspaceImportExcludedUnsupported, 0.0);
+                    core::log::ErrorCode::WorkspaceImportExcludedUnsupported,
+                    0.0);
 
                 results.push_back(std::move(excl));
               }
@@ -2690,16 +2835,19 @@ WorkspaceManager::importFolder(const QString &sourceFolderPath,
 
   importRecursive(dir.absolutePath(), targetSubDir);
 
-  if (candidateAudioCount == 0) {
+  if (candidateAudioCount == 0 &&
+      !m_cancelFolderImport.load(std::memory_order_acquire)) {
     const int excludedCount = static_cast<int>(results.size());
     QJsonObject det;
     det.insert(QStringLiteral("folder_path"), baseDir.absolutePath());
-    det.insert(QStringLiteral("reason"), QStringLiteral("no_supported_audio_files"));
+    det.insert(QStringLiteral("reason"),
+               QStringLiteral("no_supported_audio_files"));
     det.insert(QStringLiteral("excluded_unsupported_count"), excludedCount);
     core::log::LogService::instance().log(
         "Workspace", "ImportFolder", "Warning",
         excludedCount > 0
-            ? QString("No supported audio files found in folder '%1' (%2 unsupported file(s) excluded).")
+            ? QString("No supported audio files found in folder '%1' (%2 "
+                      "unsupported file(s) excluded).")
                   .arg(baseDir.absolutePath())
                   .arg(excludedCount)
             : QString("No supported audio files found in folder '%1'.")
@@ -2728,6 +2876,24 @@ WorkspaceManager::importFolderFromUi(const QString &sourceFolderPath,
     out.append(m);
   }
   return out;
+}
+
+void WorkspaceManager::startImportFolderAsync(const QString &sourceFolderPath,
+                                              const QString &relativeDestDir) {
+  pushFolderImport();
+  postToWorkerThread([this, sourceFolderPath, relativeDestDir]() {
+    struct ScopeGuard {
+      WorkspaceManager *self;
+      ~ScopeGuard() { self->popFolderImport(); }
+    } guard{this};
+    const QVariantList results =
+        importFolderFromUi(sourceFolderPath, relativeDestDir);
+    if (QCoreApplication::instance()) {
+      QMetaObject::invokeMethod(
+          this, [this, results]() { emit folderImportAsyncFinished(results); },
+          Qt::QueuedConnection);
+    }
+  });
 }
 
 bool WorkspaceManager::isObjectReferencedLocked(const QString &sha256) const {
@@ -2866,6 +3032,11 @@ bool WorkspaceManager::editFileTags(const QString &relativePath,
                                     QString &outError) {
   return runOnWorkerThread([this, relativePath, updatedMeta,
                             &outError]() -> bool {
+    pushAtomicOp(QStringLiteral("TagEdit"));
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
     outError.clear();
     QString absPath, relPath;
     if (!resolveInsideOpenWorkspace(relativePath, false, absPath, relPath,
@@ -3026,6 +3197,11 @@ bool WorkspaceManager::renameWorkspaceFile(const QString &relativePath,
                                            QString &outError) {
   return runOnWorkerThread([this, relativePath, newFileName,
                             &outError]() -> bool {
+    pushAtomicOp(QStringLiteral("RenameFile"));
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
     outError.clear();
     if (newFileName.isEmpty() || newFileName.contains('/') ||
         newFileName.contains('\\') || newFileName == QStringLiteral(".") ||
@@ -3131,6 +3307,11 @@ bool WorkspaceManager::moveWorkspaceFile(const QString &relativePath,
                                          QString &outError) {
   return runOnWorkerThread([this, relativePath, targetRelativeDir,
                             &outError]() -> bool {
+    pushAtomicOp(QStringLiteral("MoveFile"));
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
     outError.clear();
     QString srcAbs, srcRel;
     if (!resolveInsideOpenWorkspace(relativePath, false, srcAbs, srcRel,
@@ -3234,6 +3415,11 @@ bool WorkspaceManager::moveFileFromUi(const QString &relativePath,
 bool WorkspaceManager::deleteWorkspaceFile(const QString &relativePath,
                                            QString &outError) {
   return runOnWorkerThread([this, relativePath, &outError]() -> bool {
+    pushAtomicOp(QStringLiteral("DeleteFile"));
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
     outError.clear();
     QString absPath, relPath;
     if (!resolveInsideOpenWorkspace(relativePath, false, absPath, relPath,
@@ -3500,6 +3686,11 @@ bool WorkspaceManager::createSave(const QString &saveName, QString &outSaveId,
                                   QString &outError, bool isAutoSave) {
   return runOnWorkerThread([this, saveName, &outSaveId, &outError,
                             isAutoSave]() -> bool {
+    pushAtomicOp(QStringLiteral("CreateSave"));
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
     outSaveId.clear();
     outError.clear();
 
@@ -3603,6 +3794,23 @@ QString WorkspaceManager::createSaveFromUi(const QString &saveName) {
   QString id, err;
   createSave(saveName, id, err, false);
   return id;
+}
+
+void WorkspaceManager::startCreateSaveAsync(const QString &saveName) {
+  pushAtomicOp(QStringLiteral("CreateSave"));
+  postToWorkerThread([this, saveName]() {
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
+    QString id, err;
+    createSave(saveName, id, err, false);
+    if (QCoreApplication::instance()) {
+      QMetaObject::invokeMethod(
+          this, [this, id, err]() { emit createSaveAsyncFinished(id, err); },
+          Qt::QueuedConnection);
+    }
+  });
 }
 
 std::vector<SaveManifest> WorkspaceManager::listSaves() const {
@@ -3880,6 +4088,11 @@ QString WorkspaceManager::prepareSavedTrackForAuditionFromUi(
 
 RollbackResult WorkspaceManager::adoptSave(const QString &saveId) {
   return runOnWorkerThread([this, saveId]() -> RollbackResult {
+    pushAtomicOp(QStringLiteral("Rollback"));
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
     RollbackResult res;
     QString wsRoot;
     StopPlaybackCallback stopCb;
@@ -4320,8 +4533,29 @@ QVariantMap WorkspaceManager::adoptSaveFromUi(const QString &saveId) {
   return m;
 }
 
+void WorkspaceManager::startAdoptSaveAsync(const QString &saveId) {
+  pushAtomicOp(QStringLiteral("Rollback"));
+  postToWorkerThread([this, saveId]() {
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
+    const QVariantMap result = adoptSaveFromUi(saveId);
+    if (QCoreApplication::instance()) {
+      QMetaObject::invokeMethod(
+          this, [this, result]() { emit adoptSaveAsyncFinished(result); },
+          Qt::QueuedConnection);
+    }
+  });
+}
+
 bool WorkspaceManager::deleteSave(const QString &saveId, QString &outError) {
   return runOnWorkerThread([this, saveId, &outError]() -> bool {
+    pushAtomicOp(QStringLiteral("DeleteSave"));
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
     outError.clear();
     QString wsRoot;
     {
@@ -4375,6 +4609,11 @@ int WorkspaceManager::runGarbageCollection() {
   if (!hasOpenWorkspace())
     return 0;
   return runOnWorkerThread([this]() -> int {
+    pushAtomicOp(QStringLiteral("GarbageCollection"));
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
     QString wsRoot;
     {
       std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -4443,6 +4682,23 @@ int WorkspaceManager::runGarbageCollection() {
 
 int WorkspaceManager::runGarbageCollectionFromUi() {
   return runGarbageCollection();
+}
+
+void WorkspaceManager::startGarbageCollectionAsync() {
+  pushAtomicOp(QStringLiteral("GarbageCollection"));
+  postToWorkerThread([this]() {
+    struct AtomicScope {
+      WorkspaceManager *self;
+      ~AtomicScope() { self->popAtomicOp(); }
+    } atomicGuard{this};
+    const int removed = runGarbageCollection();
+    if (QCoreApplication::instance()) {
+      QMetaObject::invokeMethod(
+          this,
+          [this, removed]() { emit garbageCollectionAsyncFinished(removed); },
+          Qt::QueuedConnection);
+    }
+  });
 }
 
 } // namespace desk32::engine::workspace

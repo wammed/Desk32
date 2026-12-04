@@ -94,6 +94,8 @@ qt_add_executable(desk32
     src/core/SettingsManager.cpp
     src/core/LanguageManager.hpp
     src/core/LanguageManager.cpp
+    src/core/ShutdownController.hpp
+    src/core/ShutdownController.cpp
     src/core/EngineController.hpp
     src/core/EngineController.cpp
     src/core/log/LogEvent.hpp
@@ -176,6 +178,7 @@ qt_add_qml_module(desk32
         qml/components/DeckSlotCard.qml
         qml/components/PresetModalPopup.qml
         qml/components/RecessedScreenOverlay.qml
+        qml/components/SafeExitModal.qml
         qml/components/ScrollableModalPopup.qml
         qml/components/ThemeGlow.qml
         qml/components/TopConsoleBar.qml
@@ -212,6 +215,7 @@ qt_add_translations(desk32
         i18n/desk32_ja.ts
     SOURCES
         src/main.cpp
+        src/core/ShutdownController.cpp
         qml/Main.qml
         qml/DspPreviewPanel.qml
         qml/OutputDevicePanel.qml
@@ -229,6 +233,7 @@ qt_add_translations(desk32
         qml/components/DeckSlotCard.qml
         qml/components/PresetModalPopup.qml
         qml/components/RecessedScreenOverlay.qml
+        qml/components/SafeExitModal.qml
         qml/components/ScrollableModalPopup.qml
         qml/components/ThemeGlow.qml
         qml/components/TopConsoleBar.qml

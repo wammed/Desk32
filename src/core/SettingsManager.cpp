@@ -10,7 +10,13 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QUuid>
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <filesystem>
+#include <unistd.h>
 
 namespace desk32::core {
 
@@ -261,16 +267,59 @@ bool SettingsManager::saveLocked() const
     if (!QDir().mkpath(dirPath)) {
         return false;
     }
-    QSaveFile saveFile(path);
-    if (!saveFile.open(QIODevice::WriteOnly)) {
-        return false;
-    }
+
     const QByteArray json = QJsonDocument(m_root).toJson(QJsonDocument::Indented);
-    if (saveFile.write(json) != json.size()) {
-        saveFile.cancelWriting();
+    const QString tmpPath = dirPath + QStringLiteral("/.settings.json.tmp.%1")
+                                          .arg(QUuid::createUuid().toString(QUuid::Id128).left(12));
+    const QByteArray tmpEnc = QFile::encodeName(tmpPath);
+    const int fd = ::open(tmpEnc.constData(),
+                          O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) {
         return false;
     }
-    return saveFile.commit();
+
+    qsizetype writtenTotal = 0;
+    bool writeOk = true;
+    while (writtenTotal < json.size()) {
+        const ssize_t w = ::write(fd, json.constData() + writtenTotal,
+                                  static_cast<size_t>(json.size() - writtenTotal));
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            writeOk = false;
+            break;
+        }
+        writtenTotal += w;
+    }
+
+    if (writeOk && ::fsync(fd) != 0) {
+        writeOk = false;
+    }
+    if (::close(fd) != 0) {
+        writeOk = false;
+    }
+
+    if (!writeOk) {
+        QFile::remove(tmpPath);
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::rename(tmpEnc.constData(), QFile::encodeName(path).constData(), ec);
+    if (ec) {
+        QFile::remove(tmpPath);
+        return false;
+    }
+
+    // Best-effort directory fsync for crash durability
+    const QByteArray dirEnc = QFile::encodeName(dirPath);
+    const int dirFd = ::open(dirEnc.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd >= 0) {
+        ::fsync(dirFd);
+        ::close(dirFd);
+    }
+    return true;
 }
 
 bool SettingsManager::save() const

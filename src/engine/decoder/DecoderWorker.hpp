@@ -165,6 +165,11 @@ public:
     bool openTrack(const std::string& filePath, double graphSampleRate);
     bool openSyntheticTrack(uint64_t totalFrames, double sampleRate, double graphSampleRate, const std::string& path = "synthetic://sine");
     void closeTrack();
+    void requestStop() noexcept;
+    bool waitForStop(uint32_t timeoutMs = 3000);
+    void setTestStopDelayMs(uint32_t delayMs) noexcept {
+        m_testStopDelayMs.store(delayMs, std::memory_order_release);
+    }
     void play() noexcept;
     void pause() noexcept;
     void stop() noexcept;
@@ -297,6 +302,13 @@ private:
     std::mutex m_cmdMutex;
     std::condition_variable m_cmdCv;
     std::vector<WorkerCommand> m_pendingCommands;
+    std::atomic<uint32_t> m_testStopDelayMs{0};
+    struct ExitSync {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool exited{false};
+    };
+    std::shared_ptr<ExitSync> m_exitSync{std::make_shared<ExitSync>()};
     std::function<void(uint64_t)> m_preCommitHook;
 #ifdef DESK32_ENABLE_TEST_HOOKS
     std::function<void(uint64_t)> m_inTransitionHook;

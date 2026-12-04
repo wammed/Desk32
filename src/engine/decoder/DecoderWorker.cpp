@@ -191,6 +191,13 @@ DecoderWorker::DecoderWorker() {
 }
 
 DecoderWorker::~DecoderWorker() {
+  requestStop();
+  if (m_thread.joinable()) {
+    m_thread.join();
+  }
+}
+
+void DecoderWorker::requestStop() noexcept {
   {
     std::lock_guard<std::mutex> trackLock(m_trackMutex);
     m_activeRequestId.store(0, std::memory_order_release);
@@ -209,9 +216,27 @@ DecoderWorker::~DecoderWorker() {
     m_pendingCommands.clear();
     m_cmdCv.notify_all();
   }
-  if (m_thread.joinable()) {
-    m_thread.join();
+}
+
+bool DecoderWorker::waitForStop(uint32_t timeoutMs) {
+  requestStop();
+  auto exitSync = m_exitSync;
+  bool exited = false;
+  {
+    std::unique_lock<std::mutex> lock(exitSync->mutex);
+    exited = exitSync->cv.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                                   [&exitSync]() { return exitSync->exited; });
   }
+  if (exited) {
+    if (m_thread.joinable()) {
+      m_thread.join();
+    }
+    return true;
+  }
+  if (m_thread.joinable()) {
+    m_thread.detach();
+  }
+  return false;
 }
 
 bool DecoderWorker::openTrack(const std::string &filePath,
@@ -617,6 +642,9 @@ size_t DecoderWorker::readAudioBlock(double *outLeft, double *outRight,
 }
 
 void DecoderWorker::workerLoop() {
+  auto exitSync = m_exitSync;
+  const std::atomic<uint32_t> *delayPtr = &m_testStopDelayMs;
+  (void)delayPtr;
   while (m_running.load(std::memory_order_acquire)) {
     const int64_t iterStartNs = steadyNowNs();
     if (m_lastWorkerIterNs > 0 && iterStartNs >= m_lastWorkerIterNs) {
@@ -708,6 +736,17 @@ void DecoderWorker::workerLoop() {
       }
     }
   }
+
+  const uint32_t delayMs = m_testStopDelayMs.load(std::memory_order_acquire);
+  if (delayMs > 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(exitSync->mutex);
+    exitSync->exited = true;
+  }
+  exitSync->cv.notify_all();
 }
 
 void DecoderWorker::processCommand(const WorkerCommand &cmd) {

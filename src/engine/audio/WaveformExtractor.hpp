@@ -56,6 +56,13 @@ public:
     /// Enqueue background waveform extraction (no-op if already cached in memory).
     void requestWaveform(const std::string& filePath);
 
+    /// Cooperative shutdown with optional timeout (Spec §4 / §4.1).
+    void requestStop();
+    bool waitForStop(uint32_t timeoutMs = 3000);
+    void setTestStopDelayMs(uint32_t delayMs) noexcept {
+        m_testStopDelayMs.store(delayMs, std::memory_order_release);
+    }
+
     [[nodiscard]] bool isExtracting(const std::string& filePath) const;
     [[nodiscard]] bool hasWaveform(const std::string& filePath) const;
     [[nodiscard]] bool getWaveform(const std::string& filePath, WaveformData& outData) const;
@@ -85,6 +92,13 @@ private:
     ReadyCallback m_readyCallback;
 
     std::atomic<bool> m_stop{false};
+    std::atomic<uint32_t> m_testStopDelayMs{0};
+    struct ExitSync {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool exited{false};
+    };
+    std::shared_ptr<ExitSync> m_exitSync{std::make_shared<ExitSync>()};
     std::thread m_worker;
 };
 

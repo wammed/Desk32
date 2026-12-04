@@ -49,6 +49,56 @@ void RenderEngine::stop() {
     }
 }
 
+bool RenderEngine::stopWithTimeout(uint32_t timeoutMs) {
+    clearTestTaskHook();
+    clearTestConvertHook();
+    cancelAllRenders();
+    {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        m_stopWorker.store(true, std::memory_order_release);
+    }
+    m_queueCv.notify_all();
+    bool exited = false;
+    {
+        std::unique_lock<std::mutex> lock(m_exitMutex);
+        exited = m_exitCv.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                                   [this]() { return m_workerExited; });
+    }
+    if (exited) {
+        if (m_workerThread.joinable()) {
+            m_workerThread.join();
+        }
+        return true;
+    }
+    if (m_workerThread.joinable()) {
+        m_workerThread.detach();
+    }
+    return false;
+}
+
+void RenderEngine::restartForTesting() {
+    if (m_workerThread.joinable()) {
+        stop();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        while (!m_taskQueue.empty()) {
+            m_taskQueue.pop();
+        }
+        m_currentTask = RenderTaskInfo{};
+        m_stopWorker.store(false, std::memory_order_release);
+        m_cancelRequested.store(false, std::memory_order_release);
+        m_cancelAllRequested.store(false, std::memory_order_release);
+        m_isRendering.store(false, std::memory_order_release);
+        m_workerState.store(RenderWorkerState::Idle, std::memory_order_release);
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_exitMutex);
+        m_workerExited = false;
+    }
+    m_workerThread = std::thread(&RenderEngine::workerLoop, this);
+}
+
 RenderWorkerState RenderEngine::workerState() const noexcept {
     std::lock_guard<std::mutex> lock(m_queueMutex);
     return m_workerState.load(std::memory_order_acquire);
@@ -835,6 +885,11 @@ void RenderEngine::workerLoop() {
     }
 
     workerSeqMgr.close();
+    {
+        std::lock_guard<std::mutex> lock(m_exitMutex);
+        m_workerExited = true;
+    }
+    m_exitCv.notify_all();
 }
 
 bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqMgr) {

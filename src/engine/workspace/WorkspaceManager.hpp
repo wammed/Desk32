@@ -164,6 +164,9 @@ class WorkspaceManager : public QObject {
     Q_PROPERTY(QString openWorkspacePath READ openWorkspacePath NOTIFY workspaceStateChanged)
     Q_PROPERTY(qint64 saveStoreTotalBytes READ saveStoreTotalBytes NOTIFY workspaceContentsChanged)
     Q_PROPERTY(int externalModificationCount READ externalModificationCount NOTIFY externalModificationDetected)
+    Q_PROPERTY(bool atomicOperationInProgress READ isAtomicOperationInProgress NOTIFY activeOperationsChanged)
+    Q_PROPERTY(QString activeAtomicOperationName READ activeAtomicOperationName NOTIFY activeOperationsChanged)
+    Q_PROPERTY(bool folderImportInProgress READ isFolderImportInProgress NOTIFY activeOperationsChanged)
 
 public:
     static WorkspaceManager& instance();
@@ -215,7 +218,16 @@ public:
     bool registerAndOpenWorkspace(const QString& dirPath, QString& outError);
     bool unregisterWorkspace(const QString& dirPath, QString& outError);
     void enterReadOnlyMode();
+    void stopWatcherForShutdown();
+    void stopWorkerThreadForShutdown();
     void closeWorkspaceForShutdown();
+
+    [[nodiscard]] bool isAtomicOperationInProgress() const noexcept;
+    [[nodiscard]] QString activeAtomicOperationName() const;
+    [[nodiscard]] bool isFolderImportInProgress() const noexcept;
+    Q_INVOKABLE void cancelFolderImport();
+    void beginSimulatedAtomicOpForTesting(const QString& opName);
+    void endSimulatedAtomicOpForTesting();
 
     [[nodiscard]] std::vector<RegisteredWorkspaceInfo> listRegisteredWorkspaces() const;
     [[nodiscard]] bool isWorkspaceInUseByOtherProcess(const QString& workspacePath) const;
@@ -252,6 +264,7 @@ public:
     Q_INVOKABLE QVariantMap importFileFromUi(const QString& sourceFilePath, const QString& relativeDestDir = QString());
     std::vector<ImportResult> importFolder(const QString& sourceFolderPath, const QString& relativeDestDir = QString());
     Q_INVOKABLE QVariantList importFolderFromUi(const QString& sourceFolderPath, const QString& relativeDestDir = QString());
+    Q_INVOKABLE void startImportFolderAsync(const QString& sourceFolderPath, const QString& relativeDestDir = QString());
 
     bool editFileTags(const QString& relativePath, const metadata::TrackMetadata& updatedMeta, QString& outError);
     Q_INVOKABLE bool editFileTagsFromUi(const QString& relativePath, const QVariantMap& tagMap);
@@ -270,6 +283,7 @@ public:
     // -------------------------------------------------------------------------
     bool createSave(const QString& saveName, QString& outSaveId, QString& outError, bool isAutoSave = false);
     Q_INVOKABLE QString createSaveFromUi(const QString& saveName);
+    Q_INVOKABLE void startCreateSaveAsync(const QString& saveName);
 
     std::vector<SaveManifest> listSaves() const;
     Q_INVOKABLE QVariantList getSaves() const;
@@ -283,12 +297,14 @@ public:
 
     RollbackResult adoptSave(const QString& saveId);
     Q_INVOKABLE QVariantMap adoptSaveFromUi(const QString& saveId);
+    Q_INVOKABLE void startAdoptSaveAsync(const QString& saveId);
 
     bool deleteSave(const QString& saveId, QString& outError);
     Q_INVOKABLE bool deleteSaveFromUi(const QString& saveId);
 
     int runGarbageCollection();
     Q_INVOKABLE int runGarbageCollectionFromUi();
+    Q_INVOKABLE void startGarbageCollectionAsync();
 
     /// Verify current workspace contents against state index and save references (Stage 2 hash check)
     QStringList verifyWorkspaceIntegrity();
@@ -301,10 +317,29 @@ signals:
     void externalModificationDetected(const QString& path, const QString& detail);
     void workspaceErrorOccurred(const QString& operation, const QString& message);
     void importCompleted(const QVariantMap& summary);
+    void activeOperationsChanged();
+    void atomicOperationFinished();
+    void folderImportAsyncFinished(const QVariantList& results);
+    void adoptSaveAsyncFinished(const QVariantMap& result);
+    void createSaveAsyncFinished(const QString& saveId, const QString& error);
+    void garbageCollectionAsyncFinished(int removedCount);
 
 private:
     void startWorkerThread();
     void stopWorkerThread();
+
+    template <typename Fn>
+    void postToWorkerThread(Fn&& fn) const {
+        auto task = std::make_shared<std::function<void()>>(std::forward<Fn>(fn));
+        {
+            std::lock_guard<std::mutex> lock(m_workerQueueMutex);
+            if (!m_workerRunning) {
+                return;
+            }
+            m_workerQueue.push([task]() { (*task)(); });
+        }
+        m_workerCv.notify_one();
+    }
 
     template <typename Fn>
     auto runOnWorkerThread(Fn&& fn) const -> decltype(fn()) {
@@ -340,7 +375,8 @@ private:
                                          const QString& dstAbsPath,
                                          const QString& expectedSha256,
                                          QString& outActualSha256,
-                                         QString& outError);
+                                         QString& outError,
+                                         const std::atomic<bool>* cancelFlag = nullptr);
 
     bool resolveInsideOpenWorkspace(const QString& inputPath,
                                     bool allowNonExistentLeaf,
@@ -387,6 +423,16 @@ private:
     std::thread m_workerThread;
     std::thread::id m_workerThreadId{};
     bool m_workerRunning = false;
+
+    mutable std::mutex m_opMutex;
+    std::atomic<int> m_atomicOpCount{0};
+    std::atomic<int> m_folderImportCount{0};
+    std::atomic<bool> m_cancelFolderImport{false};
+    QString m_activeAtomicOpName;
+    void pushAtomicOp(const QString& opName);
+    void popAtomicOp();
+    void pushFolderImport();
+    void popFolderImport();
 };
 
 } // namespace desk32::engine::workspace
