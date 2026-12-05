@@ -4017,6 +4017,85 @@ void EngineController::clearTrackLoadFailure() {
   m_lastTrackLoadErrorCode.store(0, std::memory_order_release);
 }
 
+bool EngineController::rejectOperationIfDeckLocked(const QString &deckId,
+                                                   const QString &operation,
+                                                   const QString &targetPath) {
+  if (!m_deckManager || deckId.trimmed().isEmpty())
+    return false;
+  const QString normDeckId = deckId.trimmed().toUpper().left(1);
+  char id = normDeckId.at(0).toLatin1();
+  auto *d = m_deckManager->deck(id);
+  if (!d || !d->isLocked())
+    return false;
+
+  const bool isFolderOp =
+      (operation == QStringLiteral("StartFolderSession") ||
+       operation == QStringLiteral("StartFolderSessionFromDeck") ||
+       operation == QStringLiteral("StartSession") ||
+       operation == QStringLiteral("StartFromDeck"));
+  const bool isFromDeck =
+      (operation == QStringLiteral("StartFolderSessionFromDeck") ||
+       operation == QStringLiteral("StartFromDeck"));
+  const QString opName =
+      isFolderOp
+          ? (isFromDeck ? QStringLiteral("StartFromDeck")
+                        : QStringLiteral("StartSession"))
+          : QStringLiteral("LoadTrack");
+  const QString attemptedOp =
+      isFolderOp
+          ? (isFromDeck ? QStringLiteral("StartFolderSessionFromDeck")
+                        : QStringLiteral("StartFolderSession"))
+          : QStringLiteral("LoadTrack");
+  const QString category =
+      isFolderOp ? QStringLiteral("FolderSession") : QStringLiteral("Deck");
+  const QString targetType =
+      targetPath.isEmpty()
+          ? QStringLiteral("Deck")
+          : (isFolderOp ? QStringLiteral("Folder") : QStringLiteral("File"));
+  const QString target = targetPath.isEmpty() ? normDeckId : targetPath;
+
+  QJsonObject det;
+  det.insert(QStringLiteral("deck"), normDeckId);
+  det.insert(QStringLiteral("attempted_operation"), attemptedOp);
+  det.insert(QStringLiteral("trigger"), QStringLiteral("user"));
+  det.insert(QStringLiteral("stage"), QStringLiteral("deck_lock_check"));
+  det.insert(QStringLiteral("reason"), QStringLiteral("deck_locked"));
+  det.insert(QStringLiteral("deck_locked"), true);
+  if (!targetPath.isEmpty()) {
+    det.insert(isFolderOp ? QStringLiteral("folder_path")
+                          : QStringLiteral("path"),
+               targetPath);
+  }
+
+  const QString logMsg =
+      isFolderOp
+          ? (targetPath.isEmpty()
+                 ? QString("Rejected folder session start on locked Deck %1")
+                       .arg(normDeckId)
+                 : QString("Rejected folder session start on locked Deck %1: %2")
+                       .arg(normDeckId, targetPath))
+          : (targetPath.isEmpty()
+                 ? QString("Rejected track load on locked Deck %1")
+                       .arg(normDeckId)
+                 : QString("Rejected track load on locked Deck %1: %2")
+                       .arg(normDeckId, QFileInfo(targetPath).fileName()));
+
+  const QString uiMsg =
+      isFolderOp
+          ? tr("Deck %1 is locked. Unlock it to start a folder session.")
+                .arg(normDeckId)
+          : tr("Deck %1 is locked. Unlock it to load a track.")
+                .arg(normDeckId);
+
+  log::LogService::instance().log(
+      category, opName, QStringLiteral("Failed"), logMsg, targetType, target,
+      QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+      QString(), QString(), log::ErrorCode::DeckLockedOperationRejected, 0.0);
+  recordTrackLoadFailure(normDeckId, targetPath,
+                         log::ErrorCode::DeckLockedOperationRejected, uiMsg);
+  return true;
+}
+
 bool EngineController::loadWorkspaceTrack(const QString &deckId,
                                           const QString &relativePath) {
   auto &wsMgr = engine::workspace::WorkspaceManager::instance();
@@ -4034,6 +4113,10 @@ bool EngineController::loadWorkspaceTrack(const QString &deckId,
   }
   const QString candidate =
       QDir(wsMgr.openWorkspacePath()).filePath(relativePath);
+  if (rejectOperationIfDeckLocked(deckId, QStringLiteral("LoadTrack"),
+                                  candidate)) {
+    return false;
+  }
   QString wsErr;
   if (!wsMgr.isPathInsideOpenWorkspace(candidate, false, &wsErr)) {
     QString symPath;
@@ -4420,6 +4503,11 @@ bool EngineController::loadTrack(const QString &deckId,
   if (!d)
     return false;
 
+  if (rejectOperationIfDeckLocked(deckId, QStringLiteral("LoadTrack"),
+                                  filePath)) {
+    return false;
+  }
+
   QString blockReason;
   if (engine::workspace::WorkspaceManager::instance()
           .isPathBlockedByLockedWorkspace(filePath, &blockReason)) {
@@ -4554,13 +4642,12 @@ bool EngineController::loadTrack(const QString &deckId,
     const QString fileName = QFileInfo(filePath).fileName();
 
     if (locked) {
-      errCode = log::ErrorCode::TrackLockedOrCorrupt;
+      errCode = log::ErrorCode::DeckLockedOperationRejected;
       stage = QStringLiteral("deck_lock_check");
       reason = QStringLiteral("deck_locked");
       summaryParen = QStringLiteral("deck locked");
-      uiMsg = tr("Cannot load '%1' into Deck %2: Deck %2 is locked (Error %3).")
-                  .arg(fileName, deckId)
-                  .arg(errCode);
+      uiMsg = tr("Deck %1 is locked. Unlock it to load a track.")
+                  .arg(deckId);
     } else if (isSymErr) {
       errCode = log::ErrorCode::TrackSymlinkRejected;
       stage = QStringLiteral("symlink_check");
@@ -4742,6 +4829,11 @@ bool EngineController::startFolderSession(const QString &deckId,
   auto *d = m_deckManager->deck(id);
   if (!d)
     return false;
+
+  if (rejectOperationIfDeckLocked(deckId, QStringLiteral("StartFolderSession"),
+                                  folderPath)) {
+    return false;
+  }
 
   QString symPath;
   QString symTarget;
@@ -4937,17 +5029,14 @@ bool EngineController::startFolderSession(const QString &deckId,
     QString uiMsg;
 
     if (locked) {
-      errCode = log::ErrorCode::TrackLockedOrCorrupt;
+      errCode = log::ErrorCode::DeckLockedOperationRejected;
       stage = QStringLiteral("deck_lock_check");
       reason = QStringLiteral("deck_locked");
       logMsg =
-          QString(
-              "Failed to start folder session in Deck %1 for %2 (deck locked)")
+          QString("Rejected folder session start on locked Deck %1: %2")
               .arg(deckId, folderPath);
-      uiMsg = tr("Cannot start folder session in Deck %1: Deck %1 is locked "
-                 "(Error %2).")
-                  .arg(deckId)
-                  .arg(errCode);
+      uiMsg = tr("Deck %1 is locked. Unlock it to start a folder session.")
+                  .arg(deckId);
     } else if (onlySymlinks) {
       errCode = log::ErrorCode::TrackSymlinkRejected;
       stage = QStringLiteral("symlink_check");
@@ -5068,8 +5157,13 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
   if (!d)
     return false;
 
+  const QString currentPath = QString::fromStdString(d->trackInfo().path);
   const QString folderPath =
-      QFileInfo(QString::fromStdString(d->trackInfo().path)).absolutePath();
+      currentPath.isEmpty() ? QString() : QFileInfo(currentPath).absolutePath();
+  if (rejectOperationIfDeckLocked(
+          deckId, QStringLiteral("StartFolderSessionFromDeck"), folderPath)) {
+    return false;
+  }
   if (folderPath.isEmpty() || engine::workspace::WorkspaceManager::instance()
                                   .isPathBlockedByLockedWorkspace(folderPath)) {
     return false;
@@ -5125,7 +5219,7 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
     const QString decErr = QString::fromStdString(d->lastOpenError());
     const int32_t errCode =
         d->isLocked()
-            ? log::ErrorCode::TrackLockedOrCorrupt
+            ? log::ErrorCode::DeckLockedOperationRejected
             : engine::decoder::rejectedCodecErrorCodeFromError(
                   d->lastOpenError(), log::ErrorCode::TrackOpenFailed);
     QJsonObject det;

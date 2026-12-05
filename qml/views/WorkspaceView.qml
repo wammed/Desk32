@@ -104,6 +104,7 @@ Item {
         var id = targetDeckId || "A"
         var st = deckStates[id]
         if (st && st.isLocked) {
+            EngineController.rejectOperationIfDeckLocked(id, "LoadTrack", relPath)
             lockRejectedMsg = qsTr("Load rejected: Deck %1 is LOCKED (audio context protected). Select an unlocked deck or unlock Deck %1 in Console.").arg(id)
             setNotice(lockRejectedMsg, "error")
             return false
@@ -149,6 +150,7 @@ Item {
         var id = targetDeckId || "A"
         var st = deckStates[id]
         if (st && st.isLocked) {
+            EngineController.rejectOperationIfDeckLocked(id, "LoadTrack", absPath)
             lockRejectedMsg = qsTr("Load rejected: Deck %1 is LOCKED (audio context protected).").arg(id)
             setNotice(lockRejectedMsg, "error")
             return false

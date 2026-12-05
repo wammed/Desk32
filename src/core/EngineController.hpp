@@ -325,6 +325,9 @@ public:
     Q_INVOKABLE void switchDeck(const QString& targetDeckId, int mode);
     Q_INVOKABLE void quickSwitchAB();
     Q_INVOKABLE void setDeckLocked(const QString& deckId, bool locked);
+    Q_INVOKABLE bool rejectOperationIfDeckLocked(const QString& deckId,
+                                                 const QString& operation,
+                                                 const QString& targetPath = QString());
     Q_INVOKABLE bool loadTrack(const QString& deckId, const QString& filePath);
     Q_INVOKABLE bool loadWorkspaceTrack(const QString& deckId, const QString& relativePath);
     Q_INVOKABLE QString lastTrackLoadError() const;

@@ -151,10 +151,16 @@ ApplicationWindow {
                 ConsoleView {
                     id: consoleView
                     onDeckLoadFileRequested: function(deckId) {
+                        if (EngineController.rejectOperationIfDeckLocked(deckId, "LoadTrack")) {
+                            return
+                        }
                         mainWindow.pendingDeckIdForFile = deckId
                         deckFileDialog.open()
                     }
                     onDeckStartFolderRequested: function(deckId) {
+                        if (EngineController.rejectOperationIfDeckLocked(deckId, "StartFolderSession")) {
+                            return
+                        }
                         mainWindow.pendingDeckIdForFolder = deckId
                         deckFolderDialog.open()
                     }
@@ -352,6 +358,7 @@ ApplicationWindow {
     // Track Import Error Notice
     ScrollableModalPopup {
         id: importErrorPopup
+        objectName: "importErrorPopup"
         property string msg: ""
         property bool isWarningNotice: false
         titleText: qsTr("DECK IMPORT / ENGINE NOTICE")
@@ -382,7 +389,7 @@ ApplicationWindow {
             }
         }
         function onDeckLoadFailed(deckId, path, errorCode, message) {
-            if ((errorCode === 1006 || errorCode === 1007 || errorCode === 1008) &&
+            if ((errorCode === 1006 || errorCode === 1007 || errorCode === 1008 || errorCode === 1046) &&
                     message && message.length > 0 && !importErrorPopup.opened) {
                 importErrorPopup.isWarningNotice = false
                 importErrorPopup.msg = message

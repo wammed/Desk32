@@ -84,15 +84,68 @@ BrushedMetalPanel {
 
     Layout.fillWidth: true
     Layout.fillHeight: true
-    baseTint: isActive ? "#172029" : "#12161c"
-    borderColor: isErrorStopped ? "#FF5252" : (isActive ? "#2CD6F2" : (folderActive ? "#C88D22" : "#2c3440"))
-    accentColor: isActive ? "#402CD6F2" : (folderActive ? "#30F5B841" : "transparent")
+    baseTint: isLocked
+              ? (isActive ? "#1D1318" : "#181014")
+              : (isActive ? "#172029" : "#12161c")
+    borderColor: isLocked
+                 ? "#EF4444"
+                 : (isErrorStopped ? "#FF5252" : (isActive ? "#2CD6F2" : (folderActive ? "#C88D22" : "#2c3440")))
+    accentColor: isLocked
+                 ? "#D9FF4D5A"
+                 : (isActive ? "#402CD6F2" : (folderActive ? "#30F5B841" : "transparent"))
+    accentWidth: isLocked ? 2 : 1
     cornerRadius: 6
     brushedOpacity: 0.30
     shadowOpacity: isActive ? 0.90 : 0.65
     surfaceShaderEnabled: true
     surfaceNoiseStrength: 0.035
     surfaceInnerShadowStrength: 0.28
+
+    // Strong crimson outer glow & frame highlight when Deck is locked (unified with Safe Exit crimson palette)
+    Image {
+        id: deckLockOuterGlow
+        objectName: "deckLockOuterGlow"
+        visible: cardRoot.isLocked
+        z: -1
+        anchors.fill: parent
+        anchors.margins: -7
+        source: "qrc:/Desk32/resources/ui/glow_radial_red.png"
+        smooth: true
+        mipmap: true
+        opacity: 0.72
+    }
+
+    Rectangle {
+        visible: cardRoot.isLocked
+        z: -1
+        anchors.fill: parent
+        anchors.margins: -2
+        radius: cardRoot.cornerRadius + 2
+        color: "transparent"
+        border.color: "#99EF4444"
+        border.width: 2
+    }
+
+    Rectangle {
+        id: deckLockFrameHighlight
+        objectName: "deckLockFrameHighlight"
+        visible: cardRoot.isLocked
+        z: 2
+        anchors.fill: parent
+        radius: cardRoot.cornerRadius
+        color: "transparent"
+        border.color: "#FF4D5A"
+        border.width: 2
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: Math.max(0, cardRoot.cornerRadius - 2)
+            color: "transparent"
+            border.color: "#66EF4444"
+            border.width: 2
+        }
+    }
 
     Connections {
         target: EngineController
@@ -251,16 +304,71 @@ BrushedMetalPanel {
                 }
 
                 ConsoleButton {
+                    id: deckLockButton
+                    objectName: "deckLockButton"
                     text: cardRoot.isLocked ? "🔒" : "🔓"
                     fontSize: 9
                     leftPadding: 2; rightPadding: 2
                     implicitWidth: 24; implicitHeight: 22
                     highlighted: cardRoot.isLocked
-                    accentColor: "#F5B841"
-                    glowState: cardRoot.isLocked ? "on" : "off"
+                    accentColor: cardRoot.isLocked ? "#FF4D5A" : "#F5B841"
+                    borderColor: cardRoot.isLocked ? "#EF4444" : "#080A0D"
+                    glowState: cardRoot.isLocked ? "bypass" : "off"
                     isEmphasized: cardRoot.isLocked || down
                     toolTipText: cardRoot.isLocked ? qsTr("Deck Locked") : qsTr("Lock Deck Context")
                     onClicked: EngineController.setDeckLocked(cardRoot.deckId, !cardRoot.isLocked)
+
+                    Image {
+                        visible: cardRoot.isLocked
+                        z: -1
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        source: "qrc:/Desk32/resources/ui/glow_radial_red.png"
+                        smooth: true
+                        mipmap: true
+                        opacity: 0.72
+                    }
+                }
+            }
+
+            // Prominent LOCKED Badge in Deck Header/Status Column (zero layout shift on sibling elements)
+            Rectangle {
+                id: deckLockedBadge
+                objectName: "deckLockedBadge"
+                visible: cardRoot.isLocked
+                Layout.fillWidth: true
+                Layout.preferredHeight: 18
+                height: 18
+                radius: 3
+                color: "#2B1216"
+                border.color: "#EF4444"
+                border.width: 1
+
+                Image {
+                    anchors.fill: parent
+                    source: "qrc:/Desk32/resources/ui/glow_radial_red.png"
+                    smooth: true
+                    mipmap: true
+                    opacity: 0.45
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 5; anchors.rightMargin: 5
+                    spacing: 4
+                    Rectangle {
+                        width: 6; height: 6; radius: 3
+                        color: "#FF4D5A"
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        text: "LOCKED"
+                        font.family: "Monospace"
+                        font.pixelSize: 8
+                        font.bold: true
+                        color: "#FECACA"
+                    }
                 }
             }
 
@@ -636,32 +744,50 @@ BrushedMetalPanel {
                 spacing: 3
 
                 ConsoleButton {
+                    id: deckLoadButton
+                    objectName: "deckLoadButton"
                     text: qsTr("Load")
                     fontSize: 9
                     leftPadding: 4; rightPadding: 4
                     implicitWidth: 38; implicitHeight: 22
-                    enabled: !cardRoot.isLocked
-                    glowState: cardRoot.hasTrack ? "on" : "off"
-                    toolTipText: qsTr("Load audio file into Deck %1").arg(cardRoot.deckId)
-                    onClicked: cardRoot.loadFileRequested(cardRoot.deckId)
+                    enabled: true
+                    glowState: cardRoot.isLocked ? "off" : (cardRoot.hasTrack ? "on" : "off")
+                    toolTipText: cardRoot.isLocked
+                                 ? qsTr("Deck %1 is locked — unlock to load a track").arg(cardRoot.deckId)
+                                 : qsTr("Load audio file into Deck %1").arg(cardRoot.deckId)
+                    onClicked: {
+                        if (EngineController.rejectOperationIfDeckLocked(cardRoot.deckId, "LoadTrack")) {
+                            return
+                        }
+                        cardRoot.loadFileRequested(cardRoot.deckId)
+                    }
                 }
 
                 ConsoleButton {
+                    id: deckFolderButton
+                    objectName: "deckFolderButton"
                     text: qsTr("Folder")
                     fontSize: 9
                     leftPadding: 4; rightPadding: 4
                     implicitWidth: 50; implicitHeight: 22
-                    enabled: !cardRoot.isLocked
-                    highlighted: cardRoot.folderActive
+                    enabled: true
+                    highlighted: !cardRoot.isLocked && cardRoot.folderActive
                     accentColor: "#F5B841"
-                    glowState: cardRoot.folderActive ? "on" : "off"
-                    isEmphasized: cardRoot.folderActive || down
-                    toolTipText: cardRoot.folderActive
-                                 ? qsTr("Folder Session active (%1/%2) — click to restart from track 1 (re-scans folder)")
-                                   .arg((cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1)
-                                   .arg(cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0)
-                                 : qsTr("Start Folder Session from first track")
-                    onClicked: cardRoot.startFolderRequested(cardRoot.deckId)
+                    glowState: (!cardRoot.isLocked && cardRoot.folderActive) ? "on" : "off"
+                    isEmphasized: (!cardRoot.isLocked && cardRoot.folderActive) || down
+                    toolTipText: cardRoot.isLocked
+                                 ? qsTr("Deck %1 is locked — unlock to start a folder session").arg(cardRoot.deckId)
+                                 : (cardRoot.folderActive
+                                    ? qsTr("Folder Session active (%1/%2) — click to restart from track 1 (re-scans folder)")
+                                      .arg((cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1)
+                                      .arg(cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0)
+                                    : qsTr("Start Folder Session from first track"))
+                    onClicked: {
+                        if (EngineController.rejectOperationIfDeckLocked(cardRoot.deckId, "StartFolderSession")) {
+                            return
+                        }
+                        cardRoot.startFolderRequested(cardRoot.deckId)
+                    }
                 }
 
                 ConsoleButton {

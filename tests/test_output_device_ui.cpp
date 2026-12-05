@@ -60,6 +60,7 @@ private slots:
   void testMainQmlCompilesWithOutputDevicePanel();
   void testBacklightGlowLayerCompliance();
   void testListeningPresetModalAndComboSync();
+  void testDeckLockVisibilityAndOperationRejection();
 
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -2287,6 +2288,233 @@ void TestOutputDeviceUi::testListeningPresetModalAndComboSync() {
 
   QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
   sm.resetForTesting();
+}
+
+void TestOutputDeviceUi::testDeckLockVisibilityAndOperationRejection() {
+  namespace ErrorCode = desk32::core::log::ErrorCode;
+
+  const QString lockDir = m_tempDir->path() + QStringLiteral("/deck_lock_ui_test");
+  QVERIFY(QDir().mkpath(lockDir));
+  const QString track1 = lockDir + QStringLiteral("/01_ref.wav");
+  const QString track2 = lockDir + QStringLiteral("/02_alt.wav");
+  const QString deckBTrack = lockDir + QStringLiteral("/03_deck_b.wav");
+  for (const QString &p : {track1, track2, deckBTrack}) {
+    QProcess ff;
+    ff.start(QStringLiteral("ffmpeg"),
+             {QStringLiteral("-y"), QStringLiteral("-f"),
+              QStringLiteral("lavfi"), QStringLiteral("-i"),
+              QStringLiteral("sine=frequency=440:sample_rate=48000:duration=1"),
+              QStringLiteral("-ac"), QStringLiteral("2"), p});
+    QVERIFY(ff.waitForFinished(10000) && ff.exitCode() == 0);
+  }
+
+  auto &ctrl = EngineController::instance();
+  ctrl.setDeckLocked(QStringLiteral("A"), false);
+  ctrl.setDeckLocked(QStringLiteral("B"), false);
+  QVERIFY(ctrl.loadTrack(QStringLiteral("A"), track1));
+  ctrl.play(QStringLiteral("A"));
+  ctrl.pause(QStringLiteral("A"));
+  ctrl.seek(QStringLiteral("A"), 2400);
+
+  const QUrl cardUrl = QUrl::fromLocalFile(
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/DeckSlotCard.qml"));
+  QQmlComponent cardComp(m_qmlEngine.get(), cardUrl);
+  if (cardComp.isError())
+    qWarning() << cardComp.errors();
+  QVERIFY2(cardComp.status() == QQmlComponent::Ready,
+           qPrintable(cardComp.errorString()));
+
+  std::unique_ptr<QObject> cardObj(cardComp.create());
+  QVERIFY2(cardObj != nullptr, qPrintable(cardComp.errorString()));
+  cardObj->setProperty("deckId", QStringLiteral("A"));
+
+  auto *lockedBadge =
+      cardObj->findChild<QObject *>(QStringLiteral("deckLockedBadge"));
+  auto *outerGlow =
+      cardObj->findChild<QObject *>(QStringLiteral("deckLockOuterGlow"));
+  auto *frameHighlight =
+      cardObj->findChild<QObject *>(QStringLiteral("deckLockFrameHighlight"));
+  auto *lockBtn =
+      cardObj->findChild<QObject *>(QStringLiteral("deckLockButton"));
+  auto *loadBtn =
+      cardObj->findChild<QObject *>(QStringLiteral("deckLoadButton"));
+  auto *folderBtn =
+      cardObj->findChild<QObject *>(QStringLiteral("deckFolderButton"));
+  QVERIFY(lockedBadge != nullptr);
+  QVERIFY(outerGlow != nullptr);
+  QVERIFY(frameHighlight != nullptr);
+  QVERIFY(lockBtn != nullptr);
+  QVERIFY(loadBtn != nullptr);
+  QVERIFY(folderBtn != nullptr);
+
+  // Unlocked initial state: badge & crimson glow hidden, lock button off
+  QCOMPARE(cardObj->property("isLocked").toBool(), false);
+  QCOMPARE(lockedBadge->property("visible").toBool(), false);
+  QCOMPARE(outerGlow->property("visible").toBool(), false);
+  QCOMPARE(frameHighlight->property("visible").toBool(), false);
+  QCOMPARE(lockBtn->property("glowState").toString(), QStringLiteral("off"));
+  QCOMPARE(loadBtn->property("enabled").toBool(), true);
+  QCOMPARE(folderBtn->property("enabled").toBool(), true);
+
+  // Also instantiate Main.qml to verify popup notification opens on 1046 rejection
+  const QUrl mainUrl =
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml"));
+  QQmlComponent mainComp(m_qmlEngine.get(), mainUrl);
+  QVERIFY2(mainComp.status() == QQmlComponent::Ready,
+           qPrintable(mainComp.errorString()));
+  std::unique_ptr<QObject> mainObj(mainComp.create());
+  QVERIFY2(mainObj != nullptr, qPrintable(mainComp.errorString()));
+  mainObj->setProperty("visible", false);
+  auto *noticePopup =
+      mainObj->findChild<QObject *>(QStringLiteral("importErrorPopup"));
+  QVERIFY(noticePopup != nullptr);
+  QCOMPARE(noticePopup->property("opened").toBool(), false);
+
+  // Engage Deck Lock on Deck A
+  ctrl.setDeckLocked(QStringLiteral("A"), true);
+  QCOMPARE(cardObj->property("isLocked").toBool(), true);
+  QCOMPARE(lockedBadge->property("visible").toBool(), true);
+  QCOMPARE(outerGlow->property("visible").toBool(), true);
+  QCOMPARE(frameHighlight->property("visible").toBool(), true);
+  QCOMPARE(lockBtn->property("glowState").toString(), QStringLiteral("bypass"));
+  QCOMPARE(loadBtn->property("enabled").toBool(), true);
+  QCOMPARE(folderBtn->property("enabled").toBool(), true);
+
+  // 1. Clicking Load on locked Deck A triggers 1046 rejection + popup + log
+  QSignalSpy failSpy(&ctrl, &EngineController::deckLoadFailed);
+  QVERIFY(QMetaObject::invokeMethod(loadBtn, "clicked"));
+  QCOMPARE(failSpy.count(), 1);
+  {
+    const QList<QVariant> args = failSpy.takeFirst();
+    QCOMPARE(args.at(0).toString(), QStringLiteral("A"));
+    QCOMPARE(args.at(2).toInt(), ErrorCode::DeckLockedOperationRejected);
+    QVERIFY(args.at(3).toString().contains(QStringLiteral("Deck A")));
+    QVERIFY(args.at(3).toString().contains(QStringLiteral("locked"),
+                                           Qt::CaseInsensitive));
+  }
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(),
+           ErrorCode::DeckLockedOperationRejected);
+  QCOMPARE(noticePopup->property("opened").toBool(), true);
+  QVERIFY(noticePopup->property("msg").toString().contains(
+      QStringLiteral("Deck A")));
+  QMetaObject::invokeMethod(noticePopup, "close");
+  QCOMPARE(noticePopup->property("opened").toBool(), false);
+
+  // Direct loadTrack while locked also rejects with 1046 and opens popup
+  QVERIFY(!ctrl.loadTrack(QStringLiteral("A"), track2));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(),
+           ErrorCode::DeckLockedOperationRejected);
+  QCOMPARE(noticePopup->property("opened").toBool(), true);
+  QMetaObject::invokeMethod(noticePopup, "close");
+
+  // 2. Clicking Folder on locked Deck A triggers 1046 rejection + popup + log
+  failSpy.clear();
+  QVERIFY(QMetaObject::invokeMethod(folderBtn, "clicked"));
+  QCOMPARE(failSpy.count(), 1);
+  {
+    const QList<QVariant> args = failSpy.takeFirst();
+    QCOMPARE(args.at(0).toString(), QStringLiteral("A"));
+    QCOMPARE(args.at(2).toInt(), ErrorCode::DeckLockedOperationRejected);
+    QVERIFY(args.at(3).toString().contains(QStringLiteral("Deck A")));
+    QVERIFY(args.at(3).toString().contains(QStringLiteral("folder session"),
+                                           Qt::CaseInsensitive));
+  }
+  QCOMPARE(noticePopup->property("opened").toBool(), true);
+  QMetaObject::invokeMethod(noticePopup, "close");
+
+  // Direct startFolderSession & startFolderSessionFromDeck while locked reject with 1046
+  QVERIFY(!ctrl.startFolderSession(QStringLiteral("A"), lockDir));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(),
+           ErrorCode::DeckLockedOperationRejected);
+  QMetaObject::invokeMethod(noticePopup, "close");
+  QVERIFY(!ctrl.startFolderSessionFromDeck(QStringLiteral("A")));
+  QCOMPARE(ctrl.lastTrackLoadErrorCode(),
+           ErrorCode::DeckLockedOperationRejected);
+  QMetaObject::invokeMethod(noticePopup, "close");
+
+  // 3. Verify Log entries (status=Failed, code=1046, details contain deck & attempted_operation)
+  LogService::instance().flush();
+  {
+    desk32::core::log::LogFilter fDeck;
+    fDeck.category = "Deck";
+    fDeck.limit = 100;
+    bool foundLoadReject = false;
+    for (const auto &ev : LogService::instance().queryLogs(fDeck)) {
+      if (ev.operation == "LoadTrack" && ev.status == "Failed" &&
+          ev.errorCode == ErrorCode::DeckLockedOperationRejected) {
+        const QJsonObject det =
+            QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson))
+                .object();
+        if (det.value(QStringLiteral("deck")).toString() == QStringLiteral("A") &&
+            det.value(QStringLiteral("attempted_operation")).toString() ==
+                QStringLiteral("LoadTrack") &&
+            det.value(QStringLiteral("deck_locked")).toBool()) {
+          foundLoadReject = true;
+          break;
+        }
+      }
+    }
+    QVERIFY(foundLoadReject);
+
+    desk32::core::log::LogFilter fFolder;
+    fFolder.category = "FolderSession";
+    fFolder.limit = 100;
+    bool foundFolderReject = false;
+    bool foundFolderFromDeckReject = false;
+    for (const auto &ev : LogService::instance().queryLogs(fFolder)) {
+      if (ev.status == "Failed" &&
+          ev.errorCode == ErrorCode::DeckLockedOperationRejected) {
+        const QJsonObject det =
+            QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson))
+                .object();
+        if (det.value(QStringLiteral("deck")).toString() == QStringLiteral("A") &&
+            det.value(QStringLiteral("deck_locked")).toBool()) {
+          const QString att =
+              det.value(QStringLiteral("attempted_operation")).toString();
+          if (att == QStringLiteral("StartFolderSession"))
+            foundFolderReject = true;
+          if (att == QStringLiteral("StartFolderSessionFromDeck"))
+            foundFolderFromDeckReject = true;
+        }
+      }
+    }
+    QVERIFY(foundFolderReject);
+    QVERIFY(foundFolderFromDeckReject);
+  }
+
+  // 4. Deck A state (track, playhead, state) untouched; transport & Deck B still work
+  const QVariantMap stLocked = ctrl.getDeckState(QStringLiteral("A"));
+  QCOMPARE(stLocked.value(QStringLiteral("path")).toString(), track1);
+  QCOMPARE(stLocked.value(QStringLiteral("playhead")).toLongLong(), 2400ll);
+  QCOMPARE(stLocked.value(QStringLiteral("state")).toInt(), 2); // Paused
+  QCOMPARE(stLocked.value(QStringLiteral("folderActive")).toBool(), false);
+
+  ctrl.play(QStringLiteral("A"));
+  QCOMPARE(ctrl.getDeckState(QStringLiteral("A"))
+               .value(QStringLiteral("state"))
+               .toInt(),
+           1);
+  ctrl.seek(QStringLiteral("A"), 1200);
+  QCOMPARE(ctrl.getDeckState(QStringLiteral("A"))
+               .value(QStringLiteral("playhead"))
+               .toLongLong(),
+           1200ll);
+  ctrl.stop(QStringLiteral("A"));
+  QVERIFY(ctrl.loadTrack(QStringLiteral("B"), deckBTrack));
+
+  // 5. Unlock Deck A: badge & crimson glow disappear and loading works again
+  ctrl.setDeckLocked(QStringLiteral("A"), false);
+  QCOMPARE(cardObj->property("isLocked").toBool(), false);
+  QCOMPARE(lockedBadge->property("visible").toBool(), false);
+  QCOMPARE(outerGlow->property("visible").toBool(), false);
+  QCOMPARE(frameHighlight->property("visible").toBool(), false);
+  QCOMPARE(lockBtn->property("glowState").toString(), QStringLiteral("off"));
+  QVERIFY(ctrl.loadTrack(QStringLiteral("A"), track2));
+  QCOMPARE(ctrl.getDeckState(QStringLiteral("A"))
+               .value(QStringLiteral("path"))
+               .toString(),
+           track2);
+  ctrl.stop(QStringLiteral("A"));
 }
 
 QTEST_MAIN(TestOutputDeviceUi)
