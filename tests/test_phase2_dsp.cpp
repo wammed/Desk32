@@ -2224,13 +2224,18 @@ void TestPhase2Dsp::
   qDebug() << "192kHz 4096-frame Reverb O(1) process time:" << elapsedMicros
            << "microseconds";
   // 4096 frames at 192kHz deadline is 21.3 ms (21,333 us); native Release runs
-  // in < 2ms
-#if !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__) &&         \
-    !defined(__SANITIZE_UNDEFINED__) && !defined(DESK32_SANITIZE_UNDEFINED) && \
-    defined(NDEBUG)
-  QVERIFY(elapsedMicros < 10000);
-#else
+  // in < 2ms, while unoptimized Debug + TSan instrumentation on CI VMs can
+  // exceed 21.3ms due to per-sample sanitizer memory instrumentation overhead.
+#if defined(__SANITIZE_THREAD__) ||                                            \
+    (defined(__has_feature) && __has_feature(thread_sanitizer))
+  QVERIFY(elapsedMicros < 200000);
+#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__) ||        \
+    defined(DESK32_SANITIZE_UNDEFINED)
+  QVERIFY(elapsedMicros < 100000);
+#elif !defined(NDEBUG)
   QVERIFY(elapsedMicros < 21333);
+#else
+  QVERIFY(elapsedMicros < 10000);
 #endif
 }
 
