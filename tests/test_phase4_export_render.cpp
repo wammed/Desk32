@@ -17,7 +17,9 @@
 #include "engine/render/RenderChain.hpp"
 #include "engine/render/RenderEngine.hpp"
 #include "engine/decoder/FFmpegAudioDecoder.hpp"
+#include "engine/decoder/FfmpegLogBridge.hpp"
 #include "engine/decoder/DecoderWorker.hpp"
+#include <unistd.h>
 #include "engine/deck/DeckManager.hpp"
 #include "engine/session/FolderSession.hpp"
 #include "core/EngineController.hpp"
@@ -280,6 +282,9 @@ private slots:
 
     // 34. All 8 supported input formats render success, log expected_frames, and deterministic SHA-256 repeatability
     void testAllSupportedFormatsRenderSuccessAndReproducibility();
+
+    // 35. Console silence verification: broken FLAC decode/render/audition emits 0 bytes to stderr & aggregates FFmpeg diagnostics to LogService
+    void testConsoleOutputSilenceAndFfmpegDiagAggregation();
 
 private:
     struct CleanupEvaluation {
@@ -3574,6 +3579,172 @@ void TestPhase4ExportRender::testAllSupportedFormatsRenderSuccessAndReproducibil
     for (int i = 0; i < 8; ++i) {
         QCOMPARE(fileSha256(albumInfo.renderedFiles.at(i)), firstPassHashes.at(i));
     }
+}
+
+void TestPhase4ExportRender::testConsoleOutputSilenceAndFfmpegDiagAggregation()
+{
+    // Only valid when DESK32_DEBUG_LOG is not explicitly set
+    if (qEnvironmentVariableIsSet("DESK32_DEBUG_LOG")) {
+        QSKIP("DESK32_DEBUG_LOG is set in environment");
+    }
+
+    desk32::engine::decoder::installFfmpegLogBridge();
+
+    RenderEngine& engine = RenderEngine::instance();
+    QVERIFY(waitForRenderIdle(engine));
+
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(30000) && ff.exitCode() == 0;
+    };
+
+    const QString baseDir = m_tempDir->filePath("console_silence_suite");
+    QVERIFY(QDir().mkpath(baseDir));
+    const QString srcWav = baseDir + "/complex.wav";
+    constexpr size_t kFrames = 48000 * 6;
+    {
+        WavFileWriter writer;
+        QVERIFY(writer.open(srcWav, 48000.0, WavBitDepth::Int24));
+        std::vector<double> L(kFrames), R(kFrames);
+        uint32_t rng = 0xCAFEBABEu;
+        for (size_t i = 0; i < kFrames; ++i) {
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            L[i] = (static_cast<double>(rng) / 4294967296.0 - 0.5) * 0.4;
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            R[i] = (static_cast<double>(rng) / 4294967296.0 - 0.5) * 0.4;
+        }
+        QVERIFY(writer.writeBlock(L.data(), R.data(), kFrames, false));
+        QVERIFY(writer.close());
+    }
+
+    const QString fullFlac = baseDir + "/full.flac";
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), srcWav, QStringLiteral("-c:a"), QStringLiteral("flac"),
+                       fullFlac}));
+    QByteArray flacBytes;
+    {
+        QFile f(fullFlac);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        flacBytes = f.readAll();
+    }
+    QVERIFY(flacBytes.size() > 300000);
+
+    const QString truncFlac = baseDir + "/trunc_silence_test.flac";
+    {
+        QFile f(truncFlac);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(flacBytes.constData(), 200000), qint64(200000));
+    }
+
+    const QString midZeroFlac = baseDir + "/midzero_silence_test.flac";
+    {
+        QByteArray zb = flacBytes;
+        const int off = static_cast<int>(zb.size() / 3);
+        const int len = std::min(200 * 1024, static_cast<int>(zb.size()) - off - 1024);
+        QVERIFY(len > 10000);
+        std::memset(zb.data() + off, 0, static_cast<size_t>(len));
+        QFile f(midZeroFlac);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(zb), static_cast<qint64>(zb.size()));
+    }
+
+    const QString hdrFlac = baseDir + "/hdronly_silence_test.flac";
+    {
+        QByteArray hb = flacBytes.left(42);
+        hb[4] = static_cast<char>(static_cast<uint8_t>(hb[4]) | 0x80u);
+        QFile f(hdrFlac);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(hb), qint64(42));
+    }
+
+    // Redirect STDERR_FILENO to a pipe to verify 0 bytes leak to console during broken file operations
+    int pipeFds[2]{-1, -1};
+    QCOMPARE(::pipe(pipeFds), 0);
+    const int savedStderr = ::dup(STDERR_FILENO);
+    QVERIFY(savedStderr >= 0);
+    ::fflush(stderr);
+    QVERIFY(::dup2(pipeFds[1], STDERR_FILENO) >= 0);
+    ::close(pipeFds[1]);
+
+    auto restoreStderrAndRead = [&]() -> QByteArray {
+        ::fflush(stderr);
+        ::dup2(savedStderr, STDERR_FILENO);
+        ::close(savedStderr);
+        QByteArray out;
+        char buf[1024];
+        while (true) {
+            const ssize_t n = ::read(pipeFds[0], buf, sizeof(buf));
+            if (n <= 0) break;
+            out.append(buf, static_cast<int>(n));
+        }
+        ::close(pipeFds[0]);
+        return out;
+    };
+
+    {
+        // 1. Decode truncated, mid-zeroed, and header-only FLACs twice (verify zero stderr + flood dedup)
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const QString& p : {truncFlac, midZeroFlac, hdrFlac}) {
+                FFmpegAudioDecoder dec;
+                if (dec.open(p.toStdString())) {
+                    std::vector<double> bL(4096), bR(4096);
+                    while (dec.readFrames(bL.data(), bR.data(), bL.size()) > 0) {}
+                    dec.close();
+                }
+            }
+        }
+
+        // 2. Render truncated FLAC and mid-zeroed FLAC (both fail cleanly via 4008 without stderr output)
+        RenderSettings rs;
+        rs.outputFormat = RenderOutputFormat::Wav;
+        rs.bitDepth = RenderBitDepth::Int24;
+        rs.enableMasterDsp = false;
+        for (const QString& p : {truncFlac, midZeroFlac, hdrFlac}) {
+            QVERIFY(!engine.enqueueTrackRender(p, rs).isEmpty());
+            QVERIFY(waitForRenderIdle(engine));
+            QCOMPARE(engine.currentTaskInfo().status, RenderStatus::Failed);
+        }
+
+        // 3. Audition truncated FLAC via DecoderWorker
+        {
+            DecoderWorker worker;
+            QVERIFY(worker.openTrack(truncFlac.toStdString(), 48000.0));
+            worker.play();
+            std::vector<double> bL(2048), bR(2048);
+            QElapsedTimer wt;
+            wt.start();
+            while (wt.elapsed() < 2000 && !worker.isEof()) {
+                if (worker.readAudioBlock(bL.data(), bR.data(), 2048) == 0) {
+                    QTest::qWait(5);
+                }
+            }
+            worker.closeTrack();
+        }
+    }
+
+    const QByteArray leakedStderr = restoreStderrAndRead();
+    QVERIFY2(leakedStderr.isEmpty(),
+             qPrintable(QString("Expected zero stderr output for broken FLACs, got %1 bytes: %2")
+                            .arg(leakedStderr.size())
+                            .arg(QString::fromUtf8(leakedStderr))));
+
+    // Verify aggregated DecoderFfmpegDiagnostic (1047) logs were recorded & deduplicated (at most 1 per file)
+    LogService::instance().flush();
+    int truncDiagCount = 0;
+    int midZeroDiagCount = 0;
+    for (const auto& ev : LogService::instance().queryLogs()) {
+        if (ev.errorCode == ErrorCode::DecoderFfmpegDiagnostic) {
+            const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+            QVERIFY(det.value("total_count").toInteger() > 0);
+            QVERIFY(!det.value("representative_message").toString().isEmpty());
+            QVERIFY(!det.value("diagnostics").toArray().isEmpty());
+            if (ev.target == truncFlac.toStdString()) ++truncDiagCount;
+            if (ev.target == midZeroFlac.toStdString()) ++midZeroDiagCount;
+        }
+    }
+    QCOMPARE(truncDiagCount, 1);
+    QCOMPARE(midZeroDiagCount, 1);
 }
 
 QTEST_GUILESS_MAIN(TestPhase4ExportRender)

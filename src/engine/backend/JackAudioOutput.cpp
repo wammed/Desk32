@@ -1,4 +1,5 @@
 #include "JackAudioOutput.hpp"
+#include "core/log/ConsoleLogControl.hpp"
 
 #include <jack/jack.h>
 
@@ -16,6 +17,16 @@ namespace desk32::engine::backend {
 namespace {
 
 std::mutex g_pwJackEnvMutex;
+
+void ensureSilentJackLogHandlers() {
+  static std::once_flag s_jackLogOnce;
+  std::call_once(s_jackLogOnce, []() {
+    if (!core::log::isDebugConsoleLogEnabled()) {
+      jack_set_error_function([](const char *) {});
+      jack_set_info_function([](const char *) {});
+    }
+  });
+}
 
 /// Scoped RAII helper setting PipeWire-JACK compatibility env hints only around
 /// jack_client_open().
@@ -172,6 +183,7 @@ bool JackAudioOutput::start() {
   m_state.store(StreamState::Connecting, std::memory_order_relaxed);
 
   jack_status_t status = static_cast<jack_status_t>(0);
+  ensureSilentJackLogHandlers();
   {
     ScopedPwJackEnvHints envHints(
         m_requestedSampleRate, m_requestedBufferFrames,
@@ -456,6 +468,7 @@ JackAudioOutput::enumerateOutputDevices() const {
     result = enumerateFromJackClient(m_client);
   } else {
     jack_status_t st = static_cast<jack_status_t>(0);
+    ensureSilentJackLogHandlers();
     jack_client_t *probe =
         jack_client_open("desk32-jack-enum", JackNoStartServer, &st);
     if (probe) {

@@ -1,4 +1,5 @@
 #include "JackInsertTransport.hpp"
+#include "core/log/ConsoleLogControl.hpp"
 
 #include "engine/backend/AudioControlTypes.hpp"
 
@@ -20,6 +21,16 @@ namespace desk32::engine::insert {
 namespace {
 
 std::mutex g_jackInsertEnvMutex;
+
+void ensureSilentJackInsertLogHandlers() {
+    static std::once_flag s_jackInsertLogOnce;
+    std::call_once(s_jackInsertLogOnce, []() {
+        if (!core::log::isDebugConsoleLogEnabled()) {
+            jack_set_error_function([](const char*) {});
+            jack_set_info_function([](const char*) {});
+        }
+    });
+}
 
 /// Scoped RAII helper setting PipeWire-JACK latency hint around jack_client_open()
 /// so desk32-insert requests the same quantum as Desk32's main audio engine.
@@ -126,6 +137,7 @@ std::vector<ExternalPortInfo> JackInsertTransport::discoverHosts(double defaultS
     std::vector<ExternalPortInfo> result;
 
     jack_status_t st = static_cast<jack_status_t>(0);
+    ensureSilentJackInsertLogHandlers();
     jack_client_t* client = jack_client_open("desk32-jack-insert-discover", JackNoStartServer, &st);
     if (!client) {
         return result;
@@ -255,6 +267,7 @@ bool JackInsertTransport::configureAndConnect(const ExternalPortInfo& target,
     };
 
     jack_status_t st = static_cast<jack_status_t>(0);
+    ensureSilentJackInsertLogHandlers();
     {
         ScopedJackInsertEnvHint envHint(m_expectedSampleRate, m_expectedBufferSize);
         m_client = jack_client_open("desk32-insert", JackNoStartServer, &st);

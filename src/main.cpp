@@ -2,12 +2,16 @@
 #include "core/LanguageManager.hpp"
 #include "core/SettingsManager.hpp"
 #include "core/ShutdownController.hpp"
+#include "core/log/ConsoleLogControl.hpp"
 #include "core/log/LogErrorCodes.hpp"
 #include "core/log/LogService.hpp"
+#include "core/log/QtLogBridge.hpp"
+#include "engine/decoder/FfmpegLogBridge.hpp"
 #include "engine/metadata/MetadataLogBridge.hpp"
 #include "engine/render/RenderEngine.hpp"
 #include "engine/render/RenderSequenceManager.hpp"
 #include "engine/workspace/WorkspaceManager.hpp"
+#include <alsa/asoundlib.h>
 #include <QFile>
 #include <QGuiApplication>
 #include <QIcon>
@@ -27,6 +31,9 @@
 #include <vector>
 
 namespace {
+void silentAlsaErrorHandler(const char *, int, const char *, int, const char *,
+                            ...) {}
+
 struct VulkanProbeResult {
   bool available = false;
   QString reason;
@@ -154,6 +161,13 @@ QString detectGpuName(QQuickWindow *win,
 } // namespace
 
 int main(int argc, char *argv[]) {
+  // Suppress console/stderr diagnostics across Qt/QML, FFmpeg, and ALSA unless DESK32_DEBUG_LOG=1
+  desk32::core::log::installQtConsoleSuppressionHandler();
+  desk32::engine::decoder::FFmpegAudioDecoder::ensureFfmpegLogControlInstalled();
+  if (!desk32::core::log::isDebugConsoleLogEnabled()) {
+    snd_lib_error_set_handler(&silentAlsaErrorHandler);
+  }
+
   // High DPI scaling is handled automatically by Qt 6
   QGuiApplication app(argc, argv);
 
@@ -197,8 +211,9 @@ int main(int argc, char *argv[]) {
   const bool offlineMode = appArgs.contains(QStringLiteral("--offline")) ||
                            !screenshotPath.isEmpty();
 
-  // Install TagLib -> LogService diagnostic bridge before any audio/metadata probing
+  // Install TagLib and FFmpeg -> LogService diagnostic bridges before any audio/metadata probing
   desk32::engine::metadata::installMetadataTagLibLogBridge();
+  desk32::engine::decoder::installFfmpegLogBridge();
 
   // Initialize Engine Controller & Subsystems (skip audio init during headless
   // prototype screenshot)

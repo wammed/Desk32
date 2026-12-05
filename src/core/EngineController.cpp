@@ -1,6 +1,8 @@
 #include "EngineController.hpp"
 #include "core/SettingsManager.hpp"
 #include "core/log/LogErrorCodes.hpp"
+#include "engine/backend/PipeWireAudioOutput.hpp"
+#include "engine/decoder/FfmpegLogBridge.hpp"
 #include "engine/workspace/WorkspaceManager.hpp"
 #include "git_version.hpp"
 #include <QClipboard>
@@ -274,6 +276,23 @@ EngineController::~EngineController() {
 }
 
 bool EngineController::initialize(bool offlineMode) {
+  engine::decoder::installFfmpegLogBridge();
+  engine::backend::PipeWireAudioOutput::setStreamErrorCallback([](const char *err) {
+    if (!err || err[0] == '\0') {
+      return;
+    }
+    log::LogEvent ev = log::LogEvent::create(
+        log::LogLevel::Error,
+        "AudioBackend",
+        std::string("PipeWire stream error: ") + err,
+        "{}",
+        "PipeWireStream",
+        "Device",
+        "PipeWire",
+        log::ErrorCode::PipeWireStreamError);
+    log::LogService::instance().postRealtimeLog(ev);
+  });
+
   m_offlineMode = offlineMode;
   m_sessionStartRecorded = false;
   m_sessionEndRecorded = false;
@@ -8994,7 +9013,6 @@ bool EngineController::auditionRenderedFile(const QString &targetDeckId,
                                             const QString &filePath,
                                             bool switchToRenderMonitor) {
   if (!QFile::exists(filePath)) {
-    qWarning() << "auditionRenderedFile: File does not exist:" << filePath;
     QJsonObject det;
     det.insert(QStringLiteral("path"), filePath);
     det.insert(QStringLiteral("stage"), QStringLiteral("file_exists_check"));

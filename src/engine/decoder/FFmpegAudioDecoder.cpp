@@ -1,10 +1,13 @@
 #include "FFmpegAudioDecoder.hpp"
-#include <iostream>
+#include "core/log/ConsoleLogControl.hpp"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <sys/stat.h>
 
 extern "C" {
@@ -14,9 +17,122 @@ extern "C" {
 #include <libavutil/opt.h>
 #include <libavutil/error.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/log.h>
 }
 
 namespace desk32::engine::decoder {
+
+namespace {
+
+struct FfmpegDiagCollectorState {
+    std::string firstMessage;
+    std::map<std::string, size_t> messageCounts;
+    size_t totalCount = 0;
+};
+
+thread_local FfmpegDiagCollectorState* t_activeFfmpegCollector = nullptr;
+std::mutex g_ffmpegDiagCallbackMutex;
+FFmpegAudioDecoder::DiagnosticCallback g_ffmpegDiagCallback;
+
+std::string trimFfmpegDiag(const char* raw) {
+    if (!raw) return {};
+    std::string s(raw);
+    auto notSpace = [](unsigned char ch) { return !std::isspace(ch); };
+    s.erase(s.begin(), std::find_if(s.begin(), s.end(), notSpace));
+    s.erase(std::find_if(s.rbegin(), s.rend(), notSpace).base(), s.end());
+
+    // Normalize volatile heap pointer addresses in FFmpeg prefixes:
+    // "[flac @ 0x7f1234567890] msg" -> "[flac] msg"
+    if (!s.empty() && s.front() == '[') {
+        const size_t closeBracket = s.find(']');
+        const size_t atPos = s.find(" @ 0x");
+        if (closeBracket != std::string::npos && atPos != std::string::npos && atPos < closeBracket) {
+            s.erase(atPos, closeBracket - atPos);
+        }
+    }
+    return s;
+}
+
+void desk32AvLogCallback(void* avcl, int level, const char* fmt, va_list vl) {
+    if (core::log::isDebugConsoleLogEnabled()) {
+        av_log_default_callback(avcl, level, fmt, vl);
+        return;
+    }
+    if (level > AV_LOG_WARNING) {
+        return;
+    }
+    FfmpegDiagCollectorState* collector = t_activeFfmpegCollector;
+    if (!collector) {
+        return;
+    }
+    char buf[512]{};
+    int printPrefix = 1;
+    av_log_format_line2(avcl, level, fmt, vl, buf, sizeof(buf), &printPrefix);
+    std::string text = trimFfmpegDiag(buf);
+    if (text.empty()) {
+        return;
+    }
+    if (collector->totalCount == 0) {
+        collector->firstMessage = text;
+    }
+    if (collector->messageCounts.size() < 32 || collector->messageCounts.count(text) > 0) {
+        ++collector->messageCounts[text];
+    }
+    ++collector->totalCount;
+}
+
+struct FfmpegDiagScope {
+    FfmpegDiagCollectorState state;
+    FfmpegDiagCollectorState* previous = nullptr;
+    std::string& targetFirst;
+    std::map<std::string, size_t>& targetCounts;
+    size_t& targetTotal;
+
+    FfmpegDiagScope(std::string& firstMsg,
+                    std::map<std::string, size_t>& counts,
+                    size_t& total)
+        : previous(t_activeFfmpegCollector)
+        , targetFirst(firstMsg)
+        , targetCounts(counts)
+        , targetTotal(total) {
+        t_activeFfmpegCollector = &state;
+    }
+
+    ~FfmpegDiagScope() {
+        t_activeFfmpegCollector = previous;
+        if (state.totalCount > 0) {
+            if (targetTotal == 0 && targetFirst.empty()) {
+                targetFirst = state.firstMessage;
+            }
+            for (const auto& [msg, cnt] : state.messageCounts) {
+                if (targetCounts.size() < 32 || targetCounts.count(msg) > 0) {
+                    targetCounts[msg] += cnt;
+                }
+            }
+            targetTotal += state.totalCount;
+        }
+    }
+
+    FfmpegDiagScope(const FfmpegDiagScope&) = delete;
+    FfmpegDiagScope& operator=(const FfmpegDiagScope&) = delete;
+};
+
+} // namespace
+
+void FFmpegAudioDecoder::setDiagnosticCallback(DiagnosticCallback cb) {
+    std::lock_guard<std::mutex> lock(g_ffmpegDiagCallbackMutex);
+    g_ffmpegDiagCallback = std::move(cb);
+}
+
+void FFmpegAudioDecoder::ensureFfmpegLogControlInstalled() {
+    static std::once_flag s_ffmpegLogOnce;
+    std::call_once(s_ffmpegLogOnce, []() {
+        if (!core::log::isDebugConsoleLogEnabled()) {
+            av_log_set_level(AV_LOG_WARNING);
+        }
+        av_log_set_callback(&desk32AvLogCallback);
+    });
+}
 
 FFmpegAudioDecoder::FFmpegAudioDecoder() = default;
 
@@ -25,8 +141,34 @@ FFmpegAudioDecoder::~FFmpegAudioDecoder()
     cleanup();
 }
 
+void FFmpegAudioDecoder::flushDiagnosticReport()
+{
+    if (m_diagReported || m_diagCollector.totalCount == 0) {
+        return;
+    }
+    m_diagReported = true;
+
+    DiagnosticCallback cbCopy;
+    {
+        std::lock_guard<std::mutex> lock(g_ffmpegDiagCallbackMutex);
+        cbCopy = g_ffmpegDiagCallback;
+    }
+    if (!cbCopy) {
+        return;
+    }
+
+    FfmpegDiagnosticReport report;
+    report.filePath = m_filePath;
+    report.representativeMessage = m_diagCollector.firstMessage;
+    report.totalCount = m_diagCollector.totalCount;
+    report.messageCounts = m_diagCollector.messageCounts;
+    cbCopy(report);
+}
+
 void FFmpegAudioDecoder::cleanup()
 {
+    flushDiagnosticReport();
+
     if (m_swrCtx) {
         swr_free(&m_swrCtx);
         m_swrCtx = nullptr;
@@ -60,6 +202,8 @@ void FFmpegAudioDecoder::cleanup()
     m_decodedFrameOffset = 0;
     m_isOpen = false;
     m_hasDecodeError = false;
+    m_diagCollector = ActiveDiagCollector{};
+    m_diagReported = false;
 }
 
 void FFmpegAudioDecoder::close()
@@ -69,9 +213,15 @@ void FFmpegAudioDecoder::close()
 
 bool FFmpegAudioDecoder::open(const std::string& filePath)
 {
+    ensureFfmpegLogControlInstalled();
     cleanup();
     m_filePath = filePath;
     m_lastError.clear();
+
+    FfmpegDiagScope diagScope(
+        m_diagCollector.firstMessage,
+        m_diagCollector.messageCounts,
+        m_diagCollector.totalCount);
 
     // 0. Reject symbolic links upfront (strip trailing slashes for POSIX lstat)
     {
@@ -292,6 +442,10 @@ void FFmpegAudioDecoder::extractMetadata()
 bool FFmpegAudioDecoder::decodeNextPacket()
 {
     static constexpr size_t MAX_SWR_CHUNK_FRAMES = 8192;
+    FfmpegDiagScope diagScope(
+        m_diagCollector.firstMessage,
+        m_diagCollector.messageCounts,
+        m_diagCollector.totalCount);
 
     while (true) {
         // Compact FIFO if read pointer has advanced
@@ -567,6 +721,11 @@ size_t FFmpegAudioDecoder::readFrames(double* left, double* right, size_t maxFra
 bool FFmpegAudioDecoder::seek(int64_t targetFrame)
 {
     if (!m_isOpen || m_audioStreamIndex < 0) return false;
+
+    FfmpegDiagScope diagScope(
+        m_diagCollector.firstMessage,
+        m_diagCollector.messageCounts,
+        m_diagCollector.totalCount);
 
     AVStream* st = m_formatCtx->streams[m_audioStreamIndex];
     if (st->time_base.den <= 0 || m_formatInfo.sampleRate <= 0.0) return false;

@@ -1,6 +1,8 @@
 #include "PipeWireInsertTransport.hpp"
+#include "core/log/ConsoleLogControl.hpp"
 
 #include <pipewire/pipewire.h>
+#include <pipewire/log.h>
 #include <pipewire/link.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/audio/raw.h>
@@ -243,6 +245,9 @@ void onDiscRegistryGlobal(void* data, uint32_t id, uint32_t /*permissions*/,
 std::vector<ExternalPortInfo> PipeWireInsertTransport::discoverHosts(double defaultSampleRate,
                                                                      size_t defaultBufferSize)
 {
+    if (!core::log::isDebugConsoleLogEnabled()) {
+        pw_log_set_level(SPA_LOG_LEVEL_NONE);
+    }
     pw_init(nullptr, nullptr);
     std::vector<ExternalPortInfo> result;
 
@@ -378,6 +383,9 @@ PipeWireInsertTransport::PipeWireInsertTransport()
     , m_sendListener(std::make_unique<struct spa_hook>())
     , m_returnListener(std::make_unique<struct spa_hook>())
 {
+    if (!core::log::isDebugConsoleLogEnabled()) {
+        pw_log_set_level(SPA_LOG_LEVEL_NONE);
+    }
     pw_init(nullptr, nullptr);
 }
 

@@ -1,5 +1,7 @@
 #include "PipeWireAudioOutput.hpp"
+#include "core/log/ConsoleLogControl.hpp"
 #include <pipewire/pipewire.h>
+#include <pipewire/log.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/audio/raw.h>
 #include <spa/debug/types.h>
@@ -15,6 +17,8 @@
 namespace desk32::engine::backend {
 
 namespace {
+
+std::atomic<PipeWireAudioOutput::StreamErrorCallback> g_pwStreamErrorCallback{nullptr};
 
 enum spa_audio_format toSpaAudioFormat(OutputPcmFormat fmt) noexcept
 {
@@ -166,9 +170,25 @@ static const struct pw_stream_events streamEvents = {
     .trigger_done = nullptr
 };
 
+void PipeWireAudioOutput::setStreamErrorCallback(StreamErrorCallback cb) noexcept
+{
+    g_pwStreamErrorCallback.store(cb, std::memory_order_release);
+}
+
+void PipeWireAudioOutput::ensurePipeWireLogControlInstalled() noexcept
+{
+    static std::once_flag s_pwLogOnce;
+    std::call_once(s_pwLogOnce, []() {
+        if (!core::log::isDebugConsoleLogEnabled()) {
+            pw_log_set_level(SPA_LOG_LEVEL_NONE);
+        }
+    });
+}
+
 PipeWireAudioOutput::PipeWireAudioOutput()
     : m_streamListener(std::make_unique<struct spa_hook>())
 {
+    ensurePipeWireLogControlInstalled();
     pw_init(nullptr, nullptr);
 }
 
@@ -703,7 +723,12 @@ void PipeWireAudioOutput::onStreamStateChanged(void* data, int /*oldState*/, int
             self->m_isDirectMode.store(false, std::memory_order_relaxed);
             self->m_directModeStatus.store(DirectModeStatus::Unknown, std::memory_order_relaxed);
             if (error) {
-                std::cerr << "PipeWire stream error: " << error << std::endl;
+                if (core::log::isDebugConsoleLogEnabled()) {
+                    std::cerr << "PipeWire stream error: " << error << std::endl;
+                }
+                if (auto cb = g_pwStreamErrorCallback.load(std::memory_order_acquire)) {
+                    cb(error);
+                }
             }
             break;
         case PW_STREAM_STATE_UNCONNECTED:

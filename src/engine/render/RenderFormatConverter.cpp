@@ -1,4 +1,5 @@
 #include "RenderFormatConverter.hpp"
+#include "engine/decoder/FFmpegAudioDecoder.hpp"
 
 #include <QFile>
 #include <QFileInfo>
@@ -328,12 +329,8 @@ bool RenderFormatConverter::convert(const QString& inputFloatWavPath,
                                     ConversionStats* outStats) {
     outError.clear();
 
-    // Suppress FFmpeg AV_LOG_INFO chatter (e.g. ipod muxer +faststart second-pass notice)
-    // while keeping WARNING and ERROR diagnostics visible.
-    static std::once_flag s_ffmpegLogOnce;
-    std::call_once(s_ffmpegLogOnce, []() {
-        av_log_set_level(AV_LOG_WARNING);
-    });
+    // Install Desk32 FFmpeg av_log callback / level control so nothing leaks to stderr.
+    decoder::FFmpegAudioDecoder::ensureFfmpegLogControlInstalled();
 
     if (cancelFlag.load(std::memory_order_acquire)) {
         outError = QStringLiteral("Format conversion cancelled before start.");

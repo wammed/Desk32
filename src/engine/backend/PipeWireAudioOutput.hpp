@@ -109,6 +109,10 @@ public:
     static void onStreamParamChanged(void* data, uint32_t id, const struct ::spa_pod* param);
     static void onStreamProcess(void* data);
 
+    using StreamErrorCallback = void(*)(const char*);
+    static void setStreamErrorCallback(StreamErrorCallback cb) noexcept;
+    static void ensurePipeWireLogControlInstalled() noexcept;
+
 private:
     struct pw_thread_loop* m_threadLoop = nullptr;
     struct pw_context* m_context = nullptr;

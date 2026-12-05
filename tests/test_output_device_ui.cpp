@@ -25,6 +25,7 @@
 #include "core/ShutdownController.hpp"
 #include "core/log/LogErrorCodes.hpp"
 #include "core/log/LogService.hpp"
+#include "core/log/QtLogBridge.hpp"
 #include "engine/backend/AudioControlTypes.hpp"
 #include "engine/backend/PipeWireAudioOutput.hpp"
 #include "engine/preset/PresetManager.hpp"
@@ -61,6 +62,7 @@ private slots:
   void testBacklightGlowLayerCompliance();
   void testListeningPresetModalAndComboSync();
   void testDeckLockVisibilityAndOperationRejection();
+  void testQtQmlConsoleSuppressionAndLogRouting();
 
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -2515,6 +2517,104 @@ void TestOutputDeviceUi::testDeckLockVisibilityAndOperationRejection() {
                .toString(),
            track2);
   ctrl.stop(QStringLiteral("A"));
+}
+
+void TestOutputDeviceUi::testQtQmlConsoleSuppressionAndLogRouting() {
+  if (qEnvironmentVariableIsSet("DESK32_DEBUG_LOG")) {
+    QSKIP("DESK32_DEBUG_LOG is set in environment");
+  }
+
+  int pipeFds[2]{-1, -1};
+  QCOMPARE(::pipe(pipeFds), 0);
+  const int savedStderr = ::dup(STDERR_FILENO);
+  QVERIFY(savedStderr >= 0);
+  ::fflush(stderr);
+  QVERIFY(::dup2(pipeFds[1], STDERR_FILENO) >= 0);
+  ::close(pipeFds[1]);
+
+  QtMessageHandler prevHandler =
+      qInstallMessageHandler(&desk32::core::log::detail::desk32QtMessageHandler);
+
+  {
+    qDebug("suppressed debug chatter %d", 1);
+    qInfo("suppressed info chatter %d", 2);
+    qWarning("captured qt warning marker 7711");
+
+    QQmlEngine qmlEng;
+    QQmlComponent comp(&qmlEng);
+    comp.setData(
+        "import QtQuick 2.15\n"
+        "QtObject {\n"
+        "  Component.onCompleted: {\n"
+        "    console.log('suppressed qml log');\n"
+        "    console.warn('captured qml warning marker 7722');\n"
+        "    console.error('captured qml error marker 7733');\n"
+        "  }\n"
+        "}\n",
+        QUrl(QStringLiteral("qrc:/test_console_suppression.qml")));
+    QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+    std::unique_ptr<QObject> obj(comp.create());
+    QVERIFY(obj != nullptr);
+
+    // Also verify PipeWire stream error callback produces zero stderr and routes to LogService
+    EngineController &ctrl = EngineController::instance();
+    ctrl.initialize(true);
+    auto tmpPw = std::make_unique<desk32::engine::backend::PipeWireAudioOutput>();
+    desk32::engine::backend::PipeWireAudioOutput::onStreamStateChanged(
+        tmpPw.get(), 1 /*Connecting*/, -1 /*PW_STREAM_STATE_ERROR*/,
+        "simulated pw stream error 7744");
+  }
+
+  qInstallMessageHandler(prevHandler);
+  ::fflush(stderr);
+  ::dup2(savedStderr, STDERR_FILENO);
+  ::close(savedStderr);
+
+  QByteArray leakedStderr;
+  char buf[1024];
+  while (true) {
+    const ssize_t n = ::read(pipeFds[0], buf, sizeof(buf));
+    if (n <= 0)
+      break;
+    leakedStderr.append(buf, static_cast<int>(n));
+  }
+  ::close(pipeFds[0]);
+
+  QVERIFY2(leakedStderr.isEmpty(),
+           qPrintable(QString("Expected zero stderr output under Desk32 Qt/PipeWire suppression, got %1 bytes: %2")
+                          .arg(leakedStderr.size())
+                          .arg(QString::fromUtf8(leakedStderr))));
+
+  LogService::instance().flush();
+  bool foundQtWarn = false;
+  bool foundQmlWarn = false;
+  bool foundQmlErr = false;
+  bool foundSuppressedDebug = false;
+  bool foundPwStreamErr = false;
+  for (const auto &ev : LogService::instance().queryLogs()) {
+    if (ev.message.find("suppressed debug chatter") != std::string::npos ||
+        ev.message.find("suppressed info chatter") != std::string::npos ||
+        ev.message.find("suppressed qml log") != std::string::npos) {
+      foundSuppressedDebug = true;
+    }
+    if (ev.errorCode == desk32::core::log::ErrorCode::QtRuntimeDiagnostic) {
+      if (ev.message.find("captured qt warning marker 7711") != std::string::npos)
+        foundQtWarn = true;
+      if (ev.message.find("captured qml warning marker 7722") != std::string::npos)
+        foundQmlWarn = true;
+      if (ev.message.find("captured qml error marker 7733") != std::string::npos)
+        foundQmlErr = true;
+    }
+    if (ev.errorCode == desk32::core::log::ErrorCode::PipeWireStreamError &&
+        ev.message.find("simulated pw stream error 7744") != std::string::npos) {
+      foundPwStreamErr = true;
+    }
+  }
+  QVERIFY(!foundSuppressedDebug);
+  QVERIFY(foundQtWarn);
+  QVERIFY(foundQmlWarn);
+  QVERIFY(foundQmlErr);
+  QVERIFY(foundPwStreamErr);
 }
 
 QTEST_MAIN(TestOutputDeviceUi)

@@ -34,7 +34,6 @@ void logRejectedDspPresetScan(const QString& filePath,
 
     const QString logMsg = QStringLiteral("Rejected DSP preset file '%1': %2")
                                .arg(fileName, errorMessage);
-    qWarning().noquote() << logMsg;
     core::log::LogService::instance().log(
         QStringLiteral("PresetManagement"),
         QStringLiteral("ScanDspPresets"),

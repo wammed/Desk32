@@ -3,6 +3,8 @@
 #include "AudioDecoder.hpp"
 #include "core/log/LogErrorCodes.hpp"
 #include <array>
+#include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -73,12 +75,23 @@ enum class RejectedAudioCodec {
     return "open_failed";
 }
 
+struct FfmpegDiagnosticReport {
+    std::string filePath;
+    std::string representativeMessage;
+    size_t totalCount = 0;
+    std::map<std::string, size_t> messageCounts;
+};
+
 /// Unified high-performance audio decoder based on FFmpeg (libavcodec / libavformat)
 /// Handles supported formats (FLAC, WAV/RF64, AIFF, ALAC, WavPack, MP3, Vorbis, Opus);
 /// explicitly rejects AAC, WMA, and DSD/DST codec families.
 /// Enforces Section 2.5: Zero extraction, zero decoding, zero caching of Artwork.
 class FFmpegAudioDecoder : public AudioDecoder {
 public:
+    using DiagnosticCallback = std::function<void(const FfmpegDiagnosticReport&)>;
+    static void setDiagnosticCallback(DiagnosticCallback cb);
+    static void ensureFfmpegLogControlInstalled();
+
     FFmpegAudioDecoder();
     ~FFmpegAudioDecoder() override;
 
@@ -107,7 +120,14 @@ public:
     }
 
 private:
+    struct ActiveDiagCollector {
+        std::string firstMessage;
+        std::map<std::string, size_t> messageCounts;
+        size_t totalCount = 0;
+    };
+
     void cleanup();
+    void flushDiagnosticReport();
     bool decodeNextPacket();
     void extractMetadata();
 
@@ -151,6 +171,9 @@ private:
     uint64_t m_lastReadPacketNs = 0;
     uint64_t m_maxReadPacketNs = 0;
     uint64_t m_totalReadPacketNs = 0;
+
+    ActiveDiagCollector m_diagCollector;
+    bool m_diagReported = false;
 };
 
 } // namespace desk32::engine::decoder

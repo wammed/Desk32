@@ -750,7 +750,6 @@ QString RenderEngine::enqueueAlbumRender(const QString& folderPath, const Render
             }
         }
         emit renderTaskFinished(failTaskId, static_cast<int>(RenderStatus::Failed), QString(), errMsg);
-        qWarning() << "RenderEngine: no supported audio files in album folder:" << folderPath;
         return QString();
     }
 
