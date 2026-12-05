@@ -23,6 +23,7 @@
 
 class TestPhase4ExportRender;
 class TestRenderFormatConversion;
+class TestSafeShutdown;
 
 namespace desk32::engine::render {
 
@@ -219,6 +220,7 @@ signals:
 private:
     friend class ::TestPhase4ExportRender;
     friend class ::TestRenderFormatConversion;
+    friend class ::TestSafeShutdown;
 
     /// Test-only hook to verify pre-existing collision and containment handling without exposing in public API
     QString enqueueTrackRenderForTesting(const QString& trackPath,

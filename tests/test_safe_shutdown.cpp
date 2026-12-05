@@ -18,8 +18,12 @@
 #include <QTest>
 #include <QUrl>
 
+#include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <fcntl.h>
+#include <memory>
+#include <mutex>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -43,6 +47,7 @@ using desk32::core::log::LogRepository;
 using desk32::core::log::LogService;
 using desk32::engine::preset::PresetManager;
 using desk32::engine::render::RenderEngine;
+using desk32::engine::render::RenderWorkerState;
 using desk32::engine::workspace::WorkspaceManager;
 
 namespace {
@@ -60,6 +65,83 @@ QByteArray sha256OfFile(const QString &path) {
 
 class TestSafeShutdown : public QObject {
   Q_OBJECT
+
+private:
+  /// Holds RenderEngine deterministically in Rendering state until cancelled or
+  /// released, avoiding fast-build races where a short WAV finishes rendering
+  /// before QTRY_VERIFY(ctrl.isRendering()) polls after its initial sleep.
+  class ScopedRenderHoldGate {
+  public:
+    explicit ScopedRenderHoldGate(RenderEngine &engine, int waitLimitMs = 10000)
+        : m_engine(engine), m_state(std::make_shared<State>()) {
+      m_state->waitLimitMs = waitLimitMs;
+      auto state = m_state;
+      auto cleanupState = m_state;
+      m_engine.setTestTaskHook(
+          [state](const QString &, RenderWorkerState wState,
+                  const std::atomic<bool> &cancelFlag) {
+            if (wState != RenderWorkerState::Rendering) {
+              return;
+            }
+            std::unique_lock<std::mutex> lock(state->mtx);
+            if (state->entered) {
+              return;
+            }
+            state->entered = true;
+            state->cv.notify_all();
+            const auto deadline =
+                std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(state->waitLimitMs);
+            while (!state->released &&
+                   !cancelFlag.load(std::memory_order_acquire)) {
+              if (std::chrono::steady_clock::now() >= deadline) {
+                break;
+              }
+              state->cv.wait_for(lock, std::chrono::milliseconds(10));
+            }
+          },
+          [cleanupState]() {
+            std::lock_guard<std::mutex> lock(cleanupState->mtx);
+            cleanupState->released = true;
+            cleanupState->cv.notify_all();
+          });
+    }
+
+    ~ScopedRenderHoldGate() { clear(); }
+
+    void clear() {
+      release();
+      m_engine.clearTestTaskHook();
+    }
+
+    ScopedRenderHoldGate(const ScopedRenderHoldGate &) = delete;
+    ScopedRenderHoldGate &operator=(const ScopedRenderHoldGate &) = delete;
+
+    bool waitUntilEntered(int timeoutMs = 2000) {
+      std::unique_lock<std::mutex> lock(m_state->mtx);
+      return m_state->cv.wait_for(
+          lock, std::chrono::milliseconds(timeoutMs),
+          [this]() { return m_state->entered; });
+    }
+
+    void release() {
+      std::lock_guard<std::mutex> lock(m_state->mtx);
+      m_state->released = true;
+      m_state->cv.notify_all();
+    }
+
+  private:
+    struct State {
+      std::mutex mtx;
+      std::condition_variable cv;
+      bool entered{false};
+      bool released{false};
+      int waitLimitMs{10000};
+    };
+
+    RenderEngine &m_engine;
+    std::shared_ptr<State> m_state;
+  };
 
 private slots:
   void initTestCase();
@@ -387,10 +469,13 @@ void TestSafeShutdown::testRenderInProgressAbortAndRollback() {
   QCOMPARE(static_cast<int>(imp.status), 0);
   QVERIFY(ctrl.loadTrack(QStringLiteral("A"), imp.destPath));
 
-  // Start a real render task
+  // Start a real render task and hold it deterministically in Rendering state
+  // until shutdown cancellation wakes it up.
+  ScopedRenderHoldGate renderGate(ctrl.renderEngine());
   const QString taskId = ctrl.startTrackRender(QStringLiteral("A"));
   QVERIFY(!taskId.isEmpty());
-  QTRY_VERIFY_WITH_TIMEOUT(ctrl.isRendering(), 2000);
+  QVERIFY(renderGate.waitUntilEntered(2000));
+  QVERIFY(ctrl.isRendering());
 
   // Request shutdown -> State 2 ConfirmCancellable
   sc.requestShutdown(QStringLiteral("ui_button"));
@@ -738,9 +823,11 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
   const auto imp = ws.importFile(origWav);
   QCOMPARE(static_cast<int>(imp.status), 0);
   QVERIFY(ctrl.loadTrack(QStringLiteral("A"), imp.destPath));
+  ScopedRenderHoldGate renderGate(ctrl.renderEngine());
   const QString taskId = ctrl.startTrackRender(QStringLiteral("A"));
   QVERIFY(!taskId.isEmpty());
-  QTRY_VERIFY_WITH_TIMEOUT(ctrl.isRendering(), 2000);
+  QVERIFY(renderGate.waitUntilEntered(2000));
+  QVERIFY(ctrl.isRendering());
 
   sc.requestShutdown(QStringLiteral("ui_button"));
   QCOMPARE(
@@ -782,6 +869,7 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
     QTRY_VERIFY_WITH_TIMEOUT(sc.isShuttingDown() || sc.hasCompletedShutdown(), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() >= 1, 5000);
   }
+  renderGate.clear();
 
   // 3. Phase 1 (Atomic op) & Phase 6 (Extended wait): initial focus on Cancel /
   // Keep Waiting; immediate Enter cancels / keeps waiting without force-exit.

@@ -172,6 +172,7 @@ qt_add_executable(desk32
 qt_add_qml_module(desk32
     URI Desk32
     VERSION 1.0
+    RESOURCE_PREFIX "/"
     QML_FILES
         qml/Main.qml
         qml/DspPreviewPanel.qml
