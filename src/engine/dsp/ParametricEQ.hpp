@@ -128,7 +128,8 @@ public:
     void calculateCompositeResponse(const std::vector<double>& frequencies,
                                     std::vector<double>& outLeftDb,
                                     std::vector<double>& outRightDb,
-                                    bool includeWhenBypassed = false) const
+                                    bool includeWhenBypassed = false,
+                                    bool includePreamp = false) const
     {
         outLeftDb.resize(frequencies.size(), 0.0);
         outRightDb.resize(frequencies.size(), 0.0);
@@ -137,9 +138,10 @@ public:
             return;
         }
 
+        const double preampOffset = includePreamp ? m_preampDb : 0.0;
         for (size_t f = 0; f < frequencies.size(); ++f) {
-            double leftSum = 0.0;
-            double rightSum = 0.0;
+            double leftSum = preampOffset;
+            double rightSum = preampOffset;
             const double freq = frequencies[f];
 
             for (size_t b = 0; b < BANDS_PER_CHANNEL; ++b) {

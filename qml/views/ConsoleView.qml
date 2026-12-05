@@ -497,6 +497,12 @@ Item {
             if (typeof filterMiniCanvas !== "undefined") filterMiniCanvas.requestPaint()
             if (typeof reverbMiniCanvas !== "undefined") reverbMiniCanvas.requestPaint()
         }
+        function onOutputRoutingModeChanged() {
+            consoleRoot.refreshEqCurve()
+        }
+        function onGraphSampleRateChanged() {
+            consoleRoot.refreshEqCurve()
+        }
         function onDiagnosticsChanged() {
             consoleRoot.refreshEqCurve()
             if (typeof filterMiniCanvas !== "undefined") filterMiniCanvas.requestPaint()
@@ -1342,6 +1348,41 @@ Item {
                                                     }
                                                 }
                                             }
+
+                                            // Active Listening Correction curve overlay on Main Monitor across tabs
+                                            if (EngineController.outputRoutingMode === 0
+                                                    && !(consoleRoot.currentOpTab === 1 && consoleRoot.peqEditListening)) {
+                                                var lcDrawBoth = (consoleRoot.monitorChannelMode === 0)
+                                                var showLcL = lcDrawBoth || consoleRoot.monitorChannelMode === 1 || (consoleRoot.monitorChannelMode === 3 && !consoleRoot.peqRightChannel)
+                                                var showLcR = lcDrawBoth || consoleRoot.monitorChannelMode === 2 || (consoleRoot.monitorChannelMode === 3 && consoleRoot.peqRightChannel)
+                                                var lcPtsL = showLcL ? EngineController.getListeningCurve(false, 180) : []
+                                                var lcPtsR = showLcR ? EngineController.getListeningCurve(true, 180) : []
+                                                var lcMaxAbs = 0.0
+                                                var lcDiffers = false
+                                                var li
+                                                for (li = 0; li < lcPtsL.length; ++li) {
+                                                    var al = Math.abs(lcPtsL[li].db)
+                                                    if (al > lcMaxAbs) lcMaxAbs = al
+                                                }
+                                                for (li = 0; li < lcPtsR.length; ++li) {
+                                                    var ar = Math.abs(lcPtsR[li].db)
+                                                    if (ar > lcMaxAbs) lcMaxAbs = ar
+                                                    if (li < lcPtsL.length && Math.abs(lcPtsR[li].db - lcPtsL[li].db) > 0.05) {
+                                                        lcDiffers = true
+                                                    }
+                                                }
+                                                if (lcMaxAbs > 0.02 || EngineController.listeningPresetName !== "Monitor Flat") {
+                                                    var lcByp = EngineController.globalDspBypass || consoleRoot.isDirect
+                                                    var lcColL = lcByp ? "rgba(239, 68, 68, 0.56)" : "rgba(76, 224, 179, 0.88)"
+                                                    var lcColR = lcByp ? "rgba(239, 68, 68, 0.46)" : "rgba(229, 169, 60, 0.82)"
+                                                    if (showLcL && lcPtsL.length > 1) {
+                                                        drawEqCurve(lcPtsL, lcColL, null, 1.8, true)
+                                                    }
+                                                    if (showLcR && lcPtsR.length > 1 && (!showLcL || lcDiffers)) {
+                                                        drawEqCurve(lcPtsR, lcColR, null, 1.5, true)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
@@ -1452,6 +1493,32 @@ Item {
                                             consoleRoot.peqGridTick++
                                         }
                                     }
+                                }
+
+                                Label {
+                                    id: listeningOverlayBadge
+                                    objectName: "listeningOverlayBadge"
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.topMargin: 8
+                                    anchors.leftMargin: 36
+                                    visible: consoleRoot.showEqOverlay
+                                             && EngineController.outputRoutingMode === 0
+                                             && (EngineController.listeningPresetName !== "Monitor Flat"
+                                                 || (consoleRoot.currentOpTab === 1 && consoleRoot.peqEditListening))
+                                    text: {
+                                        var name = EngineController.listeningPresetName
+                                        if (consoleRoot.isChainBypassed) {
+                                            return qsTr("LC: %1 [BYPASSED]").arg(name)
+                                        }
+                                        return (consoleRoot.currentOpTab === 1 && consoleRoot.peqEditListening)
+                                               ? qsTr("LC: %1 (EDIT)").arg(name)
+                                               : qsTr("LC: %1 (OVERLAY)").arg(name)
+                                    }
+                                    font.family: "Monospace"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: consoleRoot.isChainBypassed ? "#EF6868" : "#4CE0B3"
                                 }
 
                                 Label {
@@ -1668,10 +1735,15 @@ Item {
                             }
                             Item { Layout.fillWidth: true }
                             Label {
-                                text: qsTr("PRESET:")
+                                objectName: "routingPresetLabel"
+                                text: consoleRoot.isChainBypassed
+                                      ? qsTr("PRESET (BYP):")
+                                      : qsTr("PRESET:")
                                 font.family: "Monospace"
                                 font.pixelSize: 9
-                                color: "#8A99A8"
+                                color: consoleRoot.isChainBypassed
+                                       ? "#EF6868"
+                                       : (EngineController.outputRoutingMode === 0 ? "#8A99A8" : "#5A6572")
                             }
                             ConsoleComboBox {
                                 id: routingPresetCombo
@@ -1682,7 +1754,7 @@ Item {
                                 font.bold: true
                                 model: EngineController.listeningPresetNames
                                 fallbackDisplayText: EngineController.listeningPresetName
-                                enabled: EngineController.outputRoutingMode === 0 && !consoleRoot.isDirect
+                                enabled: EngineController.outputRoutingMode === 0 && !consoleRoot.isChainBypassed
                                 function syncSelection() {
                                     currentIndex = model ? model.indexOf(EngineController.listeningPresetName) : -1
                                 }

@@ -1286,6 +1286,7 @@ bool EngineController::setupAudioBackend(const QString &backendName,
     const double actualSr = static_cast<double>(diag.sampleRate);
     m_deckManager->setGraphRate(actualSr);
     m_pipeline->setGraphSampleRate(actualSr);
+    syncUiDspSampleRate(actualSr);
     m_gainSmootherL.configure(actualSr, 15.0);
     m_gainSmootherR.configure(actualSr, 15.0);
     emit graphSampleRateChanged(actualSr);
@@ -1505,6 +1506,19 @@ void EngineController::recordSessionEnd(const QString &reason) {
       QString(), QString(), 0, uptimeMs);
 }
 
+void EngineController::syncUiDspSampleRate(double sampleRate) {
+  if (sampleRate < 8000.0 || sampleRate > 768000.0) {
+    return;
+  }
+  m_uiPeq.configure(sampleRate);
+  m_uiGeq.configure(sampleRate);
+  m_uiFilter.configure(sampleRate, m_uiFilter.hpfFrequency(),
+                       m_uiFilter.lpfFrequency(), m_uiFilter.hpfSlope(),
+                       m_uiFilter.lpfSlope(), m_uiFilter.hpfQ(),
+                       m_uiFilter.lpfQ());
+  m_uiListeningCorrection.configure(sampleRate);
+}
+
 void EngineController::checkAudioHealthAndGraph() {
   (void)engine::workspace::WorkspaceManager::instance()
       .handleMissingOpenWorkspaceRootIfNeeded();
@@ -1557,6 +1571,7 @@ void EngineController::checkAudioHealthAndGraph() {
         const double actualSr = static_cast<double>(diag.sampleRate);
         m_deckManager->setGraphRate(actualSr);
         m_pipeline->setGraphSampleRate(actualSr);
+        syncUiDspSampleRate(actualSr);
         m_gainSmootherL.configure(actualSr, 15.0);
         m_gainSmootherR.configure(actualSr, 15.0);
         emit graphSampleRateChanged(actualSr);
@@ -2188,6 +2203,7 @@ void EngineController::followActiveDeckSampleRateIfDirectMode() {
     if (m_pipeline) {
       m_pipeline->setGraphSampleRate(actualRateD);
     }
+    syncUiDspSampleRate(actualRateD);
     m_gainSmootherL.configure(actualRateD, 15.0);
     m_gainSmootherR.configure(actualRateD, 15.0);
     if (m_insertNode) {
@@ -2255,6 +2271,7 @@ bool EngineController::setFixedGraphSampleRate(double sampleRate) {
   if (m_pipeline) {
     m_pipeline->setGraphSampleRate(actualRate);
   }
+  syncUiDspSampleRate(actualRate);
   m_gainSmootherL.configure(actualRate, 15.0);
   m_gainSmootherR.configure(actualRate, 15.0);
   if (m_insertNode) {
@@ -5495,7 +5512,7 @@ QVariantList EngineController::getPeqCurve(bool isRightChannel, int numPoints) {
   }
 
   std::vector<double> leftDb, rightDb;
-  m_uiPeq.calculateCompositeResponse(freqs, leftDb, rightDb, true);
+  m_uiPeq.calculateCompositeResponse(freqs, leftDb, rightDb, true, true);
 
   const auto &target = isRightChannel ? rightDb : leftDb;
   for (int i = 0; i < numPoints; ++i) {
@@ -6287,7 +6304,7 @@ QVariantList EngineController::getListeningCurve(bool isRightChannel,
 
   std::vector<double> leftDb, rightDb;
   m_uiListeningCorrection.calculateCompositeResponse(freqs, leftDb, rightDb,
-                                                     true);
+                                                     true, true);
   const auto &target = isRightChannel ? rightDb : leftDb;
   for (int i = 0; i < numPoints; ++i) {
     QVariantMap pt;

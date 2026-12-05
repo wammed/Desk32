@@ -636,6 +636,7 @@ private:
         double durationMs,
         const std::string& trackPath);
     void checkAudioHealthAndGraph();
+    void syncUiDspSampleRate(double sampleRate);
     void pollExternalInsertHealth();
     void syncExternalInsertBypassToPipeline(bool bypass);
     void pollHardwareCalibrationProbe();

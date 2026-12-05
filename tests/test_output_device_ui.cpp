@@ -2213,6 +2213,51 @@ void TestOutputDeviceUi::testListeningPresetModalAndComboSync() {
                             Q_ARG(QVariant, true));
   QCOMPARE(modalObj->property("statusIsError").toBool(), false);
 
+  // Switch via QML ComboBox activated(idx) handlers on both Console and Settings views
+  auto *lcBadge =
+      consoleObj->findChild<QObject *>(QStringLiteral("listeningOverlayBadge"));
+  auto *routingLabel =
+      consoleObj->findChild<QObject *>(QStringLiteral("routingPresetLabel"));
+  QVERIFY(lcBadge != nullptr);
+  QVERIFY(routingLabel != nullptr);
+  QCOMPARE(lcBadge->property("visible").toBool(), true); // UiLcTest currently active
+  QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+  QCOMPARE(lcBadge->property("visible").toBool(), false); // Hidden on Monitor Flat
+
+  const QStringList routingModel = routingCombo->property("model").toStringList();
+  const qsizetype harmanIdx = routingModel.indexOf(QStringLiteral("Harman Target"));
+  QVERIFY(harmanIdx >= 0);
+  QVERIFY(QMetaObject::invokeMethod(routingCombo, "activated",
+                                    Q_ARG(int, static_cast<int>(harmanIdx))));
+  QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("Harman Target"));
+  QCOMPARE(ctrl.getListeningBand(false, 1).value(QStringLiteral("gainDb")).toDouble(), 4.0);
+  // Active Listening Correction badge becomes visible even on 32-GEQ tab and responds to routing & bypass
+  QCOMPARE(lcBadge->property("visible").toBool(), true);
+  QVERIFY(lcBadge->property("text").toString().contains(QStringLiteral("Harman Target")));
+  QCOMPARE(routingCombo->property("enabled").toBool(), true);
+
+  ctrl.setGlobalDspBypass(true);
+  QCOMPARE(routingCombo->property("enabled").toBool(), false);
+  QVERIFY(routingLabel->property("text").toString().contains(QStringLiteral("BYP")));
+  QVERIFY(lcBadge->property("text").toString().contains(QStringLiteral("BYPASSED")));
+  ctrl.setGlobalDspBypass(false);
+  QCOMPARE(routingCombo->property("enabled").toBool(), true);
+
+  ctrl.setOutputRoutingMode(1); // Render Monitor disables Listening overlay badge & combo
+  QCOMPARE(routingCombo->property("enabled").toBool(), false);
+  QCOMPARE(lcBadge->property("visible").toBool(), false);
+  ctrl.setOutputRoutingMode(0);
+  QCOMPARE(routingCombo->property("enabled").toBool(), true);
+  QCOMPARE(lcBadge->property("visible").toBool(), true);
+
+  const QStringList settingsModel = settingsCombo->property("model").toStringList();
+  const qsizetype clarityIdx = settingsModel.indexOf(QStringLiteral("Acoustic Clarity"));
+  QVERIFY(clarityIdx >= 0);
+  QVERIFY(QMetaObject::invokeMethod(settingsCombo, "activated",
+                                    Q_ARG(int, static_cast<int>(clarityIdx))));
+  QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("Acoustic Clarity"));
+  QCOMPARE(ctrl.getListeningBand(false, 5).value(QStringLiteral("gainDb")).toDouble(), -2.0);
+
   // Switch back to Monitor Flat then apply user preset via EngineController + check ComboBox & failure handling
   QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
   QCOMPARE(ctrl.getListeningBand(false, 4).value(QStringLiteral("gainDb")).toDouble(), 0.0);

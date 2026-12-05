@@ -1045,6 +1045,105 @@ void TestDspPresets::testListeningPresetUserApplyPersistAndIsolation() {
         const auto peqFailLogs = desk32::core::log::LogService::instance().queryLogs(pf);
         QVERIFY(!peqFailLogs.empty());
         QCOMPARE(peqFailLogs.front().errorCode, desk32::core::log::ErrorCode::PresetNotFound);
+
+        // 6. Verify actual audio path amplitude change on Listening Correction preset switch (both 48kHz and 192kHz)
+        auto measureToneRmsDb = [&](double freqHz, double rateHz) -> double {
+            ctrl.setFixedGraphSampleRate(rateHz);
+            const size_t nFrames = static_cast<size_t>(rateHz * 1.5);
+            const QString wavPath = m_tempDir->filePath(
+                QStringLiteral("lc_tone_%1_%2.wav").arg(static_cast<int>(freqHz)).arg(static_cast<int>(rateHz)));
+            {
+                QFile f(wavPath);
+                if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return -999.0;
+                const uint32_t srInt = static_cast<uint32_t>(rateHz);
+                const uint32_t dataBytes = static_cast<uint32_t>(nFrames * 2 * sizeof(float));
+                const uint32_t riffSize = 36u + dataBytes;
+                auto wr32 = [&](uint32_t v) { f.write(reinterpret_cast<const char *>(&v), 4); };
+                auto wr16 = [&](uint16_t v) { f.write(reinterpret_cast<const char *>(&v), 2); };
+                f.write("RIFF", 4); wr32(riffSize); f.write("WAVE", 4);
+                f.write("fmt ", 4); wr32(16); wr16(3); wr16(2); wr32(srInt);
+                wr32(srInt * 8); wr16(8); wr16(32);
+                f.write("data", 4); wr32(dataBytes);
+                std::vector<float> pcm(nFrames * 2);
+                for (size_t i = 0; i < nFrames; ++i) {
+                    const float s = static_cast<float>(
+                        0.25 * std::sin(2.0 * M_PI * freqHz * static_cast<double>(i) / rateHz));
+                    pcm[i * 2] = s;
+                    pcm[i * 2 + 1] = s;
+                }
+                f.write(reinterpret_cast<const char *>(pcm.data()), dataBytes);
+            }
+            auto *deckA = ctrl.deckManager()->deck('A');
+            if (!deckA || !ctrl.loadTrack(QStringLiteral("A"), wavPath)) return -999.0;
+            ctrl.play(QStringLiteral("A"));
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (deckA->worker().ringBuffer().availableRead() < 16384 &&
+                   std::chrono::steady_clock::now() < deadline) {
+                QTest::qWait(10);
+            }
+            if (deckA->worker().ringBuffer().availableRead() < 16384) {
+                ctrl.stop(QStringLiteral("A"));
+                return -999.0;
+            }
+            std::vector<float> buf(4096 * 2, 0.0f);
+            for (int blk = 0; blk < 6; ++blk) {
+                ctrl.renderOfflineBlock(buf.data(), 4096);
+            }
+            double sumSqL = 0.0;
+            const size_t skip = 1024;
+            for (size_t i = skip; i < 4096; ++i) {
+                const double s = static_cast<double>(buf[i * 2]);
+                sumSqL += s * s;
+            }
+            ctrl.stop(QStringLiteral("A"));
+            return 10.0 * std::log10(std::max(1e-24, sumSqL / static_cast<double>(4096 - skip)));
+        };
+        ctrl.setDirectModeEnabled(false);
+        ctrl.setGlobalDspBypass(false);
+        ctrl.setOutputRoutingMode(0);
+        ctrl.setMasterGain(1.0);
+        ctrl.setListeningVolume(1.0);
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+        const double flat60Db48 = measureToneRmsDb(60.0, 48000.0);
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("Harman Target")));
+        const double harman60Db48 = measureToneRmsDb(60.0, 48000.0);
+        qInfo("LC 60Hz @48kHz: Flat=%.2f dB, Harman=%.2f dB (delta=+%.2f dB)",
+              flat60Db48, harman60Db48, harman60Db48 - flat60Db48);
+        QVERIFY2(harman60Db48 - flat60Db48 > 3.0,
+                 qPrintable(QString("Expected >+3.0 dB at 60 Hz for Harman Target, got %1 dB (flat=%2)")
+                                .arg(harman60Db48 - flat60Db48).arg(flat60Db48)));
+
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+        const double flat250Db192 = measureToneRmsDb(250.0, 192000.0);
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("UserStudioLC"))); // -3.5 dB @250Hz + -2.0 dB preamp = -5.5 dB
+        const double user250Db192 = measureToneRmsDb(250.0, 192000.0);
+        qInfo("LC 250Hz @192kHz: Flat=%.2f dB, UserStudioLC=%.2f dB (delta=%.2f dB)",
+              flat250Db192, user250Db192, user250Db192 - flat250Db192);
+        QVERIFY2(flat250Db192 - user250Db192 > 4.5,
+                 qPrintable(QString("Expected >4.5 dB attenuation for UserStudioLC @192kHz, got %1 dB (flat=%2)")
+                                .arg(flat250Db192 - user250Db192).arg(flat250Db192)));
+
+        // Verify getListeningCurve includes preampDb offset cleanly
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+        ctrl.setListeningPreampDb(-2.5);
+        const QVariantList preampCurve = ctrl.getListeningCurve(false, 64);
+        QCOMPARE(preampCurve.size(), 64);
+        const double preampLowDb = preampCurve.first().toMap().value(QStringLiteral("db")).toDouble();
+        QVERIFY2(std::abs(preampLowDb - (-2.5)) < 1e-6,
+                 qPrintable(QString("Expected getListeningCurve preamp offset -2.5 dB, got %1").arg(preampLowDb)));
+
+        // Verify UI curve sample rate follows fixed graph sample rate changes (18 kHz peaking near 48 kHz Nyquist vs 192 kHz)
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+        ctrl.setListeningBand(false, 15, 18000.0, 6.0, 2.0, 0, true); // Peak at 18 kHz
+        ctrl.setFixedGraphSampleRate(48000.0);
+        const double peak18kAt48k = ctrl.getListeningCurve(false, 64).last().toMap().value(QStringLiteral("db")).toDouble();
+        ctrl.setFixedGraphSampleRate(192000.0);
+        const double peak18kAt192k = ctrl.getListeningCurve(false, 64).last().toMap().value(QStringLiteral("db")).toDouble();
+        QVERIFY2(peak18kAt192k > peak18kAt48k + 1.0,
+                 qPrintable(QString("Expected UI Listening curve at 20 kHz to reflect 192 kHz sample rate (48k=%1, 192k=%2)")
+                                .arg(peak18kAt48k).arg(peak18kAt192k)));
+
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("UserStudioLC")));
     }
 
     // 2. Startup restore (new EngineController reading SettingsManager) restores user LC preset
