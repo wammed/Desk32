@@ -68,14 +68,14 @@ find_package(ALSA REQUIRED)
 find_package(Vulkan REQUIRED)
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(PIPEWIRE REQUIRED libpipewire-0.3)
-pkg_check_modules(JACK REQUIRED jack)
-pkg_check_modules(SOXR REQUIRED soxr)
-pkg_check_modules(AVCODEC REQUIRED libavcodec)
-pkg_check_modules(AVFORMAT REQUIRED libavformat)
-pkg_check_modules(AVUTIL REQUIRED libavutil)
-pkg_check_modules(SWRESAMPLE REQUIRED libswresample)
-pkg_check_modules(TAGLIB QUIET taglib>=2.0)
+pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(JACK REQUIRED IMPORTED_TARGET jack)
+pkg_check_modules(SOXR REQUIRED IMPORTED_TARGET soxr)
+pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec)
+pkg_check_modules(AVFORMAT REQUIRED IMPORTED_TARGET libavformat)
+pkg_check_modules(AVUTIL REQUIRED IMPORTED_TARGET libavutil)
+pkg_check_modules(SWRESAMPLE REQUIRED IMPORTED_TARGET libswresample)
+pkg_check_modules(TAGLIB QUIET IMPORTED_TARGET taglib>=2.0)
 if(NOT TAGLIB_FOUND)
     pkg_check_modules(TAGLIB_DETECTED QUIET taglib)
     if(TAGLIB_DETECTED_FOUND)
@@ -264,14 +264,14 @@ target_link_libraries(desk32 PRIVATE
     Qt6::QuickControls2
     Qt6::Sql
     Vulkan::Headers
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
@@ -279,18 +279,6 @@ target_include_directories(desk32 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 add_dependencies(desk32 desk32_git_version)
-
-target_include_directories(desk32 SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${SOXR_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(desk32 PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 # Testing support
 enable_testing()

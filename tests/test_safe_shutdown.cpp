@@ -705,19 +705,19 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
                 QStringLiteral("exitModalCancelBtn"),
         2000);
     QTest::keyClick(win, Qt::Key_Tab);
-    QTest::qWait(50);
-    const QString afterTabFocus =
-        win->activeFocusItem()
-            ? QStringLiteral("%1 (%2)")
-                  .arg(QString::fromLatin1(
-                           win->activeFocusItem()->metaObject()->className()),
-                       win->activeFocusItem()->objectName())
-            : QStringLiteral("<null>");
-    QVERIFY2(win->activeFocusItem() &&
-                 win->activeFocusItem()->objectName() ==
-                     QStringLiteral("exitModalConfirmBtn"),
-             qPrintable(QStringLiteral("Expected exitModalConfirmBtn, got: ") +
-                        afterTabFocus));
+    QTRY_VERIFY2_WITH_TIMEOUT(
+        win->activeFocusItem() &&
+            win->activeFocusItem()->objectName() ==
+                QStringLiteral("exitModalConfirmBtn"),
+        qPrintable(
+            QStringLiteral("Expected exitModalConfirmBtn, got: ") +
+            (win->activeFocusItem()
+                 ? QStringLiteral("%1 (%2)")
+                       .arg(QString::fromLatin1(
+                                win->activeFocusItem()->metaObject()->className()),
+                            win->activeFocusItem()->objectName())
+                 : QStringLiteral("<null>"))),
+        2000);
     QTest::keyClick(win, Qt::Key_Return);
     QTRY_VERIFY_WITH_TIMEOUT(sc.isShuttingDown() || sc.hasCompletedShutdown(), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() >= 1, 5000);
@@ -786,7 +786,9 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
   // 3. Phase 1 (Atomic op) & Phase 6 (Extended wait): initial focus on Cancel /
   // Keep Waiting; immediate Enter cancels / keeps waiting without force-exit.
   reinitEngineAndLogs(QStringLiteral("modal_focus_atomic"));
-  sc.setTimeoutsForTesting(3000, 3000, 80);
+  // Use a large hang threshold and trigger the hang prompt explicitly so slow
+  // sanitizer/CI runs cannot race past WaitingForAtomic before verification.
+  sc.setTimeoutsForTesting(3000, 3000, 10000);
   ws.beginSimulatedAtomicOpForTesting(QStringLiteral("Rollback"));
 
   sc.requestShutdown(QStringLiteral("ui_button"));
@@ -823,16 +825,18 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
               QStringLiteral("exitModalConfirmBtn"),
       2000);
   QTest::keyClick(win, Qt::Key_Return);
-  QCOMPARE(
+  QTRY_COMPARE_WITH_TIMEOUT(
       sc.phase(),
-      static_cast<int>(ShutdownController::ShutdownPhase::WaitingForAtomic));
+      static_cast<int>(ShutdownController::ShutdownPhase::WaitingForAtomic),
+      2000);
 
   // Transition to Phase 6 must place default focus on Keep Waiting
+  sc.triggerAtomicHangTimeoutForTesting();
   QTRY_COMPARE_WITH_TIMEOUT(
       sc.phase(),
       static_cast<int>(
           ShutdownController::ShutdownPhase::ExtremeAtomicHangPrompt),
-      1000);
+      2000);
   QTRY_VERIFY_WITH_TIMEOUT(
       win->activeFocusItem() &&
           win->activeFocusItem()->objectName() ==

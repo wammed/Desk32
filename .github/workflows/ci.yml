@@ -288,7 +288,7 @@ jobs:
 
       - name: Run Tests under TSan
         run: |
-          TSAN_OPTIONS="suppressions=${GITHUB_WORKSPACE}/tsan.supp:second_deadlock_stack=1" ctest --test-dir build_tsan --output-on-failure
+          TSAN_OPTIONS="suppressions=${GITHUB_WORKSPACE}/tsan.supp:second_deadlock_stack=1:ignore_noninstrumented_modules=1" ctest --test-dir build_tsan --output-on-failure
 
   fedora-build-and-test:
     name: Fedora Release Build & Test

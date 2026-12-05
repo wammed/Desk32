@@ -568,6 +568,13 @@ void ShutdownController::setTimeoutsForTesting(uint32_t audioStopMs,
   m_atomicHangThresholdMs = atomicHangMs;
 }
 
+void ShutdownController::triggerAtomicHangTimeoutForTesting() {
+  if (m_atomicHangTimer) {
+    m_atomicHangTimer->stop();
+  }
+  onAtomicHangTimeout();
+}
+
 void ShutdownController::resetForTesting() {
   m_generation.fetch_add(1, std::memory_order_acq_rel);
   if (m_shutdownThread.joinable()) {

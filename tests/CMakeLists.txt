@@ -52,14 +52,9 @@ add_executable(test_audio_backends
 target_link_libraries(test_audio_backends PRIVATE
     Qt6::Core
     Qt6::Test
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
     ALSA::ALSA
-)
-
-target_include_directories(test_audio_backends SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
 )
 
 add_test(NAME test_audio_backends COMMAND test_audio_backends)
@@ -110,27 +105,17 @@ add_executable(test_sample_rate_switching
 target_link_libraries(test_sample_rate_switching PRIVATE
     Qt6::Core
     Qt6::Test
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
 )
 
 target_include_directories(test_sample_rate_switching PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_sample_rate_switching SYSTEM PRIVATE
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_sample_rate_switching PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_test(NAME test_sample_rate_switching COMMAND test_sample_rate_switching)
 
@@ -165,27 +150,17 @@ target_link_libraries(test_step4_deck_session_log PRIVATE
     Qt6::Core
     Qt6::Test
     Qt6::Sql
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
 )
 
 target_include_directories(test_step4_deck_session_log PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_step4_deck_session_log SYSTEM PRIVATE
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_step4_deck_session_log PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_test(NAME test_step4_deck_session_log COMMAND test_step4_deck_session_log)
 
@@ -197,12 +172,11 @@ add_executable(test_audio_pipeline
 target_link_libraries(test_audio_pipeline PRIVATE
     Qt6::Core
     Qt6::Test
-    ${SOXR_LIBRARIES}
+    PkgConfig::SOXR
 )
 
 target_include_directories(test_audio_pipeline PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
 
 add_test(NAME test_audio_pipeline COMMAND test_audio_pipeline)
@@ -218,17 +192,12 @@ add_executable(test_pipewire_output
 target_link_libraries(test_pipewire_output PRIVATE
     Qt6::Core
     Qt6::Test
-    ${PIPEWIRE_LIBRARIES}
-    ${SOXR_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::SOXR
 )
 
 target_include_directories(test_pipewire_output PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-)
-
-target_include_directories(test_pipewire_output SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${SOXR_INCLUDE_DIRS}
 )
 
 add_test(NAME test_pipewire_output COMMAND test_pipewire_output)
@@ -243,25 +212,16 @@ add_executable(test_ffmpeg_decoder
 target_link_libraries(test_ffmpeg_decoder PRIVATE
     Qt6::Core
     Qt6::Test
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
 )
 
 target_include_directories(test_ffmpeg_decoder PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
 )
-
-target_include_directories(test_ffmpeg_decoder SYSTEM PRIVATE
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_ffmpeg_decoder PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_test(NAME test_ffmpeg_decoder COMMAND test_ffmpeg_decoder)
 
@@ -279,27 +239,17 @@ add_executable(test_reference_decks
 target_link_libraries(test_reference_decks PRIVATE
     Qt6::Core
     Qt6::Test
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
 )
 
 target_include_directories(test_reference_decks PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_reference_decks SYSTEM PRIVATE
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_reference_decks PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_test(NAME test_reference_decks COMMAND test_reference_decks)
 
@@ -355,32 +305,20 @@ target_link_libraries(test_phase2_dsp PRIVATE
     Qt6::Test
     Qt6::Sql
     Qt6::Qml
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_phase2_dsp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_phase2_dsp SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_phase2_dsp PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_phase2_dsp desk32_git_version)
 add_test(NAME test_phase2_dsp COMMAND test_phase2_dsp)
@@ -419,32 +357,20 @@ target_link_libraries(test_phase3_external_insert PRIVATE
     Qt6::Test
     Qt6::Sql
     Qt6::Qml
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_phase3_external_insert PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_phase3_external_insert SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_phase3_external_insert PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_phase3_external_insert desk32_git_version)
 add_test(NAME test_phase3_external_insert COMMAND test_phase3_external_insert)
@@ -483,32 +409,20 @@ target_link_libraries(test_phase4_export_render PRIVATE
     Qt6::Test
     Qt6::Sql
     Qt6::Qml
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_phase4_export_render PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_phase4_export_render SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_phase4_export_render PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_phase4_export_render desk32_git_version)
 add_test(NAME test_phase4_export_render COMMAND test_phase4_export_render)
@@ -532,27 +446,17 @@ target_compile_definitions(test_underrun_investigation PRIVATE
 target_link_libraries(test_underrun_investigation PRIVATE
     Qt6::Core
     Qt6::Test
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
 )
 
 target_include_directories(test_underrun_investigation PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_underrun_investigation SYSTEM PRIVATE
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_underrun_investigation PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_test(NAME test_underrun_investigation COMMAND test_underrun_investigation)
 set_tests_properties(test_underrun_investigation PROPERTIES TIMEOUT 300)
@@ -591,32 +495,20 @@ target_link_libraries(test_workspace_v381 PRIVATE
     Qt6::Test
     Qt6::Sql
     Qt6::Qml
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_workspace_v381 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_workspace_v381 SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_workspace_v381 PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_workspace_v381 desk32_git_version)
 add_test(NAME test_workspace_v381 COMMAND test_workspace_v381)
@@ -664,32 +556,20 @@ target_link_libraries(test_output_device_ui PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_output_device_ui PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_output_device_ui SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_output_device_ui PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_output_device_ui desk32_git_version)
 qt_add_resources(test_output_device_ui "desk32_ui_resources"
@@ -759,32 +639,20 @@ target_link_libraries(test_jack_output PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_jack_output PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_jack_output SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_jack_output PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_jack_output desk32_git_version)
 add_test(NAME test_jack_output COMMAND test_jack_output)
@@ -831,32 +699,20 @@ target_link_libraries(test_dsp_presets PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_dsp_presets PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_dsp_presets SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_dsp_presets PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_dsp_presets desk32_git_version)
 add_test(NAME test_dsp_presets COMMAND test_dsp_presets)
@@ -903,32 +759,20 @@ target_link_libraries(test_dsp_preset_state PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_dsp_preset_state PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_dsp_preset_state SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_dsp_preset_state PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_dsp_preset_state desk32_git_version)
 add_test(NAME test_dsp_preset_state COMMAND test_dsp_preset_state)
@@ -975,32 +819,20 @@ target_link_libraries(test_true_peak PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_true_peak PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_true_peak SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_true_peak PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_true_peak desk32_git_version)
 add_test(NAME test_true_peak COMMAND test_true_peak)
@@ -1048,32 +880,20 @@ target_link_libraries(test_render_format_conversion PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_render_format_conversion PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_render_format_conversion SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_render_format_conversion PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_render_format_conversion desk32_git_version)
 qt_add_resources(test_render_format_conversion "desk32_render_fmt_ui_resources"
@@ -1148,32 +968,20 @@ target_link_libraries(test_safe_shutdown PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
-    ${PIPEWIRE_LIBRARIES}
-    ${JACK_LIBRARIES}
-    ${SOXR_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVCODEC_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${TAGLIB_LIBRARIES}
+    PkgConfig::PIPEWIRE
+    PkgConfig::JACK
+    PkgConfig::SOXR
+    PkgConfig::AVFORMAT
+    PkgConfig::AVCODEC
+    PkgConfig::SWRESAMPLE
+    PkgConfig::AVUTIL
+    PkgConfig::TAGLIB
     ALSA::ALSA
 )
 
 target_include_directories(test_safe_shutdown PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${SOXR_INCLUDE_DIRS}
 )
-
-target_include_directories(test_safe_shutdown SYSTEM PRIVATE
-    ${PIPEWIRE_INCLUDE_DIRS}
-    ${JACK_INCLUDE_DIRS}
-    ${AVFORMAT_INCLUDE_DIRS}
-    ${AVCODEC_INCLUDE_DIRS}
-    ${SWRESAMPLE_INCLUDE_DIRS}
-    ${AVUTIL_INCLUDE_DIRS}
-    ${TAGLIB_INCLUDE_DIRS}
-)
-target_compile_options(test_safe_shutdown PRIVATE ${TAGLIB_CFLAGS_OTHER})
 
 add_dependencies(test_safe_shutdown desk32_git_version)
 qt_add_resources(test_safe_shutdown "desk32_safe_shutdown_ui_resources"

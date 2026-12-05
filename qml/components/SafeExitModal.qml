@@ -53,17 +53,32 @@ Popup {
         }
     }
 
+    Timer {
+        id: defaultFocusTimer
+        interval: 0
+        repeat: false
+        onTriggered: {
+            if (exitModal.opened) {
+                exitModal.applyDefaultFocus(false)
+            }
+        }
+    }
+
     onPhaseChanged: {
         if (opened) {
-            Qt.callLater(function() { applyDefaultFocus(false) })
+            defaultFocusTimer.restart()
         }
     }
 
     Component.onCompleted: syncVisibilityToPhase()
 
-    onOpened: applyDefaultFocus(true)
+    onOpened: {
+        defaultFocusTimer.stop()
+        applyDefaultFocus(true)
+    }
 
     onClosed: {
+        defaultFocusTimer.stop()
         _defaultFocusAppliedPhase = -1
         if (ShutdownController.dialogOpen) {
             ShutdownController.cancelShutdownRequest()

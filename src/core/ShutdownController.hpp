@@ -98,6 +98,7 @@ public:
 
   // Testing configuration helpers
   void setTimeoutsForTesting(uint32_t audioStopMs, uint32_t workerStopMs, uint32_t atomicHangMs) noexcept;
+  void triggerAtomicHangTimeoutForTesting();
   void setSkipAppQuitForTesting(bool skip) noexcept { m_skipAppQuitForTesting = skip; }
   void setSkipPersistenceForTesting(bool skip) noexcept { m_skipPersistenceForTesting = skip; }
   void resetForTesting();
