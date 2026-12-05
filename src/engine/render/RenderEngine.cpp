@@ -565,6 +565,63 @@ void appendAlbumExclusionDetails(QJsonObject& det, const RenderTaskInfo& task,
         det.insert(QStringLiteral("excluded_unsupported_files"), excludedJsonArr);
     }
 }
+
+struct InputIntegrityPolicy {
+    QString codecName;
+    QString codecClass;
+    uint64_t toleranceFrames = 8ULL;
+};
+
+InputIntegrityPolicy classifyInputCodecTolerance(const std::string& rawCodecName, double sampleRate) {
+    InputIntegrityPolicy policy;
+    const QString codecLower = QString::fromStdString(rawCodecName).trimmed().toLower();
+    policy.codecName = codecLower.isEmpty() ? QStringLiteral("unknown") : codecLower;
+
+    const double effectiveRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
+    const uint64_t lossyTolerance =
+        static_cast<uint64_t>(std::max<int64_t>(0, std::llround(effectiveRate * 0.1)));
+
+    if (codecLower == QStringLiteral("flac") ||
+        codecLower == QStringLiteral("alac") ||
+        codecLower == QStringLiteral("wavpack") ||
+        codecLower.startsWith(QStringLiteral("pcm_"))) {
+        policy.codecClass = QStringLiteral("lossless");
+        policy.toleranceFrames = 8ULL;
+    } else if (codecLower == QStringLiteral("mp3") ||
+               codecLower == QStringLiteral("mp3float") ||
+               codecLower == QStringLiteral("mp3adu") ||
+               codecLower == QStringLiteral("mp3adufloat") ||
+               codecLower == QStringLiteral("mp3on4") ||
+               codecLower == QStringLiteral("mp3on4float") ||
+               codecLower == QStringLiteral("vorbis") ||
+               codecLower == QStringLiteral("libvorbis") ||
+               codecLower == QStringLiteral("opus") ||
+               codecLower == QStringLiteral("libopus")) {
+        policy.codecClass = QStringLiteral("lossy");
+        policy.toleranceFrames = lossyTolerance;
+    } else {
+        policy.codecClass = QStringLiteral("unknown_strict");
+        policy.toleranceFrames = 8ULL;
+    }
+    return policy;
+}
+
+void appendInputIntegrityDetails(QJsonObject& det, const RenderTrackExecStats& stats) {
+    det.insert(QStringLiteral("expected_frames"),
+               stats.expectedFrames > 0
+                   ? QJsonValue(static_cast<qint64>(stats.expectedFrames))
+                   : QJsonValue(QJsonValue::Null));
+    det.insert(QStringLiteral("decoded_frames"),
+               static_cast<qint64>(stats.inputDecodedFrames));
+    det.insert(QStringLiteral("shortfall_frames"),
+               stats.expectedFrames > 0
+                   ? QJsonValue(static_cast<qint64>(stats.shortfallFrames))
+                   : QJsonValue(QJsonValue::Null));
+    det.insert(QStringLiteral("tolerance_frames"),
+               static_cast<qint64>(stats.toleranceFrames));
+    det.insert(QStringLiteral("codec_name"), stats.codecName);
+    det.insert(QStringLiteral("codec_class"), stats.codecClass);
+}
 } // namespace
 
 QString RenderEngine::enqueueAlbumRender(const QString& folderPath, const RenderSettings& settings,
@@ -1202,6 +1259,8 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
     }
 
     bool allTracksOk = true;
+    int32_t failedTrackErrCode = 0;
+    RenderTrackExecStats failedTrackStats;
 
     for (int i = 0; i < task.trackFiles.size(); ++i) {
         const QString trackOpId = QString("%1_TRACK_%2").arg(parentOpId).arg(i + 1);
@@ -1427,8 +1486,14 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                 }
                 const auto rejCodec =
                     decoder::detectRejectedCodecFromError(trackError.toStdString());
-                const int32_t trackErrCode = decoder::rejectedCodecErrorCode(
+                int32_t trackErrCode = decoder::rejectedCodecErrorCode(
                     rejCodec, core::log::ErrorCode::RenderWriteFailed);
+                if (rejCodec == decoder::RejectedAudioCodec::None && execStats.errorCode != 0) {
+                    trackErrCode = execStats.errorCode;
+                }
+                failedTrackErrCode = trackErrCode;
+                failedTrackStats = execStats;
+
                 QJsonObject trDet;
                 trDet.insert(QStringLiteral("input_path"), inputFilePath);
                 trDet.insert(QStringLiteral("output_path"), outputFilePath);
@@ -1437,6 +1502,9 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                     trDet.insert(QStringLiteral("reason"),
                                  QString::fromLatin1(
                                      decoder::rejectedCodecLogReason(rejCodec)));
+                } else if (execStats.integrityFailed) {
+                    trDet.insert(QStringLiteral("reason"), execStats.failureReason);
+                    appendInputIntegrityDetails(trDet, execStats);
                 }
                 trDet.insert(QStringLiteral("error_detail"), trackError);
                 core::log::LogService::instance().log(
@@ -1484,12 +1552,33 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
                 );
             }
 
+            if (execStats.expectedFrames <= 0) {
+                QJsonObject unkDet;
+                unkDet.insert(QStringLiteral("input_path"), inputFilePath);
+                unkDet.insert(QStringLiteral("expected_frames"), QJsonValue(QJsonValue::Null));
+                unkDet.insert(QStringLiteral("decoded_frames"),
+                              static_cast<qint64>(execStats.inputDecodedFrames));
+                unkDet.insert(QStringLiteral("codec_name"), execStats.codecName);
+                unkDet.insert(QStringLiteral("codec_class"), execStats.codecClass);
+                unkDet.insert(QStringLiteral("reason"), QStringLiteral("expected_frames_unknown"));
+                core::log::LogService::instance().log(
+                    "Render", "RenderTrackLengthUnknown", "Info",
+                    QString("Expected frame count is unknown (0) for '%1'; skipped input length verification (decoded %2 frames).")
+                        .arg(trackFile)
+                        .arg(execStats.inputDecodedFrames),
+                    "AudioFile", inputFilePath,
+                    QString::fromUtf8(QJsonDocument(unkDet).toJson(QJsonDocument::Compact)),
+                    trackOpId, parentOpId
+                );
+            }
+
             QJsonObject trDet;
             trDet.insert(QStringLiteral("input_path"), inputFilePath);
             trDet.insert(QStringLiteral("output_path"), outputFilePath);
             trDet.insert(QStringLiteral("final_output_path"), finalTrackPath);
             trDet.insert(QStringLiteral("output_bytes"), finalOutputBytes);
             trDet.insert(QStringLiteral("frames_processed"), static_cast<qint64>(execStats.framesProcessed));
+            appendInputIntegrityDetails(trDet, execStats);
             trDet.insert(QStringLiteral("chain_enabled"), execStats.chainEnabled);
             trDet.insert(QStringLiteral("chain_peq_enabled"), execStats.chainPeqEnabled);
             trDet.insert(QStringLiteral("chain_peq"), execStats.chainPeqDigest);
@@ -1570,6 +1659,10 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
         }
         QJsonObject failEndDet;
         appendAlbumExclusionDetails(failEndDet, task, excludedJsonArr);
+        if (task.status == RenderStatus::Failed && failedTrackStats.integrityFailed) {
+            failEndDet.insert(QStringLiteral("reason"), failedTrackStats.failureReason);
+            appendInputIntegrityDetails(failEndDet, failedTrackStats);
+        }
         core::log::LogService::instance().log(
             "Render",
             task.type == RenderType::Album ? "AlbumRender" : "TrackRender",
@@ -1578,7 +1671,10 @@ bool RenderEngine::processTask(RenderTaskInfo& task, RenderSequenceManager& seqM
             "RenderEngine",
             task.finalOutputDir,
             QString::fromUtf8(QJsonDocument(failEndDet).toJson(QJsonDocument::Compact)),
-            parentOpId, ""
+            parentOpId, "",
+            task.status == RenderStatus::Cancelled
+                ? core::log::ErrorCode::RenderCancelled
+                : failedTrackErrCode
         );
         return false;
     }
@@ -1723,6 +1819,7 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
         chain.setEnabled(false);
     }
 
+    const InputIntegrityPolicy integrityPolicy = classifyInputCodecTolerance(info.codecName, sourceRate);
     if (outExecStats) {
         outExecStats->chainEnabled = chain.isEnabled();
         outExecStats->chainPeqEnabled = chain.isEnabled() && chain.peq().isEnabled();
@@ -1732,6 +1829,15 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
         outExecStats->dspMaxAbsDiff = 0.0;
         outExecStats->dspDiffSumSq = 0.0;
         outExecStats->usedRf64 = false;
+        outExecStats->expectedFrames = (info.totalFrames > 0) ? info.totalFrames : 0;
+        outExecStats->inputDecodedFrames = 0;
+        outExecStats->shortfallFrames = 0;
+        outExecStats->toleranceFrames = integrityPolicy.toleranceFrames;
+        outExecStats->codecName = integrityPolicy.codecName;
+        outExecStats->codecClass = integrityPolicy.codecClass;
+        outExecStats->integrityFailed = false;
+        outExecStats->errorCode = 0;
+        outExecStats->failureReason.clear();
     }
 
     // WavFileWriter setup (B3: auto-switch to RF64 when exceeding classic WAV limit)
@@ -1885,6 +1991,66 @@ bool RenderEngine::renderSingleFile(const QString& inputFilePath,
 
     if (cancelFlag.load(std::memory_order_relaxed)) {
         writer.close();
+        return false;
+    }
+
+    const int64_t expectedFrames = (info.totalFrames > 0) ? info.totalFrames : 0;
+    const uint64_t shortfallFrames =
+        (expectedFrames > 0 && framesProcessed < static_cast<uint64_t>(expectedFrames))
+            ? (static_cast<uint64_t>(expectedFrames) - framesProcessed)
+            : 0ULL;
+    if (outExecStats) {
+        outExecStats->expectedFrames = expectedFrames;
+        outExecStats->inputDecodedFrames = framesProcessed;
+        outExecStats->shortfallFrames = shortfallFrames;
+    }
+
+    if (decoder.hasDecodeError()) {
+        const QString decErrMsg = QString::fromStdString(decoder.lastError()).trimmed();
+        const QString errDetail = decErrMsg.isEmpty()
+            ? QStringLiteral("Unknown mid-stream decode error")
+            : decErrMsg;
+        if (outExecStats) {
+            outExecStats->integrityFailed = true;
+            outExecStats->errorCode = core::log::ErrorCode::RenderTruncatedInput;
+            outExecStats->failureReason = QStringLiteral("decode_error");
+        }
+        writer.close();
+        QFile::remove(outputFilePath);
+        if (expectedFrames > 0) {
+            outError = tr("Input audio decode error (Error %1): %2 (decoded %3 of %4 expected frames, shortfall %5 frames, codec '%6').")
+                           .arg(core::log::ErrorCode::RenderTruncatedInput)
+                           .arg(errDetail)
+                           .arg(framesProcessed)
+                           .arg(expectedFrames)
+                           .arg(shortfallFrames)
+                           .arg(integrityPolicy.codecName);
+        } else {
+            outError = tr("Input audio decode error (Error %1): %2 (decoded %3 frames, codec '%4').")
+                           .arg(core::log::ErrorCode::RenderTruncatedInput)
+                           .arg(errDetail)
+                           .arg(framesProcessed)
+                           .arg(integrityPolicy.codecName);
+        }
+        return false;
+    }
+
+    if (expectedFrames > 0 && shortfallFrames > integrityPolicy.toleranceFrames) {
+        if (outExecStats) {
+            outExecStats->integrityFailed = true;
+            outExecStats->errorCode = core::log::ErrorCode::RenderTruncatedInput;
+            outExecStats->failureReason = QStringLiteral("truncated_input");
+        }
+        writer.close();
+        QFile::remove(outputFilePath);
+        outError = tr("Input audio stream is incomplete or truncated (Error %1): decoded %2 of %3 expected frames (shortfall %4 frames exceeds %5 tolerance of %6 frames for codec '%7').")
+                       .arg(core::log::ErrorCode::RenderTruncatedInput)
+                       .arg(framesProcessed)
+                       .arg(expectedFrames)
+                       .arg(shortfallFrames)
+                       .arg(integrityPolicy.codecClass)
+                       .arg(integrityPolicy.toleranceFrames)
+                       .arg(integrityPolicy.codecName);
         return false;
     }
 

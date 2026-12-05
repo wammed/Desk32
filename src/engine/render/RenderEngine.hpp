@@ -128,6 +128,15 @@ struct RenderTrackExecStats {
     double dspMaxAbsDiff = 0.0;
     double dspDiffSumSq = 0.0;
     bool usedRf64 = false;
+    int64_t expectedFrames = 0;
+    uint64_t inputDecodedFrames = 0;
+    uint64_t shortfallFrames = 0;
+    uint64_t toleranceFrames = 0;
+    QString codecName;
+    QString codecClass;
+    bool integrityFailed = false;
+    int32_t errorCode = 0;
+    QString failureReason;
 };
 
 class RenderEngine : public QObject {

@@ -17,6 +17,7 @@
 #include "engine/render/RenderChain.hpp"
 #include "engine/render/RenderEngine.hpp"
 #include "engine/decoder/FFmpegAudioDecoder.hpp"
+#include "engine/decoder/DecoderWorker.hpp"
 #include "engine/deck/DeckManager.hpp"
 #include "engine/session/FolderSession.hpp"
 #include "core/EngineController.hpp"
@@ -273,6 +274,12 @@ private slots:
 
     // 32. Full Render DSP Audit: HPF Vocal Cut (60/120/1kHz RMS), LPF, Reverb wet preservation, Global Bypass, Session 18dB/Decay round-trip
     void testAllSevenDspRenderRmsAndStateIntegrity();
+
+    // 33. Render input integrity: truncated FLAC, mid-zeroed FLAC, header-only FLAC, unknown totalFrames, DecoderWorker tolerance
+    void testTruncatedAndCorruptedFlacRenderFailureAndRollback();
+
+    // 34. All 8 supported input formats render success, log expected_frames, and deterministic SHA-256 repeatability
+    void testAllSupportedFormatsRenderSuccessAndReproducibility();
 
 private:
     struct CleanupEvaluation {
@@ -2997,6 +3004,576 @@ void TestPhase4ExportRender::testAllSevenDspRenderRmsAndStateIntegrity()
 
     QVERIFY(ctrl.applyGlobalDspPreset(QStringLiteral("Unity")));
     desk32::engine::preset::PresetManager::instance().setCustomRootPath(QString());
+}
+
+void TestPhase4ExportRender::testTruncatedAndCorruptedFlacRenderFailureAndRollback()
+{
+    RenderEngine& engine = RenderEngine::instance();
+    QVERIFY(waitForRenderIdle(engine));
+
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(30000) && ff.exitCode() == 0;
+    };
+
+    auto fileSha256 = [](const QString& path) -> QByteArray {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return {};
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        h.addData(&f);
+        return h.result();
+    };
+
+    // Create a 10-second deterministic complex stereo WAV so FLAC size is well over 500 KB
+    const QString baseDir = m_tempDir->filePath("input_integrity_suite");
+    QVERIFY(QDir().mkpath(baseDir));
+    const QString longWav = baseDir + "/long_complex.wav";
+    constexpr size_t kLongFrames = 48000 * 10;
+    {
+        WavFileWriter writer;
+        QVERIFY(writer.open(longWav, 48000.0, WavBitDepth::Int24));
+        std::vector<double> L(kLongFrames), R(kLongFrames);
+        uint32_t rng = 0x12345678u;
+        for (size_t i = 0; i < kLongFrames; ++i) {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            const double noiseL = (static_cast<double>(rng) / 4294967296.0 - 0.5) * 0.25;
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            const double noiseR = (static_cast<double>(rng) / 4294967296.0 - 0.5) * 0.25;
+            const double t = static_cast<double>(i) / 48000.0;
+            L[i] = std::clamp(0.4 * std::sin(2.0 * M_PI * 440.0 * t) + noiseL, -0.95, 0.95);
+            R[i] = std::clamp(0.4 * std::cos(2.0 * M_PI * 660.0 * t) + noiseR, -0.95, 0.95);
+        }
+        QVERIFY(writer.writeBlock(L.data(), R.data(), kLongFrames, false));
+        QVERIFY(writer.close());
+    }
+
+    const QString goodFlac = baseDir + "/good_long.flac";
+    QVERIFY2(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                        QStringLiteral("-i"), longWav, QStringLiteral("-c:a"), QStringLiteral("flac"),
+                        goodFlac}),
+             "ffmpeg failed to encode good_long.flac");
+    QByteArray goodFlacBytes;
+    {
+        QFile f(goodFlac);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        goodFlacBytes = f.readAll();
+    }
+    QVERIFY2(goodFlacBytes.size() > 600000,
+             qPrintable(QString("Expected good_long.flac > 600KB, got %1").arg(goodFlacBytes.size())));
+
+    // 1. Truncated FLAC (first 200,000 bytes) in Album Render -> Fail (4008), Rollback, no final output dir, log details
+    {
+        const QString albumDir = m_tempDir->filePath("album_trunc_flac");
+        QVERIFY(QDir().mkpath(albumDir));
+        const QString track1Wav = albumDir + "/01_good.wav";
+        const QString track2TruncFlac = albumDir + "/02_truncated.flac";
+        QVERIFY(createTestWav(track1Wav, 48000.0, 24000, 440.0));
+        {
+            QFile tf(track2TruncFlac);
+            QVERIFY(tf.open(QIODevice::WriteOnly));
+            QCOMPARE(tf.write(goodFlacBytes.constData(), 200000), qint64(200000));
+        }
+
+        const QByteArray hash1Before = fileSha256(track1Wav);
+        const QByteArray hash2Before = fileSha256(track2TruncFlac);
+
+        RenderSettings settings;
+        settings.outputFormat = RenderOutputFormat::Wav;
+        settings.bitDepth = RenderBitDepth::Int24;
+        settings.enableMasterDsp = false;
+
+        const QString taskId = engine.enqueueAlbumRender(albumDir, settings);
+        QVERIFY(!taskId.isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+        QCoreApplication::processEvents();
+
+        const RenderTaskInfo info = engine.currentTaskInfo();
+        QCOMPARE(info.status, RenderStatus::Failed);
+        QVERIFY(info.rollbackPerformed);
+        QVERIFY(info.rollbackSucceeded);
+        QVERIFY(!QFileInfo::exists(info.stagingDir));
+        QVERIFY(!QFileInfo::exists(info.finalOutputDir));
+        QVERIFY(info.renderedFiles.isEmpty());
+        QVERIFY2(info.errorMessage.contains(QString::number(ErrorCode::RenderTruncatedInput)),
+                 qPrintable("Expected error code 4008 in errorMessage: " + info.errorMessage));
+        QVERIFY2(info.errorMessage.contains(QString::number(kLongFrames)),
+                 qPrintable("Expected expected_frames in errorMessage: " + info.errorMessage));
+        QCOMPARE(fileSha256(track1Wav), hash1Before);
+        QCOMPARE(fileSha256(track2TruncFlac), hash2Before);
+
+        // Verify audition path (DecoderWorker) remains tolerant for truncated FLAC
+        {
+            DecoderWorker worker;
+            QVERIFY(worker.openTrack(track2TruncFlac.toStdString(), 48000.0));
+            worker.play();
+            std::vector<double> bL(2048), bR(2048);
+            size_t totalWorkerRead = 0;
+            QElapsedTimer wt;
+            wt.start();
+            while (wt.elapsed() < 3000 && !worker.isEof()) {
+                const size_t n = worker.readAudioBlock(bL.data(), bR.data(), 2048);
+                totalWorkerRead += n;
+                if (n == 0) QTest::qWait(5);
+            }
+            while (true) {
+                const size_t n = worker.readAudioBlock(bL.data(), bR.data(), 2048);
+                if (n == 0) break;
+                totalWorkerRead += n;
+            }
+            QVERIFY(totalWorkerRead > 0);
+            worker.closeTrack();
+        }
+
+        // Verify LogService recorded 4008 with expected_frames, decoded_frames, shortfall_frames, reason
+        LogService::instance().flush();
+        const std::string parentOpId = ("RENDER_" + taskId).toStdString();
+        bool foundTrackFailLog = false;
+        for (const auto& ev : LogService::instance().queryRelatedLogs(parentOpId)) {
+            if (ev.operation == "RenderTrack" && ev.status == "Failed") {
+                QCOMPARE(ev.errorCode, ErrorCode::RenderTruncatedInput);
+                const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                QCOMPARE(det.value("expected_frames").toInteger(), static_cast<qint64>(kLongFrames));
+                const qint64 decoded = det.value("decoded_frames").toInteger(-1);
+                const qint64 shortfall = det.value("shortfall_frames").toInteger(-1);
+                QVERIFY(decoded > 0 && decoded < static_cast<qint64>(kLongFrames));
+                QCOMPARE(shortfall, static_cast<qint64>(kLongFrames) - decoded);
+                QCOMPARE(det.value("tolerance_frames").toInteger(), qint64(8));
+                QCOMPARE(det.value("codec_name").toString(), QStringLiteral("flac"));
+                QCOMPARE(det.value("codec_class").toString(), QStringLiteral("lossless"));
+                const QString reason = det.value("reason").toString();
+                QVERIFY(reason == QStringLiteral("truncated_input") || reason == QStringLiteral("decode_error"));
+                foundTrackFailLog = true;
+            }
+        }
+        QVERIFY2(foundTrackFailLog, "Missing RenderTrack Failed log with 4008 details for truncated FLAC");
+    }
+
+    // 1b. Clean-EOF frame-boundary truncated FLAC (5s audio frames with 10s STREAMINFO -> guaranteed truncated_input without decode_error)
+    {
+        const QString cleanDir = m_tempDir->filePath("clean_trunc_flac");
+        QVERIFY(QDir().mkpath(cleanDir));
+        const QString halfWav = cleanDir + "/half_5s.wav";
+        QVERIFY(createTestWav(halfWav, 48000.0, 48000 * 5, 440.0));
+        const QString cleanTruncFlac = cleanDir + "/trunc_clean.flac";
+        QVERIFY2(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                            QStringLiteral("-i"), halfWav, QStringLiteral("-c:a"), QStringLiteral("flac"),
+                            cleanTruncFlac}),
+                 "ffmpeg failed to encode half_5s.flac");
+        // Copy 36-bit total_samples (lower 4 bits of byte 21 + bytes 22..25) from 10s goodFlacBytes
+        {
+            QFile cf(cleanTruncFlac);
+            QVERIFY(cf.open(QIODevice::ReadWrite));
+            QByteArray bytes = cf.readAll();
+            QVERIFY(bytes.size() > 42);
+            bytes[21] = static_cast<char>((static_cast<uint8_t>(bytes[21]) & 0xF0u) |
+                                          (static_cast<uint8_t>(goodFlacBytes[21]) & 0x0Fu));
+            bytes[22] = goodFlacBytes[22];
+            bytes[23] = goodFlacBytes[23];
+            bytes[24] = goodFlacBytes[24];
+            bytes[25] = goodFlacBytes[25];
+            QVERIFY(cf.seek(0));
+            QCOMPARE(cf.write(bytes), static_cast<qint64>(bytes.size()));
+        }
+
+        RenderSettings settings;
+        settings.outputFormat = RenderOutputFormat::Wav;
+        settings.bitDepth = RenderBitDepth::Int24;
+        settings.enableMasterDsp = false;
+
+        const QString taskId = engine.enqueueTrackRender(cleanTruncFlac, settings);
+        QVERIFY(!taskId.isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+        const RenderTaskInfo info = engine.currentTaskInfo();
+        QCOMPARE(info.status, RenderStatus::Failed);
+        QVERIFY(info.rollbackPerformed);
+        QVERIFY(info.rollbackSucceeded);
+        QVERIFY(!QFileInfo::exists(info.finalOutputDir));
+        QVERIFY(info.errorMessage.contains(QString::number(ErrorCode::RenderTruncatedInput)));
+
+        LogService::instance().flush();
+        const std::string parentOpId = ("RENDER_" + taskId).toStdString();
+        bool foundCleanTrunc = false;
+        for (const auto& ev : LogService::instance().queryRelatedLogs(parentOpId)) {
+            if (ev.operation == "RenderTrack" && ev.status == "Failed") {
+                QCOMPARE(ev.errorCode, ErrorCode::RenderTruncatedInput);
+                const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                QCOMPARE(det.value("reason").toString(), QStringLiteral("truncated_input"));
+                QCOMPARE(det.value("expected_frames").toInteger(), static_cast<qint64>(kLongFrames));
+                QCOMPARE(det.value("decoded_frames").toInteger(), qint64(48000 * 5));
+                QCOMPARE(det.value("shortfall_frames").toInteger(), qint64(48000 * 5));
+                QCOMPARE(det.value("tolerance_frames").toInteger(), qint64(8));
+                QCOMPARE(det.value("codec_name").toString(), QStringLiteral("flac"));
+                QCOMPARE(det.value("codec_class").toString(), QStringLiteral("lossless"));
+                foundCleanTrunc = true;
+            }
+        }
+        QVERIFY2(foundCleanTrunc, "Missing RenderTrack Failed log with reason=truncated_input for clean-EOF truncated FLAC");
+    }
+
+    // 1c. Lossy truncated MP3 (2s file cut to 0.5s with Xing/duration or 4s cut -> shortfall > 0.1s * sampleRate fails with 4008 and codec_class=lossy)
+    {
+        const QString mp3Dir = m_tempDir->filePath("trunc_mp3");
+        QVERIFY(QDir().mkpath(mp3Dir));
+        const QString fullMp3 = mp3Dir + "/full_5s.mp3";
+        const QString halfWav = mp3Dir + "/src_5s.wav";
+        QVERIFY(createTestWav(halfWav, 48000.0, 48000 * 5, 440.0));
+        QVERIFY2(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                            QStringLiteral("-i"), halfWav, QStringLiteral("-c:a"), QStringLiteral("libmp3lame"),
+                            QStringLiteral("-b:a"), QStringLiteral("192k"), fullMp3}),
+                 "ffmpeg failed to encode full_5s.mp3");
+        QByteArray mp3Bytes;
+        {
+            QFile mf(fullMp3);
+            QVERIFY(mf.open(QIODevice::ReadOnly));
+            mp3Bytes = mf.readAll();
+        }
+        QVERIFY(mp3Bytes.size() > 40000);
+        const QString truncMp3 = mp3Dir + "/trunc_half.mp3";
+        {
+            QFile tf(truncMp3);
+            QVERIFY(tf.open(QIODevice::WriteOnly));
+            // Keep Xing/Info header + first ~40% of frames so expected duration remains ~5s while decoded frames ~2s
+            const qint64 cutSize = mp3Bytes.size() * 2 / 5;
+            QCOMPARE(tf.write(mp3Bytes.constData(), cutSize), cutSize);
+        }
+
+        FFmpegAudioDecoder mp3Probe;
+        QVERIFY(mp3Probe.open(truncMp3.toStdString()));
+        const int64_t mp3Expected = mp3Probe.formatInfo().totalFrames;
+        mp3Probe.close();
+        if (mp3Expected > 48000 * 4) {
+            RenderSettings settings;
+            settings.outputFormat = RenderOutputFormat::Wav;
+            settings.bitDepth = RenderBitDepth::Int24;
+            settings.enableMasterDsp = false;
+
+            const QString taskId = engine.enqueueTrackRender(truncMp3, settings);
+            QVERIFY(!taskId.isEmpty());
+            QVERIFY(waitForRenderIdle(engine));
+            const RenderTaskInfo info = engine.currentTaskInfo();
+            QCOMPARE(info.status, RenderStatus::Failed);
+            QVERIFY(info.rollbackPerformed);
+            QVERIFY(info.rollbackSucceeded);
+            QVERIFY(info.errorMessage.contains(QString::number(ErrorCode::RenderTruncatedInput)));
+
+            LogService::instance().flush();
+            const std::string parentOpId = ("RENDER_" + taskId).toStdString();
+            bool foundMp3Fail = false;
+            for (const auto& ev : LogService::instance().queryRelatedLogs(parentOpId)) {
+                if (ev.operation == "RenderTrack" && ev.status == "Failed") {
+                    QCOMPARE(ev.errorCode, ErrorCode::RenderTruncatedInput);
+                    const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                    QCOMPARE(det.value("codec_class").toString(), QStringLiteral("lossy"));
+                    QCOMPARE(det.value("tolerance_frames").toInteger(), qint64(4800));
+                    QVERIFY(det.value("shortfall_frames").toInteger() > 4800);
+                    foundMp3Fail = true;
+                }
+            }
+            QVERIFY(foundMp3Fail);
+        }
+    }
+
+    // 2. Single-track Render of truncated FLAC also fails (also tested with FLAC output format conversion)
+    {
+        const QString singleDir = m_tempDir->filePath("single_trunc_flac");
+        QVERIFY(QDir().mkpath(singleDir));
+        const QString singleTrunc = singleDir + "/trunc_single.flac";
+        {
+            QFile tf(singleTrunc);
+            QVERIFY(tf.open(QIODevice::WriteOnly));
+            QCOMPARE(tf.write(goodFlacBytes.constData(), 200000), qint64(200000));
+        }
+
+        RenderSettings settings;
+        settings.outputFormat = RenderOutputFormat::Flac;
+        settings.bitDepth = RenderBitDepth::Int24;
+        settings.enableMasterDsp = false;
+
+        const QString taskId = engine.enqueueTrackRender(singleTrunc, settings);
+        QVERIFY(!taskId.isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+        const RenderTaskInfo info = engine.currentTaskInfo();
+        QCOMPARE(info.status, RenderStatus::Failed);
+        QVERIFY(info.rollbackPerformed);
+        QVERIFY(info.rollbackSucceeded);
+        QVERIFY(!QFileInfo::exists(info.stagingDir));
+        QVERIFY(!QFileInfo::exists(info.finalOutputDir));
+        QVERIFY(info.errorMessage.contains(QString::number(ErrorCode::RenderTruncatedInput)));
+    }
+
+    // 3. Mid-stream 200 KB zeroed FLAC: measure actual decoded frame count and verify behavior
+    {
+        const QString midDir = m_tempDir->filePath("mid_zeroed_flac");
+        QVERIFY(QDir().mkpath(midDir));
+        const QString midZeroPath = midDir + "/mid_zeroed.flac";
+        QByteArray zeroedBytes = goodFlacBytes;
+        const int zeroOffset = std::max(4096, static_cast<int>(zeroedBytes.size() / 3));
+        const int zeroLen = 200 * 1024;
+        QVERIFY(zeroOffset + zeroLen < zeroedBytes.size());
+        std::memset(zeroedBytes.data() + zeroOffset, 0, static_cast<size_t>(zeroLen));
+        {
+            QFile mf(midZeroPath);
+            QVERIFY(mf.open(QIODevice::WriteOnly));
+            QCOMPARE(mf.write(zeroedBytes), static_cast<qint64>(zeroedBytes.size()));
+        }
+
+        FFmpegAudioDecoder dec;
+        QVERIFY(dec.open(midZeroPath.toStdString()));
+        const int64_t expected = dec.formatInfo().totalFrames;
+        uint64_t decodedTotal = 0;
+        std::vector<double> bL(4096), bR(4096);
+        while (true) {
+            const size_t n = dec.readFrames(bL.data(), bR.data(), bL.size());
+            if (n == 0) break;
+            decodedTotal += n;
+        }
+        const bool hadDecErr = dec.hasDecodeError();
+        const std::string decErrStr = dec.lastError();
+        dec.close();
+
+        qInfo() << "[MidZeroedFlacMeasurement]"
+                << "expected_frames=" << expected
+                << "decoded_frames=" << decodedTotal
+                << "shortfall=" << (expected > static_cast<int64_t>(decodedTotal)
+                                        ? (expected - static_cast<int64_t>(decodedTotal))
+                                        : 0)
+                << "hasDecodeError=" << hadDecErr
+                << "lastError=" << QString::fromStdString(decErrStr);
+
+        RenderSettings settings;
+        settings.outputFormat = RenderOutputFormat::Wav;
+        settings.bitDepth = RenderBitDepth::Int24;
+        settings.enableMasterDsp = false;
+        const QString taskId = engine.enqueueTrackRender(midZeroPath, settings);
+        QVERIFY(!taskId.isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+        const RenderTaskInfo info = engine.currentTaskInfo();
+
+        if (hadDecErr || (expected > 0 && static_cast<int64_t>(decodedTotal) + 8 < expected)) {
+            QCOMPARE(info.status, RenderStatus::Failed);
+            QVERIFY(info.rollbackPerformed);
+            QVERIFY(info.rollbackSucceeded);
+            QVERIFY(!QFileInfo::exists(info.finalOutputDir));
+            QVERIFY(info.errorMessage.contains(QString::number(ErrorCode::RenderTruncatedInput)));
+        } else {
+            // If FFmpeg padded silence to full length without setting decode error, record measurement in logs
+            QCOMPARE(info.status, RenderStatus::Completed);
+        }
+    }
+
+    // 4. Header-only FLAC (fLaC + STREAMINFO only, no audio frames) -> fails & rolls back
+    {
+        const QString hdrDir = m_tempDir->filePath("header_only_flac");
+        QVERIFY(QDir().mkpath(hdrDir));
+        const QString hdrOnlyPath = hdrDir + "/header_only.flac";
+        // fLaC (4 bytes) + STREAMINFO metadata block header (4 bytes) + 34 bytes STREAMINFO = 42 bytes
+        // Mark STREAMINFO as last metadata block (bit 7 of byte 4 = 0x80) so demuxer sees clean header-only stream
+        QByteArray hdrBytes = goodFlacBytes.left(42);
+        QCOMPARE(hdrBytes.size(), 42);
+        hdrBytes[4] = static_cast<char>(static_cast<uint8_t>(hdrBytes[4]) | 0x80u);
+        {
+            QFile hf(hdrOnlyPath);
+            QVERIFY(hf.open(QIODevice::WriteOnly));
+            QCOMPARE(hf.write(hdrBytes), qint64(42));
+        }
+
+        RenderSettings settings;
+        settings.outputFormat = RenderOutputFormat::Wav;
+        settings.bitDepth = RenderBitDepth::Int24;
+        settings.enableMasterDsp = false;
+        const QString taskId = engine.enqueueTrackRender(hdrOnlyPath, settings);
+        QVERIFY(!taskId.isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+        const RenderTaskInfo info = engine.currentTaskInfo();
+        QCOMPARE(info.status, RenderStatus::Failed);
+        QVERIFY(info.rollbackPerformed);
+        QVERIFY(info.rollbackSucceeded);
+        QVERIFY(!QFileInfo::exists(info.finalOutputDir));
+
+        LogService::instance().flush();
+        const std::string parentOpId = ("RENDER_" + taskId).toStdString();
+        int32_t loggedCode = 0;
+        for (const auto& ev : LogService::instance().queryRelatedLogs(parentOpId)) {
+            if (ev.operation == "RenderTrack" && ev.status == "Failed") {
+                loggedCode = ev.errorCode;
+            }
+        }
+        qInfo() << "[HeaderOnlyFlacBehavior] errorCode=" << loggedCode << "msg=" << info.errorMessage;
+        QVERIFY(loggedCode == ErrorCode::RenderTruncatedInput || loggedCode == ErrorCode::RenderWriteFailed);
+    }
+
+    // 5. Unknown totalFrames (STREAMINFO total_samples = 0 in valid FLAC) -> succeeds & logs Info expected_frames: null
+    {
+        const QString unkDir = m_tempDir->filePath("unknown_len_flac");
+        QVERIFY(QDir().mkpath(unkDir));
+        const QString unkFlacPath = unkDir + "/unknown_total_samples.flac";
+        QByteArray unkBytes = goodFlacBytes;
+        // Zero 36-bit total_samples in STREAMINFO: lower 4 bits of byte 21 and bytes 22..25
+        unkBytes[21] = static_cast<char>(static_cast<uint8_t>(unkBytes[21]) & 0xF0u);
+        unkBytes[22] = 0;
+        unkBytes[23] = 0;
+        unkBytes[24] = 0;
+        unkBytes[25] = 0;
+        {
+            QFile uf(unkFlacPath);
+            QVERIFY(uf.open(QIODevice::WriteOnly));
+            QCOMPARE(uf.write(unkBytes), static_cast<qint64>(unkBytes.size()));
+        }
+
+        FFmpegAudioDecoder probe;
+        QVERIFY(probe.open(unkFlacPath.toStdString()));
+        const int64_t probedTotal = probe.formatInfo().totalFrames;
+        probe.close();
+        qInfo() << "[UnknownTotalSamplesFlac] probed_total_frames=" << probedTotal;
+        QCOMPARE(probedTotal, int64_t(0));
+
+        RenderSettings settings;
+        settings.outputFormat = RenderOutputFormat::Wav;
+        settings.bitDepth = RenderBitDepth::Int24;
+        settings.enableMasterDsp = false;
+        const QString taskId = engine.enqueueTrackRender(unkFlacPath, settings);
+        QVERIFY(!taskId.isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+        const RenderTaskInfo info = engine.currentTaskInfo();
+        QCOMPARE(info.status, RenderStatus::Completed);
+        QCOMPARE(info.renderedFiles.size(), 1);
+        QVERIFY(QFile::exists(info.renderedFiles.first()));
+
+        LogService::instance().flush();
+        const std::string parentOpId = ("RENDER_" + taskId).toStdString();
+        bool foundInfoNull = false;
+        bool foundSuccessNull = false;
+        for (const auto& ev : LogService::instance().queryRelatedLogs(parentOpId)) {
+            const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+            if (ev.operation == "RenderTrackLengthUnknown" && ev.status == "Info") {
+                QVERIFY(det.contains(QStringLiteral("expected_frames")));
+                QVERIFY(det.value(QStringLiteral("expected_frames")).isNull());
+                QCOMPARE(det.value(QStringLiteral("decoded_frames")).toInteger(), static_cast<qint64>(kLongFrames));
+                foundInfoNull = true;
+            }
+            if (ev.operation == "RenderTrack" && ev.status == "Success") {
+                QVERIFY(det.contains(QStringLiteral("expected_frames")));
+                QVERIFY(det.value(QStringLiteral("expected_frames")).isNull());
+                QCOMPARE(det.value(QStringLiteral("decoded_frames")).toInteger(), static_cast<qint64>(kLongFrames));
+                foundSuccessNull = true;
+            }
+        }
+        QVERIFY2(foundInfoNull, "Missing Info log with expected_frames: null for unknown-length input");
+        QVERIFY2(foundSuccessNull, "Missing RenderTrack Success log with expected_frames: null");
+    }
+}
+
+void TestPhase4ExportRender::testAllSupportedFormatsRenderSuccessAndReproducibility()
+{
+    RenderEngine& engine = RenderEngine::instance();
+    QVERIFY(waitForRenderIdle(engine));
+
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(30000) && ff.exitCode() == 0;
+    };
+
+    auto fileSha256 = [](const QString& path) -> QByteArray {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return {};
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        h.addData(&f);
+        return h.result();
+    };
+
+    const QString srcDir = m_tempDir->filePath("all_formats_src");
+    QVERIFY(QDir().mkpath(srcDir));
+    const QString srcWav = srcDir + "/01_test.wav";
+    constexpr size_t kFrames = 48000; // 1.0s at 48 kHz
+    QVERIFY(createTestWav(srcWav, 48000.0, kFrames, 440.0));
+
+    struct FormatSpec {
+        QString fileName;
+        QStringList ffmpegArgs;
+        QString expectedClass;
+    };
+    const QList<FormatSpec> formats = {
+        {QStringLiteral("01_test.wav"), {}, QStringLiteral("lossless")},
+        {QStringLiteral("02_test.flac"), {QStringLiteral("-c:a"), QStringLiteral("flac")}, QStringLiteral("lossless")},
+        {QStringLiteral("03_test.aiff"), {QStringLiteral("-c:a"), QStringLiteral("pcm_s16be")}, QStringLiteral("lossless")},
+        {QStringLiteral("04_test.m4a"), {QStringLiteral("-c:a"), QStringLiteral("alac")}, QStringLiteral("lossless")},
+        {QStringLiteral("05_test.wv"), {QStringLiteral("-c:a"), QStringLiteral("wavpack")}, QStringLiteral("lossless")},
+        {QStringLiteral("06_test.mp3"), {QStringLiteral("-c:a"), QStringLiteral("libmp3lame"), QStringLiteral("-b:a"), QStringLiteral("192k")}, QStringLiteral("lossy")},
+        {QStringLiteral("07_test.ogg"), {QStringLiteral("-c:a"), QStringLiteral("libvorbis"), QStringLiteral("-q:a"), QStringLiteral("6")}, QStringLiteral("lossy")},
+        {QStringLiteral("08_test.opus"), {QStringLiteral("-c:a"), QStringLiteral("libopus"), QStringLiteral("-b:a"), QStringLiteral("128k")}, QStringLiteral("lossy")},
+    };
+
+    for (const auto& fmt : formats) {
+        if (!fmt.ffmpegArgs.isEmpty()) {
+            QStringList args = {QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                                QStringLiteral("-i"), srcWav};
+            args.append(fmt.ffmpegArgs);
+            args.append(srcDir + "/" + fmt.fileName);
+            QVERIFY2(runFfmpeg(args), qPrintable("ffmpeg failed for " + fmt.fileName));
+        }
+    }
+
+    RenderSettings settings;
+    settings.outputFormat = RenderOutputFormat::Wav;
+    settings.bitDepth = RenderBitDepth::Int24;
+    settings.applyDither = false;
+    settings.enableMasterDsp = false;
+
+    // 1. Single-track render for each of the 8 formats (rendered twice for deterministic SHA-256 check)
+    QList<QByteArray> firstPassHashes;
+    for (const auto& fmt : formats) {
+        const QString inputPath = srcDir + "/" + fmt.fileName;
+        const QString tid1 = engine.enqueueTrackRender(inputPath, settings);
+        QVERIFY(!tid1.isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+        const RenderTaskInfo info1 = engine.currentTaskInfo();
+        QCOMPARE(info1.status, RenderStatus::Completed);
+        QCOMPARE(info1.renderedFiles.size(), 1);
+        const QByteArray h1 = fileSha256(info1.renderedFiles.first());
+        QVERIFY(!h1.isEmpty());
+        firstPassHashes.append(h1);
+
+        // Verify Success log contains expected_frames, decoded_frames, shortfall_frames, codec_class
+        LogService::instance().flush();
+        const std::string parentOpId = ("RENDER_" + tid1).toStdString();
+        bool foundTrackSuccess = false;
+        for (const auto& ev : LogService::instance().queryRelatedLogs(parentOpId)) {
+            if (ev.operation == "RenderTrack" && ev.status == "Success") {
+                const QJsonObject det = QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+                QVERIFY(det.value("expected_frames").toInteger() > 0);
+                QVERIFY(det.value("decoded_frames").toInteger() > 0);
+                QVERIFY(det.contains("shortfall_frames"));
+                QCOMPARE(det.value("codec_class").toString(), fmt.expectedClass);
+                foundTrackSuccess = true;
+            }
+        }
+        QVERIFY2(foundTrackSuccess, qPrintable("Missing RenderTrack Success log for " + fmt.fileName));
+
+        // Second pass reproducibility check (deterministic SHA-256)
+        const QString tid2 = engine.enqueueTrackRender(inputPath, settings);
+        QVERIFY(!tid2.isEmpty());
+        QVERIFY(waitForRenderIdle(engine));
+        const RenderTaskInfo info2 = engine.currentTaskInfo();
+        QCOMPARE(info2.status, RenderStatus::Completed);
+        QCOMPARE(fileSha256(info2.renderedFiles.first()), h1);
+    }
+
+    // 2. Album render containing all 8 formats simultaneously
+    const QString albumTaskId = engine.enqueueAlbumRender(srcDir, settings);
+    QVERIFY(!albumTaskId.isEmpty());
+    QVERIFY(waitForRenderIdle(engine));
+    const RenderTaskInfo albumInfo = engine.currentTaskInfo();
+    QCOMPARE(albumInfo.status, RenderStatus::Completed);
+    QCOMPARE(albumInfo.renderedFiles.size(), 8);
+    for (int i = 0; i < 8; ++i) {
+        QCOMPARE(fileSha256(albumInfo.renderedFiles.at(i)), firstPassHashes.at(i));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestPhase4ExportRender)

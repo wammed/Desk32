@@ -57,6 +57,7 @@ constexpr int32_t RenderAuditionFailed = 4004;
 constexpr int32_t RenderCancelled = 4005;
 constexpr int32_t RenderAlbumEnumerationExcluded = 4006;
 constexpr int32_t RenderAlbumNoSupportedAudioFiles = 4007;
+constexpr int32_t RenderTruncatedInput = 4008;
 
 // 5000-5999: DSP / Preset
 constexpr int32_t PresetTruncatedWarn = 5001;
