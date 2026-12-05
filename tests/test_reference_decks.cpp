@@ -2,6 +2,7 @@
 #include <QObject>
 #include <QTemporaryFile>
 #include <QDir>
+#include <QProcess>
 #include <fstream>
 #include <vector>
 #include <cmath>
@@ -153,6 +154,7 @@ private slots:
     void testKWeightingSampleRatesAndGatedLufs();
     void testPlayheadAdvancesInSourceFramesUnderResampling();
     void testSeekWhileWorkerAtEofWaitsForCompletion();
+    void testComparativeSwitchOggSampleAccurateSeek();
     void cleanupTestCase();
 
 private:
@@ -2741,6 +2743,75 @@ void TestReferenceDecks::testSeekWhileWorkerAtEofWaitsForCompletion()
                  qPrintable(QString("iter=%1 playhead after +0.25s expected ~%2, got %3")
                                 .arg(iter).arg(afterSeek + 11025).arg(posAfter)));
     }
+}
+
+void TestReferenceDecks::testComparativeSwitchOggSampleAccurateSeek()
+{
+    const QString srcWav = createSyntheticWav("comp_src_48k.wav", 48000.0, 48000 * 6);
+    QVERIFY(!srcWav.isEmpty());
+
+    const QString opusPath = m_testDir + "/comp_tgt.opus";
+    const QString oggPath = m_testDir + "/comp_tgt.ogg";
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(20000) && ff.exitCode() == 0;
+    };
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), srcWav,
+                       QStringLiteral("-c:a"), QStringLiteral("libopus"),
+                       QStringLiteral("-b:a"), QStringLiteral("128k"), opusPath}));
+    QVERIFY(runFfmpeg({QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                       QStringLiteral("-i"), srcWav,
+                       QStringLiteral("-c:a"), QStringLiteral("libvorbis"),
+                       QStringLiteral("-q:a"), QStringLiteral("6"), oggPath}));
+
+    DeckManager manager(48000.0);
+    QVERIFY(manager.deck('A')->loadTrack(srcWav.toStdString(), 48000.0));
+    QVERIFY(manager.deck('B')->loadTrack(opusPath.toStdString(), 48000.0));
+    QVERIFY(manager.deck('C')->loadTrack(oggPath.toStdString(), 48000.0));
+
+    // Advance Deck A to 2.572 s (123,456 frames) and perform Comparative Switch to Opus (B) and Vorbis (C)
+    const auto seekA = manager.deck('A')->seekWithResult(123456);
+    QVERIFY(seekA.success);
+    QCOMPARE(seekA.actualFrame, int64_t(123456));
+    manager.deck('A')->play();
+
+    std::vector<double> outL(1024, 0.0), outR(1024, 0.0);
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 1024), size_t(1024));
+
+    const auto swAB = manager.switchDeck('B', SwitchingMode::Comparative);
+    QVERIFY(swAB.success);
+    QVERIFY(swAB.hadSeek);
+    QVERIFY2(swAB.seekResult.success, swAB.seekResult.errorMessage.c_str());
+    QCOMPARE(swAB.seekResult.errorCode, 0);
+    const double diffMsB = std::abs(static_cast<double>(swAB.seekResult.actualFrame - swAB.seekResult.requestedFrame)) *
+                           1000.0 / swAB.seekResult.sampleRateHz;
+    QVERIFY2(diffMsB <= 5.0, qPrintable(QString("Opus comparative switch diff=%1 ms").arg(diffMsB)));
+    QCOMPARE(swAB.seekResult.actualFrame, swAB.seekResult.requestedFrame);
+    QVERIFY2(swAB.seekDurationMs < 250.0, qPrintable(QString("Opus seek took %1 ms").arg(swAB.seekDurationMs)));
+
+    // Render from Opus deck and verify zero underruns
+    for (int i = 0; i < 4; ++i) {
+        QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 1024), size_t(1024));
+    }
+    QCOMPARE(manager.deck('B')->worker().underrunCount(), uint64_t(0));
+
+    const auto swBC = manager.switchDeck('C', SwitchingMode::Comparative);
+    QVERIFY(swBC.success);
+    QVERIFY(swBC.hadSeek);
+    QVERIFY2(swBC.seekResult.success, swBC.seekResult.errorMessage.c_str());
+    QCOMPARE(swBC.seekResult.errorCode, 0);
+    const double diffMsC = std::abs(static_cast<double>(swBC.seekResult.actualFrame - swBC.seekResult.requestedFrame)) *
+                           1000.0 / swBC.seekResult.sampleRateHz;
+    QVERIFY2(diffMsC <= 5.0, qPrintable(QString("Vorbis comparative switch diff=%1 ms").arg(diffMsC)));
+    QCOMPARE(swBC.seekResult.actualFrame, swBC.seekResult.requestedFrame);
+    QVERIFY2(swBC.seekDurationMs < 250.0, qPrintable(QString("Vorbis seek took %1 ms").arg(swBC.seekDurationMs)));
+
+    for (int i = 0; i < 4; ++i) {
+        QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 1024), size_t(1024));
+    }
+    QCOMPARE(manager.deck('C')->worker().underrunCount(), uint64_t(0));
 }
 
 void TestReferenceDecks::cleanupTestCase()

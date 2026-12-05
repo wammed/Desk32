@@ -35,6 +35,8 @@ private slots:
     void testWmaAndDsdCodecRejectionAndSpoofedExtensions();
     void testLargeFrameWavPackDecodeAndSeek();
     void testOversizedFrameExceedingFifoCapacity();
+    void testSampleAccurateSeekOggAndMultiFormat();
+    void testSeekDiscardSafetyCapAndEofHandling();
     void cleanupTestCase();
 
 private:
@@ -719,6 +721,241 @@ void TestFFmpegDecoder::testOversizedFrameExceedingFifoCapacity()
 
     decoder.close();
     QFile::remove(wvPath);
+}
+
+void TestFFmpegDecoder::testSampleAccurateSeekOggAndMultiFormat()
+{
+    // Regression test for sample-accurate seek landing across Ogg (Opus/Vorbis) and other codecs.
+    // Generates a 6-second 48 kHz stereo chirp/multi-tone WAV and transcodes to all supported formats.
+    constexpr int kSampleRate = 48000;
+    constexpr size_t kTotalFrames = kSampleRate * 6;
+
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    const QString srcWav = tmpDir.filePath(QStringLiteral("chirp_src.wav"));
+    {
+        QFile f(srcWav);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        const uint32_t dataBytes = static_cast<uint32_t>(kTotalFrames * 2 * sizeof(int16_t));
+        const uint32_t chunkSize = 36 + dataBytes;
+        const uint32_t sRate = kSampleRate;
+        const uint16_t numCh = 2;
+        const uint16_t bps = 16;
+        const uint32_t byteRate = sRate * numCh * (bps / 8);
+        const uint16_t blockAlign = numCh * (bps / 8);
+        const uint32_t fmtSize = 16;
+        const uint16_t pcmFmt = 1;
+
+        f.write("RIFF", 4);
+        f.write(reinterpret_cast<const char*>(&chunkSize), 4);
+        f.write("WAVEfmt ", 8);
+        f.write(reinterpret_cast<const char*>(&fmtSize), 4);
+        f.write(reinterpret_cast<const char*>(&pcmFmt), 2);
+        f.write(reinterpret_cast<const char*>(&numCh), 2);
+        f.write(reinterpret_cast<const char*>(&sRate), 4);
+        f.write(reinterpret_cast<const char*>(&byteRate), 4);
+        f.write(reinterpret_cast<const char*>(&blockAlign), 2);
+        f.write(reinterpret_cast<const char*>(&bps), 2);
+        f.write("data", 4);
+        f.write(reinterpret_cast<const char*>(&dataBytes), 4);
+
+        std::vector<int16_t> pcm(kTotalFrames * 2);
+        for (size_t i = 0; i < kTotalFrames; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kSampleRate);
+            const double freqL = 220.0 + 110.0 * t;
+            const double freqR = 330.0 + 90.0 * t;
+            pcm[i * 2] = static_cast<int16_t>(std::lround(0.45 * std::sin(2.0 * M_PI * freqL * t) * 32767.0));
+            pcm[i * 2 + 1] = static_cast<int16_t>(std::lround(0.45 * std::sin(2.0 * M_PI * freqR * t) * 32767.0));
+        }
+        QCOMPARE(f.write(reinterpret_cast<const char*>(pcm.data()), static_cast<qint64>(dataBytes)),
+                 static_cast<qint64>(dataBytes));
+    }
+
+    auto runFfmpeg = [](const QStringList& args) -> bool {
+        QProcess ff;
+        ff.start(QStringLiteral("ffmpeg"), args);
+        return ff.waitForFinished(20000) && ff.exitCode() == 0;
+    };
+
+    struct FormatCase {
+        QString label;
+        QString path;
+        QStringList ffmpegArgs;
+        bool lossless;
+    };
+
+    const QList<FormatCase> cases = {
+        {QStringLiteral("Opus"), tmpDir.filePath(QStringLiteral("test.opus")),
+         {QStringLiteral("-c:a"), QStringLiteral("libopus"), QStringLiteral("-b:a"), QStringLiteral("128k")}, false},
+        {QStringLiteral("Vorbis"), tmpDir.filePath(QStringLiteral("test.ogg")),
+         {QStringLiteral("-c:a"), QStringLiteral("libvorbis"), QStringLiteral("-q:a"), QStringLiteral("6")}, false},
+        {QStringLiteral("FLAC"), tmpDir.filePath(QStringLiteral("test.flac")),
+         {QStringLiteral("-c:a"), QStringLiteral("flac")}, true},
+        {QStringLiteral("ALAC"), tmpDir.filePath(QStringLiteral("test_alac.m4a")),
+         {QStringLiteral("-c:a"), QStringLiteral("alac")}, true},
+        {QStringLiteral("WavPack"), tmpDir.filePath(QStringLiteral("test.wv")),
+         {QStringLiteral("-c:a"), QStringLiteral("wavpack")}, true},
+        {QStringLiteral("MP3"), tmpDir.filePath(QStringLiteral("test.mp3")),
+         {QStringLiteral("-c:a"), QStringLiteral("libmp3lame"), QStringLiteral("-b:a"), QStringLiteral("192k")}, false},
+        {QStringLiteral("WAV"), srcWav, {}, true},
+    };
+
+    // Non-packet-aligned targets (plus frame 0) across the 6-second file
+    const std::vector<int64_t> targets = {
+        54321,   // ~1.132 s
+        123456,  // ~2.572 s
+        187654,  // ~3.909 s
+        245111,  // ~5.106 s
+        0,       // start of stream (verifies start_time / pre-skip alignment after seeking away)
+    };
+
+    for (const auto& tc : cases) {
+        if (!tc.ffmpegArgs.isEmpty()) {
+            QStringList args = {QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("quiet"),
+                                QStringLiteral("-i"), srcWav};
+            args.append(tc.ffmpegArgs);
+            args.append(tc.path);
+            QVERIFY2(runFfmpeg(args), qPrintable("ffmpeg encode failed for " + tc.label));
+        }
+
+        // 1. Decode sequentially from frame 0 to capture ground-truth samples of this encoded file
+        FFmpegAudioDecoder seqDec;
+        QVERIFY2(seqDec.open(tc.path.toStdString()), qPrintable(tc.label + ": " + QString::fromStdString(seqDec.lastError())));
+        std::vector<double> seqL;
+        std::vector<double> seqR;
+        seqL.reserve(kTotalFrames + 4096);
+        seqR.reserve(kTotalFrames + 4096);
+        {
+            std::vector<double> bL(2048), bR(2048);
+            while (true) {
+                const size_t n = seqDec.readFrames(bL.data(), bR.data(), bL.size());
+                if (n == 0) break;
+                seqL.insert(seqL.end(), bL.begin(), bL.begin() + static_cast<ptrdiff_t>(n));
+                seqR.insert(seqR.end(), bR.begin(), bR.begin() + static_cast<ptrdiff_t>(n));
+            }
+        }
+        seqDec.close();
+        QVERIFY(seqL.size() > kSampleRate * 5);
+
+        // 2. Seek to each target and verify landing frame and waveform alignment
+        FFmpegAudioDecoder seekDec;
+        QVERIFY2(seekDec.open(tc.path.toStdString()), qPrintable(tc.label));
+
+        for (const int64_t target : targets) {
+            QVERIFY2(target + 8192 < static_cast<int64_t>(seqL.size()), qPrintable(tc.label));
+            QVERIFY2(seekDec.seek(target), qPrintable(tc.label));
+
+            std::vector<double> outL(8192, 0.0);
+            std::vector<double> outR(8192, 0.0);
+            const size_t got = seekDec.readFrames(outL.data(), outR.data(), outL.size());
+            QCOMPARE(got, size_t(8192));
+
+            const int64_t actualFrame = seekDec.lastSeekActualFrame();
+            const double diffMs = std::abs(static_cast<double>(actualFrame - target)) * 1000.0 /
+                                  seekDec.formatInfo().sampleRate;
+            QVERIFY2(actualFrame == target,
+                     qPrintable(QString("%1 seek(%2): actualFrame=%3 (diff=%4 ms)")
+                                    .arg(tc.label).arg(target).arg(actualFrame).arg(diffMs)));
+            QCOMPARE(seekDec.currentFrame(), target + static_cast<int64_t>(got));
+
+            double maxDiff = 0.0;
+            // Check after 4096 frames (~85 ms) for lossy codecs so MDCT/bit-reservoir state has settled
+            const size_t checkStart = tc.lossless ? 0 : 4096;
+            for (size_t i = checkStart; i < got; ++i) {
+                const size_t seqIdx = static_cast<size_t>(target) + i;
+                maxDiff = std::max(maxDiff, std::abs(outL[i] - seqL[seqIdx]));
+                maxDiff = std::max(maxDiff, std::abs(outR[i] - seqR[seqIdx]));
+            }
+            const double tol = tc.lossless ? 1e-12 : 1e-2;
+            QVERIFY2(maxDiff < tol,
+                     qPrintable(QString("%1 seek(%2) waveform mismatch: maxDiff=%3")
+                                    .arg(tc.label).arg(target).arg(maxDiff)));
+        }
+
+        // Also test EOF when seeking past decoded end
+        const int64_t pastEndTarget = static_cast<int64_t>(seqL.size()) + 1234;
+        QVERIFY(seekDec.seek(pastEndTarget));
+        std::vector<double> eofL(512, 0.0), eofR(512, 0.0);
+        const size_t eofRead = seekDec.readFrames(eofL.data(), eofR.data(), eofL.size());
+        QCOMPARE(eofRead, size_t(0));
+        QVERIFY(!seekDec.hasDecodeError());
+        QVERIFY2(seekDec.lastSeekActualFrame() <= static_cast<int64_t>(seqL.size()),
+                 qPrintable(QString("%1 past-EOF seek reported %2 > total %3")
+                                .arg(tc.label).arg(seekDec.lastSeekActualFrame()).arg(seqL.size())));
+        QCOMPARE(seekDec.currentFrame(), seekDec.lastSeekActualFrame());
+
+        seekDec.close();
+    }
+}
+
+void TestFFmpegDecoder::testSeekDiscardSafetyCapAndEofHandling()
+{
+    // 1. Mid-block seek on WavPack (blockFrames=22050) verifies sample-accurate offset inside a single packet
+    constexpr int kSampleRate = 44100;
+    {
+        constexpr int kBlockFrames = 22050;
+        constexpr int kNumBlocks = 4;
+        std::vector<double> expectedL, expectedR;
+        const QString wvPath = createSyntheticWavPack(
+            kSampleRate, AV_SAMPLE_FMT_S16P, kBlockFrames, kNumBlocks, expectedL, expectedR);
+        QVERIFY(!wvPath.isEmpty());
+
+        FFmpegAudioDecoder decoder;
+        QVERIFY2(decoder.open(wvPath.toStdString()), decoder.lastError().c_str());
+
+        constexpr int64_t kMidBlockTarget = kBlockFrames + 7777;
+        QVERIFY(decoder.seek(kMidBlockTarget));
+        std::vector<double> outL(1024, 0.0), outR(1024, 0.0);
+        QCOMPARE(decoder.readFrames(outL.data(), outR.data(), 1024), size_t(1024));
+        QCOMPARE(decoder.lastSeekActualFrame(), kMidBlockTarget);
+        QCOMPARE(decoder.currentFrame(), kMidBlockTarget + 1024);
+        for (size_t i = 0; i < 1024; ++i) {
+            const size_t idx = static_cast<size_t>(kMidBlockTarget) + i;
+            QVERIFY(std::abs(outL[i] - expectedL[idx]) < 1e-12);
+            QVERIFY(std::abs(outR[i] - expectedR[idx]) < 1e-12);
+        }
+
+        // Seek near end where discard spans into EOF (totalFrames = 88200)
+        constexpr int64_t kBeyondEndTarget = 88200 + 500;
+        QVERIFY(decoder.seek(kBeyondEndTarget));
+        QCOMPARE(decoder.readFrames(outL.data(), outR.data(), 1024), size_t(0));
+        QVERIFY(!decoder.hasDecodeError());
+        QCOMPARE(decoder.lastSeekActualFrame(), int64_t(88200));
+        QCOMPARE(decoder.currentFrame(), int64_t(88200));
+
+        decoder.close();
+        QFile::remove(wvPath);
+    }
+
+    // 2. Safety cap check: single 6-second block at PTS=0 followed by a trailing block.
+    // Seeking to 5.5 s lands via AVSEEK_FLAG_BACKWARD on block 0 (PTS=0); because skip (5.5 s)
+    // exceeds MAX_SEEK_DISCARD_SECONDS (5.0 s), decoder must NOT discard 5.5 s and must record landing frame 0.
+    // Use 16 kHz so 6 s (96,000 samples) stays within WavPack's 131,072-sample max block size.
+    {
+        constexpr int kCapSampleRate = 16000;
+        constexpr int kBigBlockFrames = kCapSampleRate * 6;
+        std::vector<double> expectedL, expectedR;
+        const QString wvPath = createSyntheticWavPack(
+            kCapSampleRate, AV_SAMPLE_FMT_S16P, kBigBlockFrames, 2, expectedL, expectedR);
+        QVERIFY(!wvPath.isEmpty());
+
+        FFmpegAudioDecoder decoder;
+        QVERIFY2(decoder.open(wvPath.toStdString()), decoder.lastError().c_str());
+
+        constexpr int64_t kBeyondCapTarget = kCapSampleRate * 5 + (kCapSampleRate / 2); // 5.5 s < 6.0 s block boundary
+        QVERIFY(decoder.seek(kBeyondCapTarget));
+        std::vector<double> outL(512, 0.0), outR(512, 0.0);
+        QCOMPARE(decoder.readFrames(outL.data(), outR.data(), 512), size_t(512));
+        QCOMPARE(decoder.lastSeekActualFrame(), int64_t(0));
+        QCOMPARE(decoder.currentFrame(), int64_t(512));
+        for (size_t i = 0; i < 512; ++i) {
+            QVERIFY(std::abs(outL[i] - expectedL[i]) < 1e-12);
+            QVERIFY(std::abs(outR[i] - expectedR[i]) < 1e-12);
+        }
+
+        decoder.close();
+        QFile::remove(wvPath);
+    }
 }
 
 void TestFFmpegDecoder::cleanupTestCase()

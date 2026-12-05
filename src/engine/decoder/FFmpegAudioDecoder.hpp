@@ -125,9 +125,18 @@ private:
     int m_audioStreamIndex = -1;
     int64_t m_currentFrame = 0;
     int64_t m_seekActualFrame = 0;
+    int64_t m_seekTargetFrame = 0;
+    int64_t m_seekDiscardRemaining = 0;
     bool m_seekPending = false;
     bool m_hasPendingFrame = false;
     int m_decodedFrameOffset = 0;
+
+    // Safety cap for pre-target sample discard after av_seek_frame().
+    // Ogg Opus/Vorbis pages typically span ~0.5-2 s (real-world observations up to ~0.83 s),
+    // while FLAC/ALAC/WavPack/MP3 land within ~60 ms. A 5-second limit accommodates coarse
+    // container seek granularity with generous margin while keeping worst-case decode latency
+    // well below DecoderWorker's 250 ms seek timeout and avoiding full-file scans on corrupt PTS.
+    static constexpr double MAX_SEEK_DISCARD_SECONDS = 5.0;
 
     AudioFormatInfo m_formatInfo;
     metadata::TrackMetadata m_metadata;

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <sys/stat.h>
 
 extern "C" {
@@ -52,6 +53,8 @@ void FFmpegAudioDecoder::cleanup()
     m_audioStreamIndex = -1;
     m_currentFrame = 0;
     m_seekActualFrame = 0;
+    m_seekTargetFrame = 0;
+    m_seekDiscardRemaining = 0;
     m_seekPending = false;
     m_hasPendingFrame = false;
     m_decodedFrameOffset = 0;
@@ -166,6 +169,7 @@ bool FFmpegAudioDecoder::open(const std::string& filePath)
         cleanup();
         return false;
     }
+    m_codecCtx->pkt_timebase = audioStream->time_base;
 
     if (avcodec_open2(m_codecCtx, codec, nullptr) < 0) {
         m_lastError = "Failed to open audio codec with avcodec_open2.";
@@ -313,24 +317,78 @@ bool FFmpegAudioDecoder::decodeNextPacket()
                     continue;
                 }
 
+                int frameStartOffset = 0;
+
                 if (m_seekPending) {
+                    m_seekPending = false;
+                    m_seekDiscardRemaining = 0;
                     if (m_decodedFrame->best_effort_timestamp != AV_NOPTS_VALUE &&
                         m_audioStreamIndex >= 0 && m_formatInfo.sampleRate > 0.0) {
                         AVStream* st = m_formatCtx->streams[m_audioStreamIndex];
+                        const int64_t startTs = (st->start_time != AV_NOPTS_VALUE) ? st->start_time : 0;
+                        const int64_t rawPts = m_decodedFrame->best_effort_timestamp;
+                        int64_t relTs = rawPts;
+                        if (startTs > 0) {
+                            relTs = (rawPts < std::numeric_limits<int64_t>::min() + startTs)
+                                ? std::numeric_limits<int64_t>::min()
+                                : (rawPts - startTs);
+                        } else if (startTs < 0) {
+                            relTs = (rawPts > std::numeric_limits<int64_t>::max() + startTs)
+                                ? std::numeric_limits<int64_t>::max()
+                                : (rawPts - startTs);
+                        }
                         const int64_t ptsFrame = av_rescale_q(
-                            m_decodedFrame->best_effort_timestamp,
+                            relTs,
                             st->time_base,
                             AVRational{1, static_cast<int>(m_formatInfo.sampleRate)}
                         );
-                        m_seekActualFrame = std::max<int64_t>(0, ptsFrame);
-                        m_currentFrame = m_seekActualFrame;
+                        const int64_t clampedPtsFrame = std::max<int64_t>(0, ptsFrame);
+                        const int64_t maxDiscardFrames = static_cast<int64_t>(
+                            std::llround(m_formatInfo.sampleRate * MAX_SEEK_DISCARD_SECONDS));
+
+                        if (ptsFrame < m_seekTargetFrame &&
+                            maxDiscardFrames > 0 &&
+                            ptsFrame >= m_seekTargetFrame - maxDiscardFrames) {
+                            m_seekDiscardRemaining = m_seekTargetFrame - ptsFrame;
+                        } else {
+                            // Landed at/past target or distance exceeds safety cap: adopt landing frame as-is
+                            m_seekActualFrame = clampedPtsFrame;
+                            m_currentFrame = clampedPtsFrame;
+                        }
                     }
-                    m_seekPending = false;
+                }
+
+                if (m_seekDiscardRemaining > 0) {
+                    const int64_t nbSamples = static_cast<int64_t>(m_decodedFrame->nb_samples);
+                    if (nbSamples <= m_seekDiscardRemaining) {
+                        m_seekDiscardRemaining -= nbSamples;
+                        if (m_seekDiscardRemaining == 0) {
+                            m_seekActualFrame = m_seekTargetFrame;
+                            m_currentFrame = m_seekTargetFrame;
+                        }
+                        av_frame_unref(m_decodedFrame);
+                        continue;
+                    }
+                    frameStartOffset = static_cast<int>(m_seekDiscardRemaining);
+                    m_seekDiscardRemaining = 0;
+                    m_seekActualFrame = m_seekTargetFrame;
+                    m_currentFrame = m_seekTargetFrame;
                 }
 
                 m_hasPendingFrame = true;
-                m_decodedFrameOffset = 0;
+                m_decodedFrameOffset = frameStartOffset;
             } else if (ret == AVERROR_EOF) {
+                if (m_seekDiscardRemaining > 0) {
+                    const int64_t eofFrame = std::max<int64_t>(0, m_seekTargetFrame - m_seekDiscardRemaining);
+                    m_seekActualFrame = eofFrame;
+                    m_currentFrame = eofFrame;
+                    m_seekDiscardRemaining = 0;
+                } else if (m_seekPending && m_formatInfo.totalFrames > 0 &&
+                           m_seekTargetFrame > m_formatInfo.totalFrames) {
+                    m_seekActualFrame = m_formatInfo.totalFrames;
+                    m_currentFrame = m_formatInfo.totalFrames;
+                }
+                m_seekPending = false;
                 return false; // Normal end of stream
             } else if (ret == AVERROR(EAGAIN)) {
                 // Need to feed more packets to decoder
@@ -353,6 +411,8 @@ bool FFmpegAudioDecoder::decodeNextPacket()
                 if (readRet < 0) {
                     char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
                     av_strerror(readRet, errBuf, sizeof(errBuf));
+                    m_seekPending = false;
+                    m_seekDiscardRemaining = 0;
                     m_hasDecodeError = true;
                     m_lastError = std::string("Unrecoverable mid-stream read error: ") + errBuf;
                     return false;
@@ -364,6 +424,8 @@ bool FFmpegAudioDecoder::decodeNextPacket()
                         char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
                         av_strerror(sendRet, errBuf, sizeof(errBuf));
                         av_packet_unref(m_packet);
+                        m_seekPending = false;
+                        m_seekDiscardRemaining = 0;
                         m_hasDecodeError = true;
                         m_lastError = std::string("Unrecoverable mid-stream packet decode error: ") + errBuf;
                         return false;
@@ -375,6 +437,8 @@ bool FFmpegAudioDecoder::decodeNextPacket()
                 // Unrecoverable decode error
                 char errBuf[AV_ERROR_MAX_STRING_SIZE]{};
                 av_strerror(ret, errBuf, sizeof(errBuf));
+                m_seekPending = false;
+                m_seekDiscardRemaining = 0;
                 m_hasDecodeError = true;
                 m_lastError = std::string("Unrecoverable mid-stream decode error: ") + errBuf;
                 return false;
@@ -507,12 +571,25 @@ bool FFmpegAudioDecoder::seek(int64_t targetFrame)
     AVStream* st = m_formatCtx->streams[m_audioStreamIndex];
     if (st->time_base.den <= 0 || m_formatInfo.sampleRate <= 0.0) return false;
 
-    // Convert target frame to stream time_base units
-    int64_t ts = av_rescale_q(
-        targetFrame,
+    const int64_t clampedTarget = std::max<int64_t>(0, targetFrame);
+
+    // Convert target frame to stream time_base units (offset by stream start_time so frame 0 aligns with sequential decode start)
+    const int64_t startTs = (st->start_time != AV_NOPTS_VALUE) ? st->start_time : 0;
+    const int64_t relTs = av_rescale_q(
+        clampedTarget,
         AVRational{1, static_cast<int>(m_formatInfo.sampleRate)},
         st->time_base
     );
+    int64_t ts = relTs;
+    if (startTs > 0) {
+        ts = (relTs > std::numeric_limits<int64_t>::max() - startTs)
+            ? std::numeric_limits<int64_t>::max()
+            : (startTs + relTs);
+    } else if (startTs < 0) {
+        ts = (relTs < std::numeric_limits<int64_t>::min() - startTs)
+            ? std::numeric_limits<int64_t>::min()
+            : (startTs + relTs);
+    }
 
     if (av_seek_frame(m_formatCtx, m_audioStreamIndex, ts, AVSEEK_FLAG_BACKWARD) < 0) {
         return false;
@@ -527,8 +604,10 @@ bool FFmpegAudioDecoder::seek(int64_t targetFrame)
     m_hasDecodeError = false;
     m_fifoReadPos = 0;
     m_fifoWritePos = 0;
-    m_currentFrame = targetFrame;
-    m_seekActualFrame = targetFrame;
+    m_seekTargetFrame = clampedTarget;
+    m_seekDiscardRemaining = 0;
+    m_currentFrame = clampedTarget;
+    m_seekActualFrame = clampedTarget;
     m_seekPending = true;
 
     return true;
