@@ -41,6 +41,14 @@ jobs:
             libtag1-dev \
             ffmpeg
 
+      - name: Print Toolchain & Dependency Versions
+        run: |
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID)=' || true
+          c++ --version | head -n 1 || true
+          qmake6 --version || qtpaths6 --qt-version || true
+          pkg-config --modversion taglib || true
+          ffmpeg -version | head -n 2 || true
+
       - name: Configure CMake (Release)
         run: |
           cmake -B build -G Ninja \
@@ -89,6 +97,14 @@ jobs:
             libtag1-dev \
             ffmpeg
 
+      - name: Print Toolchain & Dependency Versions
+        run: |
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID)=' || true
+          c++ --version | head -n 1 || true
+          qmake6 --version || qtpaths6 --qt-version || true
+          pkg-config --modversion taglib || true
+          ffmpeg -version | head -n 2 || true
+
       - name: Configure CMake (Debug)
         run: |
           cmake -B build_debug -G Ninja \
@@ -136,6 +152,14 @@ jobs:
             libswresample-dev \
             libtag1-dev \
             ffmpeg
+
+      - name: Print Toolchain & Dependency Versions
+        run: |
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID)=' || true
+          c++ --version | head -n 1 || true
+          qmake6 --version || qtpaths6 --qt-version || true
+          pkg-config --modversion taglib || true
+          ffmpeg -version | head -n 2 || true
 
       - name: Configure CMake with ASan
         run: |
@@ -186,6 +210,14 @@ jobs:
             libtag1-dev \
             ffmpeg
 
+      - name: Print Toolchain & Dependency Versions
+        run: |
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID)=' || true
+          c++ --version | head -n 1 || true
+          qmake6 --version || qtpaths6 --qt-version || true
+          pkg-config --modversion taglib || true
+          ffmpeg -version | head -n 2 || true
+
       - name: Configure CMake with UBSan
         run: |
           cmake -B build_ubsan -G Ninja \
@@ -235,6 +267,14 @@ jobs:
             libtag1-dev \
             ffmpeg
 
+      - name: Print Toolchain & Dependency Versions
+        run: |
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID)=' || true
+          c++ --version | head -n 1 || true
+          qmake6 --version || qtpaths6 --qt-version || true
+          pkg-config --modversion taglib || true
+          ffmpeg -version | head -n 2 || true
+
       - name: Configure CMake with TSan
         run: |
           cmake -B build_tsan -G Ninja \
@@ -249,3 +289,115 @@ jobs:
       - name: Run Tests under TSan
         run: |
           TSAN_OPTIONS="suppressions=${GITHUB_WORKSPACE}/tsan.supp:second_deadlock_stack=1" ctest --test-dir build_tsan --output-on-failure
+
+  fedora-build-and-test:
+    name: Fedora Release Build & Test
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          dnf install -y \
+            gcc-c++ \
+            cmake \
+            ninja-build \
+            pkgconf-pkg-config \
+            git \
+            qt6-qtbase-devel \
+            qt6-qtdeclarative-devel \
+            qt6-qttools-devel \
+            mesa-libGL-devel \
+            alsa-lib-devel \
+            pipewire \
+            pipewire-devel \
+            pipewire-jack-audio-connection-kit-devel \
+            soxr-devel \
+            sqlite-devel \
+            ffmpeg-free \
+            ffmpeg-free-devel \
+            taglib-devel \
+            vulkan-headers \
+            vulkan-loader-devel
+
+      - name: Print Toolchain & Dependency Versions
+        run: |
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID)=' || true
+          c++ --version | head -n 1 || true
+          qmake6 --version || qtpaths6 --qt-version || true
+          pkg-config --modversion taglib || true
+          ffmpeg -version | head -n 2 || true
+
+      - name: Configure CMake (Release)
+        run: |
+          cmake -B build_fedora -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=20
+
+      - name: Build Desk32 and Tests
+        run: |
+          cmake --build build_fedora
+
+      - name: Run Unit Tests
+        run: |
+          QT_QPA_PLATFORM=offscreen ctest --test-dir build_fedora --output-on-failure
+
+  arch-build-and-test:
+    name: Arch Linux Release Build & Test
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          pacman -Syu --noconfirm --needed --disable-sandbox \
+            base-devel \
+            cmake \
+            ninja \
+            pkgconf \
+            git \
+            qt6-base \
+            qt6-declarative \
+            qt6-tools \
+            pipewire \
+            jack2 \
+            alsa-lib \
+            sqlite \
+            flac \
+            libvorbis \
+            opus \
+            ffmpeg \
+            libsoxr \
+            taglib \
+            vulkan-headers \
+            vulkan-icd-loader
+
+      - name: Print Toolchain & Dependency Versions
+        run: |
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID)=' || true
+          c++ --version | head -n 1 || true
+          qmake6 --version || qtpaths6 --qt-version || true
+          pkg-config --modversion taglib || true
+          ffmpeg -version | head -n 2 || true
+
+      - name: Configure CMake (Release)
+        run: |
+          cmake -B build_arch -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=20
+
+      - name: Build Desk32 and Tests
+        run: |
+          cmake --build build_arch
+
+      - name: Run Unit Tests
+        run: |
+          QT_QPA_PLATFORM=offscreen ctest --test-dir build_arch --output-on-failure

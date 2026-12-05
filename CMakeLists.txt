@@ -52,7 +52,7 @@ add_compile_definitions(
     DESK32_APP_VERSION="${PROJECT_VERSION}"
 )
 
-# Find Qt 6 Packages (Compatible with Ubuntu 24.04 LTS Qt 6.4.2+ and rolling Linux)
+# Find Qt 6 Packages (Requires Qt 6.4+ and rolling Linux)
 find_package(Qt6 6.4 REQUIRED COMPONENTS
     Core
     Gui
@@ -62,6 +62,7 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS
     LinguistTools
     Sql
 )
+message(STATUS "Found Qt6: ${Qt6_VERSION}")
 
 find_package(ALSA REQUIRED)
 find_package(Vulkan REQUIRED)
@@ -74,14 +75,26 @@ pkg_check_modules(AVCODEC REQUIRED libavcodec)
 pkg_check_modules(AVFORMAT REQUIRED libavformat)
 pkg_check_modules(AVUTIL REQUIRED libavutil)
 pkg_check_modules(SWRESAMPLE REQUIRED libswresample)
-pkg_check_modules(TAGLIB QUIET taglib)
+pkg_check_modules(TAGLIB QUIET taglib>=2.0)
 if(NOT TAGLIB_FOUND)
-    message(FATAL_ERROR
-        "TagLib development package ('taglib' via pkg-config) was not found.\n"
-        "Please install the required development packages for your environment:\n"
-        "  - Ubuntu / Debian (CI): sudo apt-get install -y libtag1-dev pkg-config\n"
-        "  - CachyOS / Arch Linux: sudo pacman -S --needed taglib pkgconf"
-    )
+    pkg_check_modules(TAGLIB_DETECTED QUIET taglib)
+    if(TAGLIB_DETECTED_FOUND)
+        message(FATAL_ERROR
+            "TagLib >= 2.0 is required, but found TagLib ${TAGLIB_DETECTED_VERSION} (${TAGLIB_DETECTED_LIBRARIES}).\n"
+            "Please upgrade TagLib to 2.0 or newer for your environment:\n"
+            "  - Ubuntu / Debian: libtag-dev (>= 2.0)\n"
+            "  - Fedora: sudo dnf install -y taglib-devel pkgconf-pkg-config\n"
+            "  - CachyOS / Arch Linux: sudo pacman -S --needed taglib pkgconf"
+        )
+    else()
+        message(FATAL_ERROR
+            "TagLib >= 2.0 development package ('taglib' via pkg-config) was not found.\n"
+            "Please install the required development packages for your environment:\n"
+            "  - Ubuntu / Debian (CI): sudo apt-get install -y libtag-dev pkg-config\n"
+            "  - Fedora: sudo dnf install -y taglib-devel pkgconf-pkg-config\n"
+            "  - CachyOS / Arch Linux: sudo pacman -S --needed taglib pkgconf"
+        )
+    endif()
 endif()
 message(STATUS "Found TagLib: ${TAGLIB_VERSION} (libraries: ${TAGLIB_LIBRARIES})")
 

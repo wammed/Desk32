@@ -23,19 +23,36 @@
 
 ---
 
-## 技術スタック
+## 技術スタックとビルド要件
 
 - **開発言語:** C++20
-- **GUIフレームワーク:** Qt 6 (Qt Quick / QML / Scene Graph)
-- **音声バックエンド:** PipeWire (標準・最優先) / JACK (早期対応) / ALSA direct (後続対応)
+- **GUIフレームワーク:** Qt 6（≥ 6.4、`Core` / `Gui` / `Qml` / `Quick` / `QuickControls2` / `LinguistTools` / `Sql`、テスト用に `Test`）
+- **メタデータライブラリ:** TagLib（≥ 2.0、CMake の `pkg-config` で構成時に下限検証）
+- **音声バックエンド・DSP:** PipeWire（`libpipewire-0.3`）/ JACK（`jack`）/ ALSA（`alsa-lib`）/ libsoxr（`soxr`）/ FFmpeg（`libavcodec`, `libavformat`, `libavutil`, `libswresample`）
+- **ストレージ・描画:** SQLite 3、Vulkan（headers + ICD loader）、OpenGL フォールバック
 - **ビルドシステム:** CMake (≥ 3.22) & Ninja
-- **対象プラットフォーム:** Linux デスクトップ (X11 / Wayland) — 基準環境: CachyOS + COSMIC Desktop Environment
+- **対象プラットフォーム:** Linux デスクトップ (X11 / Wayland)
+
+---
+
+## 検証済み環境と検証範囲（下書き）
+
+- **実機検証環境（基準環境）:**
+  - OS / DE: **CachyOS + COSMIC Desktop Environment（Wayland）**
+  - 音声駆動: **PipeWire 192 kHz 駆動**、**Steinberg UR22**（USB Audio）
+- **CI 検証環境（ビルド＋CTest 通過）:**
+  - **Ubuntu（`ubuntu-latest`）** — Release / Debug / ASan+LSan / UBSan / TSan
+  - **Fedora（`fedora:latest` コンテナ）** — Release ビルド＋CTest
+  - **Arch Linux（`archlinux:latest` コンテナ）** — Release ビルド＋CTest
+  *（各環境の具体的な OS・Qt・TagLib・FFmpeg バージョンは GitHub Actions CI のジョブログに出力されます。）*
+- **他環境における検証範囲の明記:**
+  - 上記の実機検証環境以外の環境（CI 検証環境およびその他の Linux 環境）については、**ビルドおよび単体テスト（CTest）の通過までが検証範囲**であり、**音声経路（PipeWire 実グラフ・実機 DAC 出力・192 kHz 実駆動等）は未検証**です。
 
 ---
 
 ## ソースコードからのビルド
 
-Desk32 はソースコード公開のみで配布されます。依存ライブラリは各自のディストリビューションのパッケージマネージャから導入してください。
+Desk32 はソースコード公開のみで配布されます。依存ライブラリは各自のディストリビューションのパッケージマネージャから導入してください（**Qt 6.4 以上**・**TagLib 2.0 以上**・**CMake 3.22 以上**が必須です）。
 
 ### 前提パッケージの導入 (Arch Linux / CachyOS)
 
@@ -44,7 +61,12 @@ sudo pacman -S --needed base-devel cmake ninja pkgconf qt6-base qt6-declarative 
     pipewire jack2 alsa-lib sqlite flac libvorbis opus ffmpeg libsoxr taglib vulkan-headers vulkan-icd-loader
 ```
 
-> **補足:** メタデータの読み書きには `taglib` と `pkgconf`（CMake 構成時の `pkg-config` 検出に必須）が必要です。
+### 参考パッケージ構成 (Ubuntu 26.04+ / Fedora 44+)
+
+- **Ubuntu（26.04 以降 / TagLib ≥ 2.0）:** `build-essential cmake ninja-build pkg-config qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools libgl1-mesa-dev libasound2-dev pipewire libpipewire-0.3-dev libjack-jackd2-dev libsoxr-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libtag-dev ffmpeg`
+- **Fedora（44 以降 / TagLib ≥ 2.0）:** `gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qttools-devel mesa-libGL-devel alsa-lib-devel pipewire pipewire-devel pipewire-jack-audio-connection-kit-devel soxr-devel sqlite-devel ffmpeg-free ffmpeg-free-devel taglib-devel vulkan-headers vulkan-loader-devel`
+
+> **補足:** メタデータの読み書き・検証には **TagLib 2.0 以上** と `pkgconf` / `pkg-config`（CMake 構成時の `taglib` 検出に必須）が必要です。TagLib 1.x 系では CMake の configure 段階でエラーになります。
 
 ### ビルドとテストの実行
 

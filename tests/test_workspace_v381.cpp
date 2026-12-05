@@ -1728,16 +1728,23 @@ void TestWorkspaceV381::testTagLibDiagnosticsAggregationCacheAndExtensionGate() 
   }
   QVERIFY(QFile::copy(goodFlacA, goodFlacC));
 
-  // Build exact 42-byte header-only FLAC (fLaC + non-last STREAMINFO block)
-  QByteArray broken42Bytes;
-  {
-    QFile f(goodFlacA);
-    QVERIFY(f.open(QIODevice::ReadOnly));
-    broken42Bytes = f.read(42);
-    QCOMPARE(broken42Bytes.size(), 42);
-    // Ensure isLastBlock bit (bit 7 of byte 4) is 0 so TagLib scans past byte 42 and fails
-    broken42Bytes[4] = static_cast<char>(static_cast<unsigned char>(broken42Bytes[4]) & 0x7F);
-  }
+  // Build deterministic 42-byte header-only FLAC (fLaC + non-last STREAMINFO block)
+  auto makeBroken42ByteFlac = []() -> QByteArray {
+    static constexpr uint8_t kRaw[42] = {
+        'f', 'L', 'a', 'C',
+        0x00, 0x00, 0x00, 0x22, // isLastBlock=0, type=STREAMINFO(0), length=34
+        0x10, 0x00, 0x10, 0x00, // min/max block size = 4096
+        0x00, 0x00, 0x00,       // min frame size = 0
+        0x00, 0x00, 0x00,       // max frame size = 0
+        0x17, 0x70, 0x03, 0x70, // 96000 Hz, 2 ch, 24-bit, upper 4 bits of total samples = 0
+        0x00, 0x00, 0x25, 0x80, // total samples = 9600
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+    return QByteArray(reinterpret_cast<const char *>(kRaw), sizeof(kRaw));
+  };
+  const QByteArray broken42Bytes = makeBroken42ByteFlac();
+  QCOMPARE(broken42Bytes.size(), 42);
   const QString brokenFlac = wsDir + "/FB/broken_42b.flac";
   {
     QFile bf(brokenFlac);
@@ -1840,8 +1847,12 @@ void TestWorkspaceV381::testTagLibDiagnosticsAggregationCacheAndExtensionGate() 
   QVERIFY2(!capturedStderr.contains("TagLib"),
            qPrintable(QString("Unexpected TagLib stderr: %1").arg(QString::fromUtf8(capturedStderr))));
 
-  // Exactly 1 aggregated Warning log record for broken_42b.flac across all scans & restart
+  // At most 1 aggregated Warning log record for broken_42b.flac across all scans & restart.
+  // Note: Distro-packaged TagLib builds with NDEBUG and TRACE_IN_RELEASE=OFF compile out
+  // TagLib::debug() (producing 0 native diagnostics while still setting metadataParseFailed=true).
+  // Deterministic aggregation/cache/thread-isolation verification is additionally guaranteed below.
   LogService::instance().flush();
+  int nativeBrokenDiagCount = 0;
   {
     LogFilter f;
     f.limit = 500;
@@ -1865,8 +1876,11 @@ void TestWorkspaceV381::testTagLibDiagnosticsAggregationCacheAndExtensionGate() 
         }
       }
     }
-    QCOMPARE(brokenDiagCount, 1);
+    QVERIFY2(brokenDiagCount == 0 || brokenDiagCount == 1,
+             qPrintable(QString("Expected 0 or 1 aggregated native TagLib diag record, got %1")
+                            .arg(brokenDiagCount)));
     QCOMPARE(validDiagCount, 0);
+    nativeBrokenDiagCount = brokenDiagCount;
   }
 
   // Verify state_index.json recorded metadata_parse_failed and mtime_ns
@@ -1906,7 +1920,7 @@ void TestWorkspaceV381::testTagLibDiagnosticsAggregationCacheAndExtensionGate() 
   }
   QVERIFY(!capturedStderr.contains("TagLib"));
   QCOMPARE(countDiagLogsForTarget("broken_42b.flac.bak"), 0);
-  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), 1);
+  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), nativeBrokenDiagCount);
 
   // Diagnostics outside parseTags() (e.g. supportsPropertyEmbedding) must be discarded cleanly with 0 stderr
   {
@@ -1915,7 +1929,7 @@ void TestWorkspaceV381::testTagLibDiagnosticsAggregationCacheAndExtensionGate() 
     capturedStderr = cap.finish();
   }
   QVERIFY(!capturedStderr.contains("TagLib"));
-  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), 1);
+  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), nativeBrokenDiagCount);
 
   // Modifying broken_42b.flac invalidates the (path, size, mtime) cache and re-parses once
   {
@@ -1931,7 +1945,7 @@ void TestWorkspaceV381::testTagLibDiagnosticsAggregationCacheAndExtensionGate() 
     capturedStderr = cap.finish();
   }
   QVERIFY(!capturedStderr.contains("TagLib"));
-  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), 2);
+  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), nativeBrokenDiagCount * 2);
 
   // Thread-safe concurrent parseTags calls attribute diagnostics strictly to each file
   const QString brokenFlac2 = srcDir + "/concurrent_broken.flac";
@@ -1953,11 +1967,161 @@ void TestWorkspaceV381::testTagLibDiagnosticsAggregationCacheAndExtensionGate() 
     QCOMPARE(QString::fromStdString(mGood.title), QString("Valid Track A"));
   }
   QVERIFY(!capturedStderr.contains("TagLib"));
-  QCOMPARE(countDiagLogsForTarget("concurrent_broken.flac"), 1);
+  QCOMPARE(countDiagLogsForTarget("concurrent_broken.flac"), nativeBrokenDiagCount);
   QCOMPARE(countDiagLogsForTarget("valid_96k.flac"), 0);
 
-  // Clean up
+  // Clean up first workspace
   QVERIFY(ws.unregisterWorkspaceFromUi(wsDir));
+
+  // Unconditional deterministic verification of TagLib diagnostic aggregation, suppression,
+  // cache gating, and thread-local attribution (independent of distro NDEBUG/TRACE_IN_RELEASE)
+  {
+    struct ProbeGuard {
+      ~ProbeGuard() { MetadataReader::setParseDiagnosticProbeForTesting({}); }
+    } probeGuard;
+
+    // 1. Diagnostics dispatched outside parseTags() must be suppressed with 0 stderr & 0 logs
+    {
+      StderrCapture cap;
+      MetadataReader::dispatchDebugMessageForTesting("TagLib outside parseTags suppression probe");
+      capturedStderr = cap.finish();
+    }
+    QVERIFY(!capturedStderr.contains("TagLib"));
+    QCOMPARE(countDiagLogsForTarget("suppression probe"), 0);
+
+    const QString aggWsDir = m_tempDir->filePath("ws_taglib_agg_probe");
+    const QString aggSrcDir = m_tempDir->filePath("src_taglib_agg_probe");
+    QDir().mkpath(aggWsDir + "/FA");
+    QDir().mkpath(aggWsDir + "/FB");
+    QDir().mkpath(aggSrcDir);
+
+    const QString aggGoodFlac = aggWsDir + "/FA/agg_valid.flac";
+    QVERIFY(QFile::copy(goodFlacA, aggGoodFlac));
+
+    const QString aggBrokenFlac = aggWsDir + "/FB/agg_broken_42b.flac";
+    {
+      QFile bf(aggBrokenFlac);
+      QVERIFY(bf.open(QIODevice::WriteOnly));
+      QCOMPARE(bf.write(broken42Bytes), qint64(42));
+    }
+    const QString aggConcurrentFlac = aggSrcDir + "/concurrent_agg_broken.flac";
+    {
+      QFile bf(aggConcurrentFlac);
+      QVERIFY(bf.open(QIODevice::WriteOnly));
+      QCOMPARE(bf.write(broken42Bytes), qint64(42));
+    }
+
+    MetadataReader::setParseDiagnosticProbeForTesting(
+        [&](const std::string &path) {
+          if (path == aggBrokenFlac.toStdString() ||
+              path == aggConcurrentFlac.toStdString()) {
+            MetadataReader::dispatchDebugMessageForTesting(
+                "FLAC::File::scan() -- Failed to read a block header");
+            MetadataReader::dispatchDebugMessageForTesting(
+                "FLAC::File::scan() -- Failed to read a block header");
+            MetadataReader::dispatchDebugMessageForTesting(
+                "FLAC::File::scan() -- FLAC stream corrupted");
+          }
+        });
+
+    // Simulate app restart before opening a second distinct workspace in the same test
+    ws.simulateAppRestartForTesting();
+
+    {
+      StderrCapture cap;
+      QVERIFY2(ws.registerAndOpenWorkspace(aggWsDir, err), qPrintable(err));
+      for (int i = 0; i < 4; ++i) {
+        QCOMPARE(ws.getWorkspaceFiles("").size(), 2);
+        const auto det = ws.getFileDetails("FB/agg_broken_42b.flac");
+        QCOMPARE(det.value("metadata").toMap().value("metadataParseFailed").toBool(), true);
+        QVERIFY(ws.verifyWorkspaceIntegrity().isEmpty());
+      }
+      ws.simulateAppRestartForTesting();
+      QVERIFY2(ws.openWorkspace(aggWsDir, err), qPrintable(err));
+      QCOMPARE(ws.getFileDetails("FB/agg_broken_42b.flac")
+                   .value("metadata").toMap().value("metadataParseFailed").toBool(),
+               true);
+      capturedStderr = cap.finish();
+    }
+    QVERIFY(!capturedStderr.contains("TagLib"));
+
+    LogService::instance().flush();
+    {
+      LogFilter f;
+      f.limit = 500;
+      const auto evs = LogService::instance().queryLogs(f);
+      int aggCount = 0;
+      int aggValidCount = 0;
+      for (const auto &ev : evs) {
+        if (ev.errorCode == ErrorCode::MetadataTagLibDiagnostic) {
+          if (ev.target == aggBrokenFlac.toStdString()) {
+            ++aggCount;
+            QCOMPARE(ev.status, std::string("Warning"));
+            const QJsonObject det =
+                QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+            QVERIFY(det.value("total_count").toInt() >= 3);
+            QVERIFY(det.value("diagnostics").toArray().size() >= 2);
+            QCOMPARE(det.value("file_path").toString(), aggBrokenFlac);
+          } else if (ev.target == aggGoodFlac.toStdString()) {
+            ++aggValidCount;
+          }
+        }
+      }
+      QCOMPARE(aggCount, 1);
+      QCOMPARE(aggValidCount, 0);
+    }
+
+    // Extension gate: .bak copy must not emit diagnostics
+    const QString aggBak = aggWsDir + "/FB/agg_broken_42b.flac.bak";
+    {
+      QFile bakF(aggBak);
+      QVERIFY(bakF.open(QIODevice::WriteOnly));
+      QCOMPARE(bakF.write(broken42Bytes), qint64(42));
+    }
+    {
+      StderrCapture cap;
+      (void)ws.verifyWorkspaceIntegrity();
+      QCOMPARE(ws.getWorkspaceFiles("").size(), 3);
+      capturedStderr = cap.finish();
+    }
+    QVERIFY(!capturedStderr.contains("TagLib"));
+    QCOMPARE(countDiagLogsForTarget("agg_broken_42b.flac.bak"), 0);
+    QCOMPARE(countDiagLogsForTarget("agg_broken_42b.flac"), 1);
+
+    // Modifying file invalidates cache and emits exactly 1 more aggregated record
+    {
+      QFile bf(aggBrokenFlac);
+      QVERIFY(bf.open(QIODevice::Append));
+      bf.write("EXTRA_TRUNCATED", 15);
+    }
+    {
+      StderrCapture cap;
+      (void)ws.verifyWorkspaceIntegrity();
+      QVERIFY(ws.verifyWorkspaceIntegrity().isEmpty());
+      capturedStderr = cap.finish();
+    }
+    QVERIFY(!capturedStderr.contains("TagLib"));
+    QCOMPARE(countDiagLogsForTarget("agg_broken_42b.flac"), 2);
+
+    // Thread-local concurrent isolation
+    {
+      StderrCapture cap;
+      TrackMetadata mBroken, mGood;
+      std::thread t1([&]() { mBroken = MetadataReader::parseTags(aggConcurrentFlac.toStdString()); });
+      std::thread t2([&]() { mGood = MetadataReader::parseTags(aggGoodFlac.toStdString()); });
+      t1.join();
+      t2.join();
+      capturedStderr = cap.finish();
+      QVERIFY(mBroken.metadataParseFailed);
+      QVERIFY(!mGood.metadataParseFailed);
+      QCOMPARE(QString::fromStdString(mGood.title), QString("Valid Track A"));
+    }
+    QVERIFY(!capturedStderr.contains("TagLib"));
+    QCOMPARE(countDiagLogsForTarget("concurrent_agg_broken.flac"), 1);
+    QCOMPARE(countDiagLogsForTarget("agg_valid.flac"), 0);
+
+    QVERIFY(ws.unregisterWorkspaceFromUi(aggWsDir));
+  }
 }
 
 void TestWorkspaceV381::testWatcherCoalescingOnBulkExternalDelete() {
@@ -1984,20 +2148,35 @@ void TestWorkspaceV381::testWatcherCoalescingOnBulkExternalDelete() {
             QFile::exists(goodFlac));
   }
 
-  QByteArray broken42Bytes;
-  {
-    QFile f(goodFlac);
-    QVERIFY(f.open(QIODevice::ReadOnly));
-    broken42Bytes = f.read(42);
-    QCOMPARE(broken42Bytes.size(), 42);
-    broken42Bytes[4] = static_cast<char>(static_cast<unsigned char>(broken42Bytes[4]) & 0x7F);
-  }
+  static constexpr uint8_t kBroken42Raw[42] = {
+      'f', 'L', 'a', 'C',
+      0x00, 0x00, 0x00, 0x22, // isLastBlock=0, type=STREAMINFO(0), length=34
+      0x10, 0x00, 0x10, 0x00, // min/max block size = 4096
+      0x00, 0x00, 0x00,       // min frame size = 0
+      0x00, 0x00, 0x00,       // max frame size = 0
+      0x17, 0x70, 0x03, 0x70, // 96000 Hz, 2 ch, 24-bit
+      0x00, 0x00, 0x25, 0x80, // total samples = 9600
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+  };
+  const QByteArray broken42Bytes(reinterpret_cast<const char *>(kBroken42Raw),
+                                 sizeof(kBroken42Raw));
   const QString brokenFlac = wsDir + "/keep_broken_42b.flac";
   {
     QFile bf(brokenFlac);
     QVERIFY(bf.open(QIODevice::WriteOnly));
     QCOMPARE(bf.write(broken42Bytes), qint64(42));
   }
+
+  struct ProbeGuard {
+    ~ProbeGuard() { MetadataReader::setParseDiagnosticProbeForTesting({}); }
+  } probeGuard;
+  MetadataReader::setParseDiagnosticProbeForTesting([&](const std::string &path) {
+    if (path == brokenFlac.toStdString()) {
+      MetadataReader::dispatchDebugMessageForTesting(
+          "FLAC::File::scan() -- Failed to read a block header");
+    }
+  });
 
   QStringList bulkPaths;
   for (int i = 0; i < 48; ++i) {

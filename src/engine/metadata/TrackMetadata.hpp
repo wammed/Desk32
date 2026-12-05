@@ -91,6 +91,14 @@ public:
     /// Register a sink to receive aggregated TagLib diagnostics captured during parseTags().
     static void setDiagnosticCallback(DiagnosticCallback cb);
 
+    /// Test-only: dispatch a message directly through Desk32's TagLib DebugListener singleton.
+    static void dispatchDebugMessageForTesting(const std::string& msg);
+
+    /// Test-only: register an optional per-parseTags() probe invoked inside DiagnosticCollectorScope
+    /// so aggregation/suppression/caching tests remain deterministic even when system TagLib is
+    /// compiled with NDEBUG and TRACE_IN_RELEASE=OFF.
+    static void setParseDiagnosticProbeForTesting(std::function<void(const std::string&)> probe);
+
     /// Read audio metadata read-only via TagLib while strictly discarding/ignoring artwork chunks (SYS-08).
     /// Note: dummyTitle/dummyArtist are honored ONLY for synthetic non-existent test paths starting with "/path/to/".
     static TrackMetadata parseTags(const std::string& path,

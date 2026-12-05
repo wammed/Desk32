@@ -23,19 +23,36 @@
 
 ---
 
-## Technical Stack
+## Technical Stack & Build Requirements
 
 - **Language:** C++20
-- **GUI Framework:** Qt 6 (Qt Quick / QML / Scene Graph)
-- **Audio Backends:** PipeWire (Standard / Top Priority) / JACK (Early Priority) / ALSA direct (Subsequent)
+- **GUI Framework:** Qt 6 (≥ 6.4; `Core`, `Gui`, `Qml`, `Quick`, `QuickControls2`, `LinguistTools`, `Sql`, and `Test` for unit tests)
+- **Metadata Library:** TagLib (≥ 2.0; enforced at CMake configure time via `pkg-config`)
+- **Audio Backends & DSP:** PipeWire (`libpipewire-0.3`), JACK (`jack`), ALSA (`alsa-lib`), libsoxr (`soxr`), FFmpeg (`libavcodec`, `libavformat`, `libavutil`, `libswresample`)
+- **Storage & Graphics:** SQLite 3, Vulkan (headers + ICD loader), OpenGL fallback
 - **Build System:** CMake (≥ 3.22) & Ninja
-- **Target OS:** Linux (X11 / Wayland) — Baseline: CachyOS + COSMIC Desktop Environment
+- **Target OS:** Linux (X11 / Wayland)
+
+---
+
+## Verified Environments & Verification Scope (Draft)
+
+- **Hardware-Verified Environment (Baseline):**
+  - OS / DE: **CachyOS + COSMIC Desktop Environment (Wayland)**
+  - Audio Routing: **PipeWire 192 kHz**, **Steinberg UR22** (USB Audio)
+- **CI-Verified Environments (Build + CTest):**
+  - **Ubuntu (`ubuntu-latest`)** — Release, Debug, ASan+LSan, UBSan, TSan
+  - **Fedora (`fedora:latest` container)** — Release build + CTest
+  - **Arch Linux (`archlinux:latest` container)** — Release build + CTest
+  *(Exact OS, Qt, TagLib, and FFmpeg versions for each run are recorded in the GitHub Actions CI job logs.)*
+- **Scope Disclaimer for Other Environments:**
+  - For CI environments and any Linux environment other than the hardware-verified baseline above, verification covers **source build and automated unit tests (CTest) only**. Live audio routing (real PipeWire/JACK graphs, hardware DAC output, sample-rate switching, etc.) is **unverified** on those environments.
 
 ---
 
 ## Building from Source
 
-Desk32 is distributed strictly as source code. Dependencies must be installed via your Linux distribution's package manager.
+Desk32 is distributed strictly as source code. Dependencies must be installed via your Linux distribution's package manager (requiring **Qt ≥ 6.4**, **TagLib ≥ 2.0**, and **CMake ≥ 3.22**).
 
 ### Prerequisites (Arch Linux / CachyOS)
 
@@ -44,7 +61,12 @@ sudo pacman -S --needed base-devel cmake ninja pkgconf qt6-base qt6-declarative 
     pipewire jack2 alsa-lib sqlite flac libvorbis opus ffmpeg libsoxr taglib vulkan-headers vulkan-icd-loader
 ```
 
-> **Note:** Metadata tagging and discovery require `taglib` together with `pkgconf` (which provides the `pkg-config` module metadata during CMake configuration).
+### Prerequisites (Ubuntu 26.04+ / Fedora 44+)
+
+- **Ubuntu (26.04+ with TagLib ≥ 2.0):** `build-essential cmake ninja-build pkg-config qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools libgl1-mesa-dev libasound2-dev pipewire libpipewire-0.3-dev libjack-jackd2-dev libsoxr-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libtag-dev ffmpeg`
+- **Fedora (44+ with TagLib ≥ 2.0):** `gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qttools-devel mesa-libGL-devel alsa-lib-devel pipewire pipewire-devel pipewire-jack-audio-connection-kit-devel soxr-devel sqlite-devel ffmpeg-free ffmpeg-free-devel taglib-devel vulkan-headers vulkan-loader-devel`
+
+> **Note:** Metadata tagging and discovery require TagLib **2.0 or newer** together with `pkgconf` / `pkg-config` (which provides the `taglib` module metadata during CMake configuration). Older TagLib 1.x packages will fail at CMake configure time.
 
 ### Build & Test
 

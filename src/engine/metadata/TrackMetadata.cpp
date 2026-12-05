@@ -1,5 +1,6 @@
 #include "TrackMetadata.hpp"
 
+#include <taglib/taglib.h>
 #include <taglib/fileref.h>
 #include <taglib/tfilestream.h>
 #include <taglib/tpropertymap.h>
@@ -16,6 +17,8 @@
 #include <taglib/wavpackfile.h>
 #include <taglib/wavpackproperties.h>
 #include <taglib/tdebuglistener.h>
+
+static_assert(TAGLIB_MAJOR_VERSION >= 2, "Desk32 requires TagLib >= 2.0");
 
 #include <algorithm>
 #include <cctype>
@@ -161,11 +164,15 @@ public:
     }
 };
 
+Desk32TagLibDebugListener& getDebugListenerSingleton() {
+    static Desk32TagLibDebugListener s_listener;
+    return s_listener;
+}
+
 void ensureDebugListenerInstalled() {
     static std::once_flag s_once;
-    static Desk32TagLibDebugListener s_listener;
     std::call_once(s_once, []() {
-        TagLib::setDebugListener(&s_listener);
+        TagLib::setDebugListener(&getDebugListenerSingleton());
     });
 }
 
@@ -188,6 +195,19 @@ struct DiagnosticCollectorScope {
 
 std::mutex g_diagnosticCallbackMutex;
 MetadataReader::DiagnosticCallback g_diagnosticCallback;
+std::mutex g_parseDiagnosticProbeMutex;
+std::function<void(const std::string&)> g_parseDiagnosticProbeForTesting;
+
+void invokeParseDiagnosticProbeIfSet(const std::string& path) {
+    std::function<void(const std::string&)> probeCopy;
+    {
+        std::lock_guard<std::mutex> lock(g_parseDiagnosticProbeMutex);
+        probeCopy = g_parseDiagnosticProbeForTesting;
+    }
+    if (probeCopy) {
+        probeCopy(path);
+    }
+}
 
 void emitDiagnosticReportIfAny(const std::string& path,
                                const ActiveDiagnosticCollector& collector) {
@@ -215,6 +235,16 @@ void emitDiagnosticReportIfAny(const std::string& path,
 void MetadataReader::setDiagnosticCallback(DiagnosticCallback cb) {
     std::lock_guard<std::mutex> lock(g_diagnosticCallbackMutex);
     g_diagnosticCallback = std::move(cb);
+}
+
+void MetadataReader::dispatchDebugMessageForTesting(const std::string& msg) {
+    ensureDebugListenerInstalled();
+    getDebugListenerSingleton().printMessage(TagLib::String(msg, TagLib::String::UTF8));
+}
+
+void MetadataReader::setParseDiagnosticProbeForTesting(std::function<void(const std::string&)> probe) {
+    std::lock_guard<std::mutex> lock(g_parseDiagnosticProbeMutex);
+    g_parseDiagnosticProbeForTesting = std::move(probe);
 }
 
 std::map<std::string, std::string> TrackMetadata::canonicalTagMap() const {
@@ -287,6 +317,7 @@ TrackMetadata MetadataReader::parseTags(const std::string& path,
     }
 
     DiagnosticCollectorScope diagScope;
+    invokeParseDiagnosticProbeIfSet(path);
 
     // Strictly open READ-ONLY per SYS-08 (Specification §2.5).
     TagLib::FileStream stream(path.c_str(), /*openReadOnly=*/true);
