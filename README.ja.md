@@ -26,7 +26,7 @@
 ## 技術スタックとビルド要件
 
 - **開発言語:** C++20
-- **GUIフレームワーク:** Qt 6（≥ 6.4、`Core` / `Gui` / `Qml` / `Quick` / `QuickControls2` / `LinguistTools` / `Sql`、テスト用に `Test`）
+- **GUIフレームワーク:** Qt 6（≥ 6.8、`Core` / `Gui` / `Qml` / `Quick` / `QuickControls2` / `LinguistTools` / `Sql`、テスト用に `Test`）
 - **メタデータライブラリ:** TagLib（≥ 2.0、CMake の `pkg-config` で構成時に下限検証）
 - **音声バックエンド・DSP:** PipeWire（`libpipewire-0.3`）/ JACK（`jack`）/ ALSA（`alsa-lib`）/ libsoxr（`soxr`）/ FFmpeg（`libavcodec`, `libavformat`, `libavutil`, `libswresample`）
 - **ストレージ・描画:** SQLite 3、Vulkan（headers + ICD loader）、OpenGL フォールバック
@@ -52,7 +52,7 @@
 
 ## ソースコードからのビルド
 
-Desk32 はソースコード公開のみで配布されます。依存ライブラリは各自のディストリビューションのパッケージマネージャから導入してください（**Qt 6.4 以上**・**TagLib 2.0 以上**・**CMake 3.22 以上**が必須です）。
+Desk32 はソースコード公開のみで配布されます。依存ライブラリは各自のディストリビューションのパッケージマネージャから導入してください（**Qt 6.8 以上**・**TagLib 2.0 以上**・**CMake 3.22 以上**が必須です）。
 
 ### 前提パッケージの導入 (Arch Linux / CachyOS)
 

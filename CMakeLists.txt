@@ -52,8 +52,8 @@ add_compile_definitions(
     DESK32_APP_VERSION="${PROJECT_VERSION}"
 )
 
-# Find Qt 6 Packages (Requires Qt 6.4+ and rolling Linux)
-find_package(Qt6 6.4 REQUIRED COMPONENTS
+# Find Qt 6 Packages (Requires Qt 6.8+ and rolling Linux)
+find_package(Qt6 6.8 REQUIRED COMPONENTS
     Core
     Gui
     Qml
@@ -98,7 +98,7 @@ if(NOT TAGLIB_FOUND)
 endif()
 message(STATUS "Found TagLib: ${TAGLIB_VERSION} (libraries: ${TAGLIB_LIBRARIES})")
 
-qt_standard_project_setup(REQUIRES 6.4)
+qt_standard_project_setup(REQUIRES 6.8)
 
 # Primary Desk32 Executable
 qt_add_executable(desk32

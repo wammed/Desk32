@@ -26,7 +26,7 @@
 ## Technical Stack & Build Requirements
 
 - **Language:** C++20
-- **GUI Framework:** Qt 6 (≥ 6.4; `Core`, `Gui`, `Qml`, `Quick`, `QuickControls2`, `LinguistTools`, `Sql`, and `Test` for unit tests)
+- **GUI Framework:** Qt 6 (≥ 6.8; `Core`, `Gui`, `Qml`, `Quick`, `QuickControls2`, `LinguistTools`, `Sql`, and `Test` for unit tests)
 - **Metadata Library:** TagLib (≥ 2.0; enforced at CMake configure time via `pkg-config`)
 - **Audio Backends & DSP:** PipeWire (`libpipewire-0.3`), JACK (`jack`), ALSA (`alsa-lib`), libsoxr (`soxr`), FFmpeg (`libavcodec`, `libavformat`, `libavutil`, `libswresample`)
 - **Storage & Graphics:** SQLite 3, Vulkan (headers + ICD loader), OpenGL fallback
@@ -52,7 +52,7 @@
 
 ## Building from Source
 
-Desk32 is distributed strictly as source code. Dependencies must be installed via your Linux distribution's package manager (requiring **Qt ≥ 6.4**, **TagLib ≥ 2.0**, and **CMake ≥ 3.22**).
+Desk32 is distributed strictly as source code. Dependencies must be installed via your Linux distribution's package manager (requiring **Qt ≥ 6.8**, **TagLib ≥ 2.0**, and **CMake ≥ 3.22**).
 
 ### Prerequisites (Arch Linux / CachyOS)
 
