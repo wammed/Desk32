@@ -2,6 +2,7 @@
 #include "core/log/LogErrorCodes.hpp"
 #include "core/log/LogService.hpp"
 #include "engine/decoder/FFmpegAudioDecoder.hpp"
+#include "engine/metadata/MetadataLogBridge.hpp"
 #include "engine/session/FolderSession.hpp"
 
 #include <QCoreApplication>
@@ -189,8 +190,12 @@ QVariantMap metadataToVariantMap(const metadata::TrackMetadata &m) {
       QString::fromStdString(m.provenanceOriginalSha256);
   v["provenanceMarker"] = QString::fromStdString(m.provenanceMarker);
 
+  v["metadataParseFailed"] = m.metadataParseFailed;
+
   QString provSummary;
-  if (!m.provenanceEmbedSupported) {
+  if (m.metadataParseFailed) {
+    provSummary = QStringLiteral("Metadata unavailable (parse failed)");
+  } else if (!m.provenanceEmbedSupported) {
     provSummary = QStringLiteral("Log only (format cannot embed metadata)");
   } else if (!m.hasProvenance) {
     provSummary = QStringLiteral("No provenance (external placement)");
@@ -201,6 +206,113 @@ QVariantMap metadataToVariantMap(const metadata::TrackMetadata &m) {
   }
   v["provenanceStatusText"] = provSummary;
   return v;
+}
+
+QJsonObject trackMetadataToJson(const metadata::TrackMetadata &m) {
+  QJsonObject o;
+  if (!m.title.empty()) o.insert(QStringLiteral("title"), QString::fromStdString(m.title));
+  if (!m.artist.empty()) o.insert(QStringLiteral("artist"), QString::fromStdString(m.artist));
+  if (!m.album.empty()) o.insert(QStringLiteral("album"), QString::fromStdString(m.album));
+  if (!m.albumArtist.empty()) o.insert(QStringLiteral("album_artist"), QString::fromStdString(m.albumArtist));
+  if (m.trackNumber != 0) o.insert(QStringLiteral("track_number"), m.trackNumber);
+  if (m.totalTracks != 0) o.insert(QStringLiteral("total_tracks"), m.totalTracks);
+  if (m.discNumber != 0) o.insert(QStringLiteral("disc_number"), m.discNumber);
+  if (m.totalDiscs != 0) o.insert(QStringLiteral("total_discs"), m.totalDiscs);
+  if (!m.dateOrYear.empty()) o.insert(QStringLiteral("date_or_year"), QString::fromStdString(m.dateOrYear));
+  if (!m.genre.empty()) o.insert(QStringLiteral("genre"), QString::fromStdString(m.genre));
+  if (!m.composer.empty()) o.insert(QStringLiteral("composer"), QString::fromStdString(m.composer));
+  if (!m.conductor.empty()) o.insert(QStringLiteral("conductor"), QString::fromStdString(m.conductor));
+  if (!m.performer.empty()) o.insert(QStringLiteral("performer"), QString::fromStdString(m.performer));
+  if (!m.arranger.empty()) o.insert(QStringLiteral("arranger"), QString::fromStdString(m.arranger));
+  if (!m.label.empty()) o.insert(QStringLiteral("label"), QString::fromStdString(m.label));
+  if (!m.publisher.empty()) o.insert(QStringLiteral("publisher"), QString::fromStdString(m.publisher));
+  if (!m.catalogNumber.empty()) o.insert(QStringLiteral("catalog_number"), QString::fromStdString(m.catalogNumber));
+  if (!m.isrc.empty()) o.insert(QStringLiteral("isrc"), QString::fromStdString(m.isrc));
+  if (!m.comment.empty()) o.insert(QStringLiteral("comment"), QString::fromStdString(m.comment));
+  if (!m.extraTags.empty()) {
+    QJsonObject extraObj;
+    for (const auto &[k, vals] : m.extraTags) {
+      QJsonArray arr;
+      for (const auto &val : vals) {
+        arr.append(QString::fromStdString(val));
+      }
+      extraObj.insert(QString::fromStdString(k), arr);
+    }
+    o.insert(QStringLiteral("extra_tags"), extraObj);
+  }
+  if (m.hasProvenance) o.insert(QStringLiteral("has_provenance"), true);
+  if (m.provenanceValid) o.insert(QStringLiteral("provenance_valid"), true);
+  if (m.provenanceCorrupt) o.insert(QStringLiteral("provenance_corrupt"), true);
+  if (m.provenanceEmbedSupported) o.insert(QStringLiteral("provenance_embed_supported"), true);
+  if (!m.provenanceOriginalPath.empty()) o.insert(QStringLiteral("provenance_orig_path"), QString::fromStdString(m.provenanceOriginalPath));
+  if (!m.provenanceCopyTimestamp.empty()) o.insert(QStringLiteral("provenance_copy_time"), QString::fromStdString(m.provenanceCopyTimestamp));
+  if (!m.provenanceOriginalSha256.empty()) o.insert(QStringLiteral("provenance_orig_sha256"), QString::fromStdString(m.provenanceOriginalSha256));
+  if (!m.provenanceMarker.empty()) o.insert(QStringLiteral("provenance_marker"), QString::fromStdString(m.provenanceMarker));
+  if (m.sampleRate > 0.0) o.insert(QStringLiteral("sample_rate"), m.sampleRate);
+  if (m.channels > 0) o.insert(QStringLiteral("channels"), static_cast<qint64>(m.channels));
+  if (m.bitDepth > 0) o.insert(QStringLiteral("bit_depth"), static_cast<qint64>(m.bitDepth));
+  if (m.durationSeconds > 0.0) o.insert(QStringLiteral("duration_seconds"), m.durationSeconds);
+  if (m.totalFrames > 0) o.insert(QStringLiteral("total_frames"), static_cast<qint64>(m.totalFrames));
+  if (!m.codecName.empty()) o.insert(QStringLiteral("codec_name"), QString::fromStdString(m.codecName));
+  if (m.metadataParseFailed) o.insert(QStringLiteral("metadata_parse_failed"), true);
+  return o;
+}
+
+metadata::TrackMetadata trackMetadataFromJson(const QJsonObject &o) {
+  metadata::TrackMetadata m;
+  m.title = o.value(QStringLiteral("title")).toString().toStdString();
+  m.artist = o.value(QStringLiteral("artist")).toString().toStdString();
+  m.album = o.value(QStringLiteral("album")).toString().toStdString();
+  m.albumArtist = o.value(QStringLiteral("album_artist")).toString().toStdString();
+  m.trackNumber = o.value(QStringLiteral("track_number")).toInt(0);
+  m.totalTracks = o.value(QStringLiteral("total_tracks")).toInt(0);
+  m.discNumber = o.value(QStringLiteral("disc_number")).toInt(0);
+  m.totalDiscs = o.value(QStringLiteral("total_discs")).toInt(0);
+  m.dateOrYear = o.value(QStringLiteral("date_or_year")).toString().toStdString();
+  m.genre = o.value(QStringLiteral("genre")).toString().toStdString();
+  m.composer = o.value(QStringLiteral("composer")).toString().toStdString();
+  m.conductor = o.value(QStringLiteral("conductor")).toString().toStdString();
+  m.performer = o.value(QStringLiteral("performer")).toString().toStdString();
+  m.arranger = o.value(QStringLiteral("arranger")).toString().toStdString();
+  m.label = o.value(QStringLiteral("label")).toString().toStdString();
+  m.publisher = o.value(QStringLiteral("publisher")).toString().toStdString();
+  m.catalogNumber = o.value(QStringLiteral("catalog_number")).toString().toStdString();
+  m.isrc = o.value(QStringLiteral("isrc")).toString().toStdString();
+  m.comment = o.value(QStringLiteral("comment")).toString().toStdString();
+  const QJsonObject extraObj = o.value(QStringLiteral("extra_tags")).toObject();
+  for (auto it = extraObj.begin(); it != extraObj.end(); ++it) {
+    std::vector<std::string> vals;
+    const QJsonArray arr = it.value().toArray();
+    for (const QJsonValue &v : arr) {
+      vals.push_back(v.toString().toStdString());
+    }
+    if (!vals.empty()) {
+      m.extraTags[it.key().toStdString()] = std::move(vals);
+    }
+  }
+  m.hasProvenance = o.value(QStringLiteral("has_provenance")).toBool(false);
+  m.provenanceValid = o.value(QStringLiteral("provenance_valid")).toBool(false);
+  m.provenanceCorrupt = o.value(QStringLiteral("provenance_corrupt")).toBool(false);
+  m.provenanceEmbedSupported = o.value(QStringLiteral("provenance_embed_supported")).toBool(false);
+  m.provenanceOriginalPath = o.value(QStringLiteral("provenance_orig_path")).toString().toStdString();
+  m.provenanceCopyTimestamp = o.value(QStringLiteral("provenance_copy_time")).toString().toStdString();
+  m.provenanceOriginalSha256 = o.value(QStringLiteral("provenance_orig_sha256")).toString().toStdString();
+  m.provenanceMarker = o.value(QStringLiteral("provenance_marker")).toString().toStdString();
+  m.sampleRate = o.value(QStringLiteral("sample_rate")).toDouble(0.0);
+  m.channels = static_cast<uint32_t>(std::max<qint64>(0, o.value(QStringLiteral("channels")).toInteger(0)));
+  m.bitDepth = static_cast<uint32_t>(std::max<qint64>(0, o.value(QStringLiteral("bit_depth")).toInteger(0)));
+  m.durationSeconds = o.value(QStringLiteral("duration_seconds")).toDouble(0.0);
+  m.totalFrames = static_cast<uint64_t>(std::max<qint64>(0, o.value(QStringLiteral("total_frames")).toInteger(0)));
+  m.codecName = o.value(QStringLiteral("codec_name")).toString().toStdString();
+  m.metadataParseFailed = o.value(QStringLiteral("metadata_parse_failed")).toBool(false);
+  return m;
+}
+
+bool stateIndexMatchesFile(const StateIndexEntry &cached, qint64 size,
+                           qint64 mtimeNs, const QString &sha256) {
+  return cached.hasMetadataCache && cached.size == size &&
+         cached.mtimeNs == mtimeNs && !cached.sha256.isEmpty() &&
+         cached.sha256 == sha256;
 }
 
 bool removeEmptyParentDirsUpTo(const QString &rootCanonical,
@@ -234,32 +346,88 @@ WorkspaceManager &WorkspaceManager::instance() {
   return s_instance;
 }
 
-WorkspaceManager::WorkspaceManager(QObject *parent) : QObject(parent) {
+WorkspaceManager::WorkspaceManager(QObject *parent)
+    : QObject(parent), m_watcherDebounceTimer(this) {
+  metadata::installMetadataTagLibLogBridge();
+  m_watcherDebounceTimer.setSingleShot(true);
+  m_watcherDebounceTimer.setInterval(120);
+  connect(&m_watcherDebounceTimer, &QTimer::timeout, this, [this]() {
+    if (!hasOpenWorkspace() || handleMissingOpenWorkspaceRootIfNeeded()) {
+      return;
+    }
+    if (m_watcherVerifyPending.exchange(true, std::memory_order_acq_rel)) {
+      m_watcherDebounceTimer.start();
+      return;
+    }
+    postToWorkerThread([this]() {
+      struct ResetPending {
+        std::atomic<bool> &flag;
+        ~ResetPending() { flag.store(false, std::memory_order_release); }
+      } guard{m_watcherVerifyPending};
+      if (!hasOpenWorkspace()) {
+        return;
+      }
+      m_watcherVerificationCount.fetch_add(1, std::memory_order_acq_rel);
+      QStringList messages;
+      std::vector<WorkspaceFileEntry> current;
+      scanCurrentWorkspaceLocked(current, true);
+      detectExternalChangesAgainstIndexLocked(current, messages);
+      saveStateIndexLocked(current);
+      refreshWatcherLocked();
+    });
+  });
+
+  auto isInternalDesk32Path = [](const QString &openWs,
+                                 const QString &candidate) {
+    const QString cleanCand = QDir::cleanPath(candidate);
+    const QString desk32Dir = openWs + QStringLiteral("/.desk32");
+    return isSameOrSubpath(cleanCand, desk32Dir);
+  };
+
   m_watcher = std::make_unique<QFileSystemWatcher>(this);
   connect(m_watcher.get(), &QFileSystemWatcher::fileChanged, this,
-          [this](const QString &path) {
-            Q_UNUSED(path);
+          [this, isInternalDesk32Path](const QString &path) {
             if (handleMissingOpenWorkspaceRootIfNeeded())
               return;
-            const QStringList msgs = verifyWorkspaceIntegrity();
-            Q_UNUSED(msgs);
+            const QString openWs = openWorkspacePath();
+            if (openWs.isEmpty() || isInternalDesk32Path(openWs, path)) {
+              return;
+            }
+            scheduleWatcherVerification();
           });
   connect(m_watcher.get(), &QFileSystemWatcher::directoryChanged, this,
-          [this](const QString &path) {
+          [this, isInternalDesk32Path](const QString &path) {
             if (handleMissingOpenWorkspaceRootIfNeeded())
               return;
             const QString openWs = openWorkspacePath();
             if (openWs.isEmpty())
               return;
             const QString cleanChanged = QDir::cleanPath(path);
-            if (!isSameOrSubpath(cleanChanged, openWs)) {
-              return; // Sibling change in parent dir; open workspace root still
-                      // exists
+            if (!isSameOrSubpath(cleanChanged, openWs) ||
+                isInternalDesk32Path(openWs, cleanChanged)) {
+              return; // Sibling change in parent dir or internal .desk32 write
             }
-            const QStringList msgs = verifyWorkspaceIntegrity();
-            Q_UNUSED(msgs);
+            scheduleWatcherVerification();
           });
   startWorkerThread();
+}
+
+void WorkspaceManager::scheduleWatcherVerification() {
+  if (!hasOpenWorkspace()) {
+    return;
+  }
+  if (QThread::currentThread() == this->thread()) {
+    m_watcherDebounceTimer.start();
+  } else {
+    QMetaObject::invokeMethod(
+        this,
+        [this]() {
+          if (hasOpenWorkspace()) {
+            m_watcherDebounceTimer.start();
+          }
+        },
+        Qt::QueuedConnection);
+  }
 }
 
 WorkspaceManager::~WorkspaceManager() {
@@ -445,6 +613,8 @@ void WorkspaceManager::resetForTesting() {
     m_externalChangeDetails.clear();
     m_logOnlyProvenanceRelPaths.clear();
     m_externallyAddedRelPaths.clear();
+    m_metadataCache.clear();
+    m_watcherVerificationCount.store(0, std::memory_order_release);
     m_faultCallback = nullptr;
     m_stopPlaybackCallback = nullptr;
     m_metadataReloadCallback = nullptr;
@@ -468,6 +638,8 @@ void WorkspaceManager::simulateAppRestartForTesting() {
     m_externalChangeDetails.clear();
     m_logOnlyProvenanceRelPaths.clear();
     m_externallyAddedRelPaths.clear();
+    m_metadataCache.clear();
+    m_watcherVerificationCount.store(0, std::memory_order_release);
   }
   emit workspaceStateChanged();
 }
@@ -492,7 +664,7 @@ void WorkspaceManager::refreshIndexAfterInternalWrite() {
     return;
   runOnWorkerThread([this]() {
     std::vector<WorkspaceFileEntry> current;
-    scanCurrentWorkspaceLocked(current, false);
+    scanCurrentWorkspaceLocked(current, true);
     saveStateIndexLocked(current);
     refreshWatcherLocked();
   });
@@ -1241,6 +1413,7 @@ bool WorkspaceManager::openWorkspace(const QString &dirPath,
     m_readOnlyMode = false;
     m_externalChangeDetails.clear();
     m_externalModificationCount = 0;
+    m_metadataCache.clear();
 
     regIt->lastUsedUtc = utcIsoNow();
     saveRegisteredWorkspacesLocked(registered);
@@ -1266,7 +1439,7 @@ bool WorkspaceManager::openWorkspace(const QString &dirPath,
     }
     QStringList changes;
     std::vector<WorkspaceFileEntry> current;
-    scanCurrentWorkspaceLocked(current, false);
+    scanCurrentWorkspaceLocked(current, true);
     detectExternalChangesAgainstIndexLocked(current, changes);
     saveStateIndexLocked(current);
     refreshWatcherLocked();
@@ -1344,6 +1517,7 @@ void WorkspaceManager::clearWatcherPaths() {
   if (!m_watcher)
     return;
   auto clearWatcher = [this]() {
+    m_watcherDebounceTimer.stop();
     if (!m_watcher)
       return;
     const QStringList files = m_watcher->files();
@@ -1378,6 +1552,7 @@ void WorkspaceManager::releaseOpenWorkspaceStateLocked(
   m_externalChangeDetails.clear();
   m_logOnlyProvenanceRelPaths.clear();
   m_externallyAddedRelPaths.clear();
+  m_metadataCache.clear();
 }
 
 bool WorkspaceManager::handleMissingOpenWorkspaceRootIfNeeded() {
@@ -1628,10 +1803,52 @@ TrackOrigin WorkspaceManager::classifyTrackOrigin(
     return TrackOrigin::OutsideWorkspace;
   }
 
+  std::map<QString, StateIndexEntry> idx;
+  const bool hasIdx = loadStateIndexLocked(idx);
+
   metadata::TrackMetadata localMeta;
   const metadata::TrackMetadata *metaPtr = parsedMeta;
   if (!metaPtr) {
-    localMeta = metadata::MetadataReader::parseTags(absP.toStdString());
+    if (isSupportedAudioFileName(absP)) {
+      QString sha;
+      qint64 sz = 0;
+      qint64 mtimeNs = 0;
+      const bool hashed = computeFileSha256(absP, sha, &sz, &mtimeNs);
+      bool cacheHit = false;
+      if (hashed && hasIdx) {
+        const auto idxIt = idx.find(relP);
+        if (idxIt != idx.end() &&
+            stateIndexMatchesFile(idxIt->second, sz, mtimeNs, sha)) {
+          localMeta = idxIt->second.metadata;
+          cacheHit = true;
+        }
+      }
+      if (!cacheHit && hashed) {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        const auto memIt = m_metadataCache.find(relP);
+        if (memIt != m_metadataCache.end() &&
+            stateIndexMatchesFile(memIt->second, sz, mtimeNs, sha)) {
+          localMeta = memIt->second.metadata;
+          cacheHit = true;
+        }
+      }
+      if (!cacheHit) {
+        localMeta = metadata::MetadataReader::parseTags(absP.toStdString());
+        if (hashed) {
+          StateIndexEntry mc;
+          mc.sha256 = sha;
+          mc.size = sz;
+          mc.mtimeNs = mtimeNs;
+          mc.hasMetadataCache = true;
+          mc.metadataParseFailed = localMeta.metadataParseFailed;
+          mc.metadata = localMeta;
+          mc.logOnlyProvenance = localMeta.metadataParseFailed ||
+                                 !localMeta.provenanceEmbedSupported;
+          std::lock_guard<std::mutex> lock(m_stateMutex);
+          m_metadataCache[relP] = std::move(mc);
+        }
+      }
+    }
     metaPtr = &localMeta;
   }
 
@@ -1643,8 +1860,7 @@ TrackOrigin WorkspaceManager::classifyTrackOrigin(
     externallyAdded = (m_externallyAddedRelPaths.count(relP) > 0);
   }
 
-  std::map<QString, StateIndexEntry> idx;
-  if (loadStateIndexLocked(idx)) {
+  if (hasIdx) {
     const auto it = idx.find(relP);
     if (it == idx.end()) {
       externallyAdded = true;
@@ -1700,6 +1916,7 @@ void WorkspaceManager::scanCurrentWorkspaceLocked(
   QString wsRoot;
   std::set<QString> logOnlySnapshot;
   std::set<QString> extAddedSnapshot;
+  std::map<QString, StateIndexEntry> memCacheSnapshot;
   {
     std::lock_guard<std::mutex> lock(m_stateMutex);
     if (m_readOnlyMode || m_openWorkspacePath.isEmpty() || m_lockFd < 0)
@@ -1707,7 +1924,13 @@ void WorkspaceManager::scanCurrentWorkspaceLocked(
     wsRoot = m_openWorkspacePath;
     logOnlySnapshot = m_logOnlyProvenanceRelPaths;
     extAddedSnapshot = m_externallyAddedRelPaths;
+    memCacheSnapshot = m_metadataCache;
   }
+
+  std::map<QString, StateIndexEntry> prevIndex;
+  loadStateIndexLocked(prevIndex);
+  std::map<QString, StateIndexEntry> updatedMemCache;
+  bool memCacheDirty = false;
 
   std::function<void(const QString &, const QString &)> walk =
       [&](const QString &curDir, const QString &relPrefix) {
@@ -1747,12 +1970,57 @@ void WorkspaceManager::scanCurrentWorkspaceLocked(
             if (computeFileSha256(fullPath, entry.sha256)) {
               entry.logOnlyProvenance = (logOnlySnapshot.count(relPath) > 0);
               entry.externallyAdded = (extAddedSnapshot.count(relPath) > 0);
-              if (computeTags) {
-                entry.metadata =
-                    metadata::MetadataReader::parseTags(fullPath.toStdString());
-                if (!entry.metadata.provenanceEmbedSupported) {
-                  entry.logOnlyProvenance = true;
+              if (isSupportedAudioFileName(name)) {
+                const StateIndexEntry *cached = nullptr;
+                const auto prevIt = prevIndex.find(relPath);
+                if (prevIt != prevIndex.end() &&
+                    stateIndexMatchesFile(prevIt->second, entry.size,
+                                          entry.mtimeNs, entry.sha256)) {
+                  cached = &prevIt->second;
+                } else {
+                  const auto memIt = memCacheSnapshot.find(relPath);
+                  if (memIt != memCacheSnapshot.end() &&
+                      stateIndexMatchesFile(memIt->second, entry.size,
+                                            entry.mtimeNs, entry.sha256)) {
+                    cached = &memIt->second;
+                  }
                 }
+
+                if (cached) {
+                  entry.hasMetadataCache = true;
+                  entry.metadataParseFailed = cached->metadataParseFailed;
+                  entry.metadata = cached->metadata;
+                  if (entry.metadataParseFailed ||
+                      !entry.metadata.provenanceEmbedSupported) {
+                    entry.logOnlyProvenance = true;
+                  }
+                  updatedMemCache[relPath] = *cached;
+                } else if (computeTags) {
+                  entry.metadata = metadata::MetadataReader::parseTags(
+                      fullPath.toStdString());
+                  entry.hasMetadataCache = true;
+                  entry.metadataParseFailed = entry.metadata.metadataParseFailed;
+                  if (entry.metadataParseFailed ||
+                      !entry.metadata.provenanceEmbedSupported) {
+                    entry.logOnlyProvenance = true;
+                  }
+                  StateIndexEntry mc;
+                  mc.sha256 = entry.sha256;
+                  mc.size = entry.size;
+                  mc.mtimeNs = entry.mtimeNs;
+                  mc.logOnlyProvenance = entry.logOnlyProvenance;
+                  mc.externallyAdded = entry.externallyAdded;
+                  mc.hasMetadataCache = true;
+                  mc.metadataParseFailed = entry.metadataParseFailed;
+                  mc.metadata = entry.metadata;
+                  updatedMemCache[relPath] = std::move(mc);
+                  memCacheDirty = true;
+                }
+              } else {
+                // Non-audio extensions (e.g. .bak, .txt) are never passed to TagLib.
+                entry.hasMetadataCache = false;
+                entry.metadataParseFailed = false;
+                entry.logOnlyProvenance = true;
               }
               outEntries.push_back(std::move(entry));
             }
@@ -1761,6 +2029,13 @@ void WorkspaceManager::scanCurrentWorkspaceLocked(
       };
 
   walk(wsRoot, QString());
+
+  if (memCacheDirty || updatedMemCache.size() != memCacheSnapshot.size()) {
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    if (!m_readOnlyMode && m_openWorkspacePath == wsRoot && m_lockFd >= 0) {
+      m_metadataCache = std::move(updatedMemCache);
+    }
+  }
 }
 
 void WorkspaceManager::refreshWatcherLocked() {
@@ -1884,12 +2159,32 @@ bool WorkspaceManager::loadStateIndexLocked(
     const QString rp = o.value(QStringLiteral("relative_path")).toString();
     const QString sha = o.value(QStringLiteral("sha256")).toString();
     const qint64 sz = o.value(QStringLiteral("size")).toInteger();
+    const qint64 mtimeNs = o.value(QStringLiteral("mtime_ns")).toInteger(0);
     const bool logOnly =
         o.value(QStringLiteral("log_only_provenance")).toBool(false);
     const bool extAdded =
         o.value(QStringLiteral("externally_added")).toBool(false);
+    const bool hasMetaCache =
+        o.value(QStringLiteral("has_metadata_cache")).toBool(false);
+    const bool metaParseFailed =
+        o.value(QStringLiteral("metadata_parse_failed")).toBool(false);
+    metadata::TrackMetadata meta;
+    if (hasMetaCache && o.value(QStringLiteral("metadata")).isObject()) {
+      meta = trackMetadataFromJson(
+          o.value(QStringLiteral("metadata")).toObject());
+      meta.metadataParseFailed = metaParseFailed || meta.metadataParseFailed;
+    }
     if (!rp.isEmpty() && !sha.isEmpty()) {
-      outIndex[rp] = StateIndexEntry{sha, sz, logOnly, extAdded};
+      StateIndexEntry se;
+      se.sha256 = sha;
+      se.size = sz;
+      se.mtimeNs = mtimeNs;
+      se.logOnlyProvenance = logOnly;
+      se.externallyAdded = extAdded;
+      se.hasMetadataCache = hasMetaCache;
+      se.metadataParseFailed = metaParseFailed;
+      se.metadata = std::move(meta);
+      outIndex[rp] = std::move(se);
     }
   }
   return true;
@@ -1897,6 +2192,24 @@ bool WorkspaceManager::loadStateIndexLocked(
 
 bool WorkspaceManager::saveStateIndexLocked(
     const std::vector<WorkspaceFileEntry> &entries) const {
+  std::map<QString, StateIndexEntry> indexMap;
+  for (const auto &e : entries) {
+    StateIndexEntry se;
+    se.sha256 = e.sha256;
+    se.size = e.size;
+    se.mtimeNs = e.mtimeNs;
+    se.logOnlyProvenance = e.logOnlyProvenance;
+    se.externallyAdded = e.externallyAdded;
+    se.hasMetadataCache = e.hasMetadataCache;
+    se.metadataParseFailed = e.metadataParseFailed;
+    se.metadata = e.metadata;
+    indexMap[e.relativePath] = std::move(se);
+  }
+  return saveStateIndexMapLocked(indexMap);
+}
+
+bool WorkspaceManager::saveStateIndexMapLocked(
+    const std::map<QString, StateIndexEntry> &index) const {
   QString wsRoot;
   {
     std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -1906,17 +2219,23 @@ bool WorkspaceManager::saveStateIndexLocked(
     return false;
 
   QJsonArray arr;
-  for (const auto &e : entries) {
+  for (const auto &[rp, se] : index) {
     QJsonObject o;
-    o.insert(QStringLiteral("relative_path"), e.relativePath);
-    o.insert(QStringLiteral("sha256"), e.sha256);
-    o.insert(QStringLiteral("size"), e.size);
-    o.insert(QStringLiteral("log_only_provenance"), e.logOnlyProvenance);
-    o.insert(QStringLiteral("externally_added"), e.externallyAdded);
+    o.insert(QStringLiteral("relative_path"), rp);
+    o.insert(QStringLiteral("sha256"), se.sha256);
+    o.insert(QStringLiteral("size"), se.size);
+    o.insert(QStringLiteral("mtime_ns"), se.mtimeNs);
+    o.insert(QStringLiteral("log_only_provenance"), se.logOnlyProvenance);
+    o.insert(QStringLiteral("externally_added"), se.externallyAdded);
+    o.insert(QStringLiteral("has_metadata_cache"), se.hasMetadataCache);
+    o.insert(QStringLiteral("metadata_parse_failed"), se.metadataParseFailed);
+    if (se.hasMetadataCache) {
+      o.insert(QStringLiteral("metadata"), trackMetadataToJson(se.metadata));
+    }
     arr.append(o);
   }
   QJsonObject root;
-  root.insert(QStringLiteral("format_version"), 1);
+  root.insert(QStringLiteral("format_version"), 2);
   root.insert(QStringLiteral("updated_utc"), utcIsoNow());
   root.insert(QStringLiteral("files"), arr);
 
@@ -2071,7 +2390,7 @@ QStringList WorkspaceManager::verifyWorkspaceIntegrity() {
   return runOnWorkerThread([this]() -> QStringList {
     QStringList messages;
     std::vector<WorkspaceFileEntry> current;
-    scanCurrentWorkspaceLocked(current, false);
+    scanCurrentWorkspaceLocked(current, true);
     detectExternalChangesAgainstIndexLocked(current, messages);
     saveStateIndexLocked(current);
     refreshWatcherLocked();
@@ -2093,7 +2412,29 @@ WorkspaceManager::listWorkspaceFiles(const QString &relativeSubDir) const {
         scanCurrentWorkspaceLocked(all, true);
 
         std::map<QString, StateIndexEntry> prevIndex;
-        loadStateIndexLocked(prevIndex);
+        const bool hasPrevIndex = loadStateIndexLocked(prevIndex);
+        if (hasPrevIndex) {
+          bool upgradedCache = false;
+          for (const auto &e : all) {
+            auto idxIt = prevIndex.find(e.relativePath);
+            if (idxIt != prevIndex.end() &&
+                idxIt->second.sha256 == e.sha256 &&
+                idxIt->second.size == e.size && e.hasMetadataCache &&
+                (!idxIt->second.hasMetadataCache ||
+                 idxIt->second.mtimeNs != e.mtimeNs)) {
+              idxIt->second.mtimeNs = e.mtimeNs;
+              idxIt->second.hasMetadataCache = true;
+              idxIt->second.metadataParseFailed = e.metadataParseFailed;
+              idxIt->second.metadata = e.metadata;
+              idxIt->second.logOnlyProvenance =
+                  idxIt->second.logOnlyProvenance || e.logOnlyProvenance;
+              upgradedCache = true;
+            }
+          }
+          if (upgradedCache) {
+            saveStateIndexMapLocked(prevIndex);
+          }
+        }
 
         std::map<QString, QString> persistedExtChanges;
         std::set<QString> logOnlySnapshot;
@@ -2170,50 +2511,98 @@ WorkspaceManager::getWorkspaceFiles(const QString &relativeSubDir) const {
 
 QVariantMap
 WorkspaceManager::getFileDetails(const QString &relativePath) const {
-  QVariantMap out;
   if (!hasOpenWorkspace())
-    return out;
+    return {};
 
-  QString absP, relP, err;
-  if (!resolveInsideOpenWorkspace(relativePath, false, absP, relP, err)) {
-    out["error"] = err;
-    return out;
-  }
-
-  QString sha;
-  qint64 sz = 0;
-  computeFileSha256(absP, sha, &sz);
-  const auto meta = metadata::MetadataReader::parseTags(absP.toStdString());
-
-  std::map<QString, StateIndexEntry> idx;
-  const bool hasIdx = loadStateIndexLocked(idx);
-  const auto idxIt = idx.find(relP);
-  const bool logOnly =
-      !meta.provenanceEmbedSupported ||
-      (hasIdx && idxIt != idx.end() && idxIt->second.logOnlyProvenance);
-  const TrackOrigin origin = classifyTrackOrigin(absP, &meta);
-
-  out["relativePath"] = relP;
-  out["absolutePath"] = absP;
-  out["sha256"] = sha;
-  out["size"] = sz;
-  out["logOnlyProvenance"] = logOnly;
-  out["trackOrigin"] = static_cast<int>(origin);
-  out["trackOriginText"] = trackOriginToText(origin);
-  out["originalSha256"] = QString::fromStdString(meta.provenanceOriginalSha256);
-  {
-    std::lock_guard<std::mutex> lock(m_stateMutex);
-    auto it = m_externalChangeDetails.find(relP);
-    if (it != m_externalChangeDetails.end()) {
-      out["externallyModified"] = true;
-      out["externalChangeDetail"] = it->second;
-    } else {
-      out["externallyModified"] = false;
-      out["externalChangeDetail"] = QString();
+  return runOnWorkerThread([this, relativePath]() -> QVariantMap {
+    QVariantMap out;
+    QString absP, relP, err;
+    if (!resolveInsideOpenWorkspace(relativePath, false, absP, relP, err)) {
+      out["error"] = err;
+      return out;
     }
-  }
-  out["metadata"] = metadataToVariantMap(meta);
-  return out;
+
+    QString sha;
+    qint64 sz = 0;
+    qint64 mtimeNs = 0;
+    computeFileSha256(absP, sha, &sz, &mtimeNs);
+
+    std::map<QString, StateIndexEntry> idx;
+    const bool hasIdx = loadStateIndexLocked(idx);
+    auto idxIt = idx.find(relP);
+
+    metadata::TrackMetadata meta;
+    if (isSupportedAudioFileName(absP)) {
+      bool cacheHit = false;
+      if (hasIdx && idxIt != idx.end() &&
+          stateIndexMatchesFile(idxIt->second, sz, mtimeNs, sha)) {
+        meta = idxIt->second.metadata;
+        cacheHit = true;
+      } else {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        const auto memIt = m_metadataCache.find(relP);
+        if (memIt != m_metadataCache.end() &&
+            stateIndexMatchesFile(memIt->second, sz, mtimeNs, sha)) {
+          meta = memIt->second.metadata;
+          cacheHit = true;
+        }
+      }
+      if (!cacheHit) {
+        meta = metadata::MetadataReader::parseTags(absP.toStdString());
+        StateIndexEntry mc;
+        mc.sha256 = sha;
+        mc.size = sz;
+        mc.mtimeNs = mtimeNs;
+        mc.hasMetadataCache = true;
+        mc.metadataParseFailed = meta.metadataParseFailed;
+        mc.metadata = meta;
+        mc.logOnlyProvenance =
+            meta.metadataParseFailed || !meta.provenanceEmbedSupported;
+        {
+          std::lock_guard<std::mutex> lock(m_stateMutex);
+          m_metadataCache[relP] = mc;
+        }
+        if (hasIdx && idxIt != idx.end() && idxIt->second.sha256 == sha &&
+            idxIt->second.size == sz) {
+          idxIt->second.mtimeNs = mtimeNs;
+          idxIt->second.hasMetadataCache = true;
+          idxIt->second.metadataParseFailed = meta.metadataParseFailed;
+          idxIt->second.metadata = meta;
+          idxIt->second.logOnlyProvenance =
+              idxIt->second.logOnlyProvenance || mc.logOnlyProvenance;
+          saveStateIndexMapLocked(idx);
+        }
+      }
+    }
+
+    const bool logOnly =
+        !meta.provenanceEmbedSupported || meta.metadataParseFailed ||
+        (hasIdx && idxIt != idx.end() && idxIt->second.logOnlyProvenance);
+    const TrackOrigin origin = classifyTrackOrigin(absP, &meta);
+
+    out["relativePath"] = relP;
+    out["absolutePath"] = absP;
+    out["sha256"] = sha;
+    out["size"] = sz;
+    out["logOnlyProvenance"] = logOnly;
+    out["trackOrigin"] = static_cast<int>(origin);
+    out["trackOriginText"] = trackOriginToText(origin);
+    out["originalSha256"] =
+        QString::fromStdString(meta.provenanceOriginalSha256);
+    {
+      std::lock_guard<std::mutex> lock(m_stateMutex);
+      auto it = m_externalChangeDetails.find(relP);
+      if (it != m_externalChangeDetails.end()) {
+        out["externallyModified"] = true;
+        out["externalChangeDetail"] = it->second;
+      } else {
+        out["externallyModified"] = false;
+        out["externalChangeDetail"] = QString();
+      }
+    }
+    out["metadata"] = metadataToVariantMap(meta);
+    return out;
+  });
 }
 
 ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
@@ -2686,7 +3075,7 @@ ImportResult WorkspaceManager::importFile(const QString &sourceFilePath,
 
     // (7) Log provenance & update state index + watcher
     std::vector<WorkspaceFileEntry> current;
-    scanCurrentWorkspaceLocked(current, false);
+    scanCurrentWorkspaceLocked(current, true);
     saveStateIndexLocked(current);
     refreshWatcherLocked();
 
@@ -3133,10 +3522,11 @@ bool WorkspaceManager::editFileTags(const QString &relativePath,
     {
       std::lock_guard<std::mutex> lock(m_stateMutex);
       m_externalChangeDetails.erase(relPath);
+      m_metadataCache.erase(relPath);
     }
 
     std::vector<WorkspaceFileEntry> current;
-    scanCurrentWorkspaceLocked(current, false);
+    scanCurrentWorkspaceLocked(current, true);
     saveStateIndexLocked(current);
     refreshWatcherLocked();
 
@@ -3154,6 +3544,11 @@ bool WorkspaceManager::editFileTagsFromUi(const QString &relativePath,
   QString absP, relP, err;
   if (!resolveInsideOpenWorkspace(relativePath, false, absP, relP, err)) {
     setLastError(err);
+    return false;
+  }
+  if (!isSupportedAudioFileName(absP)) {
+    setLastError(
+        QStringLiteral("File format does not support metadata editing."));
     return false;
   }
 
@@ -3274,6 +3669,13 @@ bool WorkspaceManager::renameWorkspaceFile(const QString &relativePath,
       std::lock_guard<std::mutex> lock(m_stateMutex);
       m_externalChangeDetails.erase(srcRel);
       m_externalChangeDetails.erase(dstRel);
+      auto mcIt = m_metadataCache.find(srcRel);
+      if (mcIt != m_metadataCache.end()) {
+        if (isSupportedAudioFileName(dstAbs)) {
+          m_metadataCache[dstRel] = std::move(mcIt->second);
+        }
+        m_metadataCache.erase(mcIt);
+      }
       if (m_logOnlyProvenanceRelPaths.erase(srcRel) > 0) {
         m_logOnlyProvenanceRelPaths.insert(dstRel);
       }
@@ -3283,7 +3685,7 @@ bool WorkspaceManager::renameWorkspaceFile(const QString &relativePath,
     }
 
     std::vector<WorkspaceFileEntry> current;
-    scanCurrentWorkspaceLocked(current, false);
+    scanCurrentWorkspaceLocked(current, true);
     saveStateIndexLocked(current);
     refreshWatcherLocked();
 
@@ -3384,6 +3786,11 @@ bool WorkspaceManager::moveWorkspaceFile(const QString &relativePath,
       std::lock_guard<std::mutex> lock(m_stateMutex);
       m_externalChangeDetails.erase(srcRel);
       m_externalChangeDetails.erase(dstRel);
+      auto mcIt = m_metadataCache.find(srcRel);
+      if (mcIt != m_metadataCache.end()) {
+        m_metadataCache[dstRel] = std::move(mcIt->second);
+        m_metadataCache.erase(mcIt);
+      }
       if (m_logOnlyProvenanceRelPaths.erase(srcRel) > 0) {
         m_logOnlyProvenanceRelPaths.insert(dstRel);
       }
@@ -3393,7 +3800,7 @@ bool WorkspaceManager::moveWorkspaceFile(const QString &relativePath,
     }
 
     std::vector<WorkspaceFileEntry> current;
-    scanCurrentWorkspaceLocked(current, false);
+    scanCurrentWorkspaceLocked(current, true);
     saveStateIndexLocked(current);
     refreshWatcherLocked();
 
@@ -3474,10 +3881,11 @@ bool WorkspaceManager::deleteWorkspaceFile(const QString &relativePath,
       m_externalChangeDetails.erase(relPath);
       m_logOnlyProvenanceRelPaths.erase(relPath);
       m_externallyAddedRelPaths.erase(relPath);
+      m_metadataCache.erase(relPath);
     }
 
     std::vector<WorkspaceFileEntry> current;
-    scanCurrentWorkspaceLocked(current, false);
+    scanCurrentWorkspaceLocked(current, true);
     saveStateIndexLocked(current);
     refreshWatcherLocked();
 
@@ -4415,9 +4823,10 @@ RollbackResult WorkspaceManager::adoptSave(const QString &saveId) {
         m_externalChangeDetails.clear();
         m_externalModificationCount = 0;
         m_externallyAddedRelPaths.clear();
+        m_metadataCache.clear();
       }
       std::vector<WorkspaceFileEntry> finalEntries;
-      scanCurrentWorkspaceLocked(finalEntries, false);
+      scanCurrentWorkspaceLocked(finalEntries, true);
       saveStateIndexLocked(finalEntries);
       refreshWatcherLocked();
 

@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <atomic>
@@ -73,14 +74,20 @@ struct WorkspaceFileEntry {
   QString externalChangeDetail;
   bool logOnlyProvenance = false;
   bool externallyAdded = false;
+  bool hasMetadataCache = false;
+  bool metadataParseFailed = false;
   TrackOrigin origin = TrackOrigin::WorkspaceExternal;
 };
 
 struct StateIndexEntry {
   QString sha256;
   qint64 size = 0;
+  qint64 mtimeNs = 0;
   bool logOnlyProvenance = false;
   bool externallyAdded = false;
+  bool hasMetadataCache = false;
+  bool metadataParseFailed = false;
+  metadata::TrackMetadata metadata;
 };
 
 struct SaveManifestFile {
@@ -259,6 +266,9 @@ public:
   Q_INVOKABLE void cancelFolderImport();
   void beginSimulatedAtomicOpForTesting(const QString &opName);
   void endSimulatedAtomicOpForTesting();
+  [[nodiscard]] uint64_t watcherVerificationCountForTesting() const noexcept {
+    return m_watcherVerificationCount.load(std::memory_order_acquire);
+  }
 
   [[nodiscard]] std::vector<RegisteredWorkspaceInfo>
   listRegisteredWorkspaces() const;
@@ -469,6 +479,9 @@ private:
   bool loadStateIndexLocked(std::map<QString, StateIndexEntry> &outIndex) const;
   bool
   saveStateIndexLocked(const std::vector<WorkspaceFileEntry> &entries) const;
+  bool
+  saveStateIndexMapLocked(const std::map<QString, StateIndexEntry> &index) const;
+  void scheduleWatcherVerification();
   void detectExternalChangesAgainstIndexLocked(
       const std::vector<WorkspaceFileEntry> &currentEntries,
       QStringList &outMessages);
@@ -488,12 +501,16 @@ private:
   int m_externalModificationCount = 0;
 
   std::unique_ptr<QFileSystemWatcher> m_watcher;
+  QTimer m_watcherDebounceTimer;
+  std::atomic<bool> m_watcherVerifyPending{false};
+  std::atomic<uint64_t> m_watcherVerificationCount{0};
   FaultCallback m_faultCallback;
   StopPlaybackCallback m_stopPlaybackCallback;
   MetadataReloadCallback m_metadataReloadCallback;
   std::map<QString, QString> m_externalChangeDetails;
   std::set<QString> m_logOnlyProvenanceRelPaths;
   std::set<QString> m_externallyAddedRelPaths;
+  mutable std::map<QString, StateIndexEntry> m_metadataCache;
 
   // Dedicated Workspace Worker Thread (Specification §9.5)
   mutable std::mutex m_workerQueueMutex;

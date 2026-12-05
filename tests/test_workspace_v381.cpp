@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -105,6 +106,8 @@ private slots:
   void testUnregisterWorkspaceLifecycle();
   void testMissingOpenWorkspaceRootFailSafe();
   void testTrackLoadSymlinkAndNonStereoErrorReporting();
+  void testTagLibDiagnosticsAggregationCacheAndExtensionGate();
+  void testWatcherCoalescingOnBulkExternalDelete();
 
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -1694,6 +1697,365 @@ void TestWorkspaceV381::testTrackLoadSymlinkAndNonStereoErrorReporting() {
   QVERIFY(ctrl.lastTrackLoadError().isEmpty());
 
   ctrl.stop("A");
+  QVERIFY(ws.unregisterWorkspaceFromUi(wsDir));
+}
+
+void TestWorkspaceV381::testTagLibDiagnosticsAggregationCacheAndExtensionGate() {
+  auto &ws = WorkspaceManager::instance();
+  const QString wsDir = m_tempDir->filePath("ws_taglib_diag");
+  const QString srcDir = m_tempDir->filePath("src_taglib_diag");
+  QDir().mkpath(wsDir + "/FA");
+  QDir().mkpath(wsDir + "/FB");
+  QDir().mkpath(wsDir + "/FC");
+  QDir().mkpath(srcDir);
+
+  // Create valid 96kHz/24-bit (via ffmpeg FLAC) with metadata tags in FA and FC
+  const QString srcWav = srcDir + "/ref.wav";
+  QVERIFY(createTestWav(srcWav, 96000.0, 9600, 440.0));
+  const QString goodFlacA = wsDir + "/FA/valid_96k.flac";
+  const QString goodFlacC = wsDir + "/FC/valid_96k_c.flac";
+  {
+    QProcess proc;
+    proc.start(QStringLiteral("ffmpeg"),
+               {QStringLiteral("-y"), QStringLiteral("-v"),
+                QStringLiteral("quiet"), QStringLiteral("-i"), srcWav,
+                QStringLiteral("-c:a"), QStringLiteral("flac"),
+                QStringLiteral("-metadata"), QStringLiteral("title=Valid Track A"),
+                QStringLiteral("-metadata"), QStringLiteral("artist=Desk32 QA"),
+                goodFlacA});
+    QVERIFY(proc.waitForFinished(10000) && proc.exitCode() == 0 &&
+            QFile::exists(goodFlacA));
+  }
+  QVERIFY(QFile::copy(goodFlacA, goodFlacC));
+
+  // Build exact 42-byte header-only FLAC (fLaC + non-last STREAMINFO block)
+  QByteArray broken42Bytes;
+  {
+    QFile f(goodFlacA);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    broken42Bytes = f.read(42);
+    QCOMPARE(broken42Bytes.size(), 42);
+    // Ensure isLastBlock bit (bit 7 of byte 4) is 0 so TagLib scans past byte 42 and fails
+    broken42Bytes[4] = static_cast<char>(static_cast<unsigned char>(broken42Bytes[4]) & 0x7F);
+  }
+  const QString brokenFlac = wsDir + "/FB/broken_42b.flac";
+  {
+    QFile bf(brokenFlac);
+    QVERIFY(bf.open(QIODevice::WriteOnly));
+    QCOMPARE(bf.write(broken42Bytes), qint64(42));
+  }
+
+  // Helper to capture STDERR_FILENO and assert zero TagLib output to stderr
+  struct StderrCapture {
+    int pipeFds[2]{-1, -1};
+    int savedFd = -1;
+    bool active = false;
+    StderrCapture() {
+      if (::pipe(pipeFds) == 0) {
+        ::fcntl(pipeFds[0], F_SETFL, O_NONBLOCK);
+        savedFd = ::dup(STDERR_FILENO);
+        if (savedFd >= 0 && ::dup2(pipeFds[1], STDERR_FILENO) >= 0) {
+          active = true;
+        }
+      }
+    }
+    QByteArray finish() {
+      QByteArray out;
+      if (active) {
+        ::fflush(stderr);
+        ::dup2(savedFd, STDERR_FILENO);
+        char buf[1024];
+        ssize_t n = 0;
+        while ((n = ::read(pipeFds[0], buf, sizeof(buf))) > 0) {
+          out.append(buf, static_cast<int>(n));
+        }
+        active = false;
+      }
+      if (savedFd >= 0) ::close(savedFd);
+      if (pipeFds[0] >= 0) ::close(pipeFds[0]);
+      if (pipeFds[1] >= 0) ::close(pipeFds[1]);
+      savedFd = pipeFds[0] = pipeFds[1] = -1;
+      return out;
+    }
+    ~StderrCapture() {
+      if (active || savedFd >= 0 || pipeFds[0] >= 0 || pipeFds[1] >= 0) {
+        (void)finish();
+      }
+    }
+  };
+
+  auto countDiagLogsForTarget = [&](const QString &targetSubstr) {
+    LogService::instance().flush();
+    LogFilter f;
+    f.limit = 500;
+    const auto evs = LogService::instance().queryLogs(f);
+    int cnt = 0;
+    for (const auto &ev : evs) {
+      if (ev.errorCode == ErrorCode::MetadataTagLibDiagnostic &&
+          QString::fromStdString(ev.target).contains(targetSubstr)) {
+        ++cnt;
+      }
+    }
+    return cnt;
+  };
+
+  QByteArray capturedStderr;
+  QString err;
+  {
+    StderrCapture cap;
+    QVERIFY2(ws.registerAndOpenWorkspace(wsDir, err), qPrintable(err));
+
+    // Repeated listing, folder filtering simulation, file details, integrity verification
+    for (int i = 0; i < 4; ++i) {
+      const auto filesAll = ws.getWorkspaceFiles("");
+      QCOMPARE(filesAll.size(), 3);
+      const auto filesFb = ws.listWorkspaceFiles("FB");
+      QCOMPARE(filesFb.size(), size_t(1));
+      QCOMPARE(filesFb[0].metadataParseFailed, true);
+      QVERIFY(filesFb[0].metadata.title.empty());
+      QCOMPARE(filesFb[0].metadata.sampleRate, 0.0);
+
+      const QVariantMap detFb = ws.getFileDetails("FB/broken_42b.flac");
+      QCOMPARE(detFb.value("metadata").toMap().value("metadataParseFailed").toBool(), true);
+      QCOMPARE(detFb.value("metadata").toMap().value("title").toString(), QString());
+
+      const QVariantMap detFa = ws.getFileDetails("FA/valid_96k.flac");
+      QCOMPARE(detFa.value("metadata").toMap().value("title").toString(), QString("Valid Track A"));
+      QCOMPARE(detFa.value("metadata").toMap().value("artist").toString(), QString("Desk32 QA"));
+      QCOMPARE(detFa.value("metadata").toMap().value("metadataParseFailed").toBool(), false);
+
+      QVERIFY(ws.verifyWorkspaceIntegrity().isEmpty());
+    }
+
+    // Simulate app restart and reopen the same workspace -> state_index cache must prevent re-parse
+    ws.simulateAppRestartForTesting();
+    QVERIFY2(ws.openWorkspace(wsDir, err), qPrintable(err));
+    QCOMPARE(ws.getWorkspaceFiles("").size(), 3);
+    QCOMPARE(ws.getFileDetails("FB/broken_42b.flac").value("metadata").toMap().value("metadataParseFailed").toBool(), true);
+
+    capturedStderr = cap.finish();
+  }
+
+  // Zero TagLib output on stderr
+  QVERIFY2(!capturedStderr.contains("TagLib"),
+           qPrintable(QString("Unexpected TagLib stderr: %1").arg(QString::fromUtf8(capturedStderr))));
+
+  // Exactly 1 aggregated Warning log record for broken_42b.flac across all scans & restart
+  LogService::instance().flush();
+  {
+    LogFilter f;
+    f.limit = 500;
+    const auto evs = LogService::instance().queryLogs(f);
+    int brokenDiagCount = 0;
+    int validDiagCount = 0;
+    for (const auto &ev : evs) {
+      if (ev.errorCode == ErrorCode::MetadataTagLibDiagnostic) {
+        if (ev.target == brokenFlac.toStdString()) {
+          ++brokenDiagCount;
+          QCOMPARE(ev.status, std::string("Warning"));
+          QVERIFY(ev.message.find("FLAC") != std::string::npos);
+          const QJsonObject det =
+              QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson)).object();
+          QVERIFY(det.value("total_count").toInt() >= 1);
+          QVERIFY(!det.value("diagnostics").toArray().isEmpty());
+          QCOMPARE(det.value("file_path").toString(), brokenFlac);
+        } else if (ev.target == goodFlacA.toStdString() ||
+                   ev.target == goodFlacC.toStdString()) {
+          ++validDiagCount;
+        }
+      }
+    }
+    QCOMPARE(brokenDiagCount, 1);
+    QCOMPARE(validDiagCount, 0);
+  }
+
+  // Verify state_index.json recorded metadata_parse_failed and mtime_ns
+  {
+    QFile idxFile(wsDir + "/.desk32/state_index.json");
+    QVERIFY(idxFile.open(QIODevice::ReadOnly));
+    const QJsonObject root = QJsonDocument::fromJson(idxFile.readAll()).object();
+    QCOMPARE(root.value("format_version").toInt(), 2);
+    bool foundBrokenInIndex = false;
+    for (const QJsonValue &v : root.value("files").toArray()) {
+      const QJsonObject o = v.toObject();
+      if (o.value("relative_path").toString() == "FB/broken_42b.flac") {
+        foundBrokenInIndex = true;
+        QCOMPARE(o.value("has_metadata_cache").toBool(), true);
+        QCOMPARE(o.value("metadata_parse_failed").toBool(), true);
+        QVERIFY(o.value("mtime_ns").toInteger() > 0);
+      }
+    }
+    QVERIFY(foundBrokenInIndex);
+  }
+
+  // Renaming/adding a .bak copy of the 42-byte FLAC must NOT trigger TagLib parsing
+  const QString brokenBak = wsDir + "/FB/broken_42b.flac.bak";
+  {
+    QFile bakF(brokenBak);
+    QVERIFY(bakF.open(QIODevice::WriteOnly));
+    QCOMPARE(bakF.write(broken42Bytes), qint64(42));
+  }
+  {
+    StderrCapture cap;
+    (void)ws.verifyWorkspaceIntegrity();
+    const auto allFiles = ws.getWorkspaceFiles("");
+    QCOMPARE(allFiles.size(), 4);
+    const QVariantMap detBak = ws.getFileDetails("FB/broken_42b.flac.bak");
+    QCOMPARE(detBak.value("metadata").toMap().value("title").toString(), QString());
+    capturedStderr = cap.finish();
+  }
+  QVERIFY(!capturedStderr.contains("TagLib"));
+  QCOMPARE(countDiagLogsForTarget("broken_42b.flac.bak"), 0);
+  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), 1);
+
+  // Diagnostics outside parseTags() (e.g. supportsPropertyEmbedding) must be discarded cleanly with 0 stderr
+  {
+    StderrCapture cap;
+    QVERIFY(!MetadataReader::supportsPropertyEmbedding(brokenFlac.toStdString()));
+    capturedStderr = cap.finish();
+  }
+  QVERIFY(!capturedStderr.contains("TagLib"));
+  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), 1);
+
+  // Modifying broken_42b.flac invalidates the (path, size, mtime) cache and re-parses once
+  {
+    QFile bf(brokenFlac);
+    QVERIFY(bf.open(QIODevice::Append));
+    bf.write("EXTRA_TRUNCATED", 15);
+  }
+  {
+    StderrCapture cap;
+    (void)ws.verifyWorkspaceIntegrity();
+    QVERIFY(ws.verifyWorkspaceIntegrity().isEmpty());
+    QCOMPARE(ws.getFileDetails("FB/broken_42b.flac").value("metadata").toMap().value("metadataParseFailed").toBool(), true);
+    capturedStderr = cap.finish();
+  }
+  QVERIFY(!capturedStderr.contains("TagLib"));
+  QCOMPARE(countDiagLogsForTarget("broken_42b.flac"), 2);
+
+  // Thread-safe concurrent parseTags calls attribute diagnostics strictly to each file
+  const QString brokenFlac2 = srcDir + "/concurrent_broken.flac";
+  {
+    QFile bf2(brokenFlac2);
+    QVERIFY(bf2.open(QIODevice::WriteOnly));
+    QCOMPARE(bf2.write(broken42Bytes), qint64(42));
+  }
+  {
+    StderrCapture cap;
+    TrackMetadata mBroken, mGood;
+    std::thread t1([&]() { mBroken = MetadataReader::parseTags(brokenFlac2.toStdString()); });
+    std::thread t2([&]() { mGood = MetadataReader::parseTags(goodFlacA.toStdString()); });
+    t1.join();
+    t2.join();
+    capturedStderr = cap.finish();
+    QVERIFY(mBroken.metadataParseFailed);
+    QVERIFY(!mGood.metadataParseFailed);
+    QCOMPARE(QString::fromStdString(mGood.title), QString("Valid Track A"));
+  }
+  QVERIFY(!capturedStderr.contains("TagLib"));
+  QCOMPARE(countDiagLogsForTarget("concurrent_broken.flac"), 1);
+  QCOMPARE(countDiagLogsForTarget("valid_96k.flac"), 0);
+
+  // Clean up
+  QVERIFY(ws.unregisterWorkspaceFromUi(wsDir));
+}
+
+void TestWorkspaceV381::testWatcherCoalescingOnBulkExternalDelete() {
+  auto &ws = WorkspaceManager::instance();
+  const QString wsDir = m_tempDir->filePath("ws_bulk_delete");
+  const QString srcDir = m_tempDir->filePath("src_bulk_delete");
+  QDir().mkpath(wsDir);
+  QDir().mkpath(srcDir);
+
+  // Create a valid WAV template, a valid tagged FLAC, a 42-byte broken FLAC, and 48 WAV files
+  const QString templateWav = srcDir + "/template.wav";
+  QVERIFY(createTestWav(templateWav, 48000.0, 2400, 440.0));
+
+  const QString goodFlac = wsDir + "/keep_valid.flac";
+  {
+    QProcess proc;
+    proc.start(QStringLiteral("ffmpeg"),
+               {QStringLiteral("-y"), QStringLiteral("-v"),
+                QStringLiteral("quiet"), QStringLiteral("-i"), templateWav,
+                QStringLiteral("-c:a"), QStringLiteral("flac"),
+                QStringLiteral("-metadata"), QStringLiteral("title=Keep Valid"),
+                goodFlac});
+    QVERIFY(proc.waitForFinished(10000) && proc.exitCode() == 0 &&
+            QFile::exists(goodFlac));
+  }
+
+  QByteArray broken42Bytes;
+  {
+    QFile f(goodFlac);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    broken42Bytes = f.read(42);
+    QCOMPARE(broken42Bytes.size(), 42);
+    broken42Bytes[4] = static_cast<char>(static_cast<unsigned char>(broken42Bytes[4]) & 0x7F);
+  }
+  const QString brokenFlac = wsDir + "/keep_broken_42b.flac";
+  {
+    QFile bf(brokenFlac);
+    QVERIFY(bf.open(QIODevice::WriteOnly));
+    QCOMPARE(bf.write(broken42Bytes), qint64(42));
+  }
+
+  QStringList bulkPaths;
+  for (int i = 0; i < 48; ++i) {
+    const QString dst = wsDir + QString("/bulk_%1.wav").arg(i, 3, 10, QChar('0'));
+    QVERIFY(QFile::copy(templateWav, dst));
+    bulkPaths.append(dst);
+  }
+
+  // Open workspace and let initial QFileSystemWatcher addPaths settle
+  QString err;
+  QVERIFY2(ws.registerAndOpenWorkspace(wsDir, err), qPrintable(err));
+  QCoreApplication::processEvents();
+  QTest::qWait(50);
+
+  QCOMPARE(ws.watcherVerificationCountForTesting(), uint64_t(0));
+  QCOMPARE(ws.externalModificationCount(), 0);
+
+  // Externally delete 40 files in a tight burst
+  for (int i = 0; i < 40; ++i) {
+    QVERIFY(QFile::remove(bulkPaths[i]));
+  }
+
+  // Debounced watcher verification must detect all 40 removals without locking up UI
+  QTRY_VERIFY_WITH_TIMEOUT(ws.externalModificationCount() == 40, 5000);
+  const uint64_t verifyCountAfterBurst = ws.watcherVerificationCountForTesting();
+  QVERIFY2(verifyCountAfterBurst >= 1 && verifyCountAfterBurst <= 2,
+           qPrintable(QString("Expected coalesced watcher verification (1-2), got %1")
+                          .arg(verifyCountAfterBurst)));
+
+  // Wait beyond debounce window to confirm .desk32/state_index.json write does NOT re-enter
+  QTest::qWait(350);
+  QCOMPARE(ws.watcherVerificationCountForTesting(), verifyCountAfterBurst);
+
+  // Verify LogService recorded 40 ExternalModification warnings and did NOT re-parse keep_broken_42b.flac
+  LogService::instance().flush();
+  LogFilter f;
+  f.limit = 500;
+  const auto evs = LogService::instance().queryLogs(f);
+  int extModBulkCount = 0;
+  int brokenDiagCount = 0;
+  for (const auto &ev : evs) {
+    if (ev.errorCode == ErrorCode::WorkspaceExternalModification &&
+        ev.target.rfind("bulk_", 0) == 0) {
+      ++extModBulkCount;
+    }
+    if (ev.errorCode == ErrorCode::MetadataTagLibDiagnostic &&
+        ev.target == brokenFlac.toStdString()) {
+      ++brokenDiagCount;
+    }
+  }
+  QCOMPARE(extModBulkCount, 40);
+  QCOMPARE(brokenDiagCount, 1);
+
+  // Remaining valid FLAC still reads tags cleanly
+  const auto detGood = ws.getFileDetails("keep_valid.flac");
+  QCOMPARE(detGood.value("metadata").toMap().value("title").toString(),
+           QString("Keep Valid"));
+
   QVERIFY(ws.unregisterWorkspaceFromUi(wsDir));
 }
 

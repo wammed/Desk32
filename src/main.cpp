@@ -4,6 +4,7 @@
 #include "core/ShutdownController.hpp"
 #include "core/log/LogErrorCodes.hpp"
 #include "core/log/LogService.hpp"
+#include "engine/metadata/MetadataLogBridge.hpp"
 #include "engine/render/RenderEngine.hpp"
 #include "engine/render/RenderSequenceManager.hpp"
 #include "engine/workspace/WorkspaceManager.hpp"
@@ -195,6 +196,9 @@ int main(int argc, char *argv[]) {
   }
   const bool offlineMode = appArgs.contains(QStringLiteral("--offline")) ||
                            !screenshotPath.isEmpty();
+
+  // Install TagLib -> LogService diagnostic bridge before any audio/metadata probing
+  desk32::engine::metadata::installMetadataTagLibLogBridge();
 
   // Initialize Engine Controller & Subsystems (skip audio init during headless
   // prototype screenshot)

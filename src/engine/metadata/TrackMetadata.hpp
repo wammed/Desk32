@@ -4,6 +4,7 @@
 #include <vector>
 #include <map>
 #include <cstdint>
+#include <functional>
 
 namespace desk32::engine::metadata {
 
@@ -64,6 +65,7 @@ struct TrackMetadata {
     double durationSeconds = 0.0;
     uint64_t totalFrames = 0;
     std::string codecName;
+    bool metadataParseFailed = false;
 
     // Strict Anti-Artwork Guarantee:
     // Specification 2.5 & 1.2: No extraction, no decoding, no display, no caching, and no thumbnail generation of artwork.
@@ -75,8 +77,20 @@ struct TrackMetadata {
     [[nodiscard]] std::map<std::string, std::string> canonicalTagMap() const;
 };
 
+struct TagLibDiagnosticReport {
+    std::string filePath;
+    std::string representativeMessage;
+    size_t totalCount = 0;
+    std::map<std::string, size_t> messageCounts;
+};
+
 class MetadataReader {
 public:
+    using DiagnosticCallback = std::function<void(const TagLibDiagnosticReport&)>;
+
+    /// Register a sink to receive aggregated TagLib diagnostics captured during parseTags().
+    static void setDiagnosticCallback(DiagnosticCallback cb);
+
     /// Read audio metadata read-only via TagLib while strictly discarding/ignoring artwork chunks (SYS-08).
     /// Note: dummyTitle/dummyArtist are honored ONLY for synthetic non-existent test paths starting with "/path/to/".
     static TrackMetadata parseTags(const std::string& path,

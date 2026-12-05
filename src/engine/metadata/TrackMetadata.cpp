@@ -15,10 +15,12 @@
 #include <taglib/aiffproperties.h>
 #include <taglib/wavpackfile.h>
 #include <taglib/wavpackproperties.h>
+#include <taglib/tdebuglistener.h>
 
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <mutex>
 #include <set>
 
 namespace desk32::engine::metadata {
@@ -126,7 +128,94 @@ uint32_t detectBitDepth(TagLib::File* file) {
     return 0;
 }
 
+struct ActiveDiagnosticCollector {
+    std::map<std::string, size_t> messageCounts;
+    std::string firstMessage;
+    size_t totalCount = 0;
+};
+
+thread_local ActiveDiagnosticCollector* t_activeCollector = nullptr;
+
+class Desk32TagLibDebugListener final : public TagLib::DebugListener {
+public:
+    ~Desk32TagLibDebugListener() override {
+        TagLib::setDebugListener(nullptr);
+    }
+
+    void printMessage(const TagLib::String& msg) override {
+        ActiveDiagnosticCollector* collector = t_activeCollector;
+        if (!collector) {
+            // Diagnostics outside parseTags() are intentionally suppressed/discarded
+            // so nothing leaks directly to stderr.
+            return;
+        }
+        std::string text = trimCopy(msg.to8Bit(true));
+        if (text.empty()) {
+            text = "(empty TagLib diagnostic)";
+        }
+        if (collector->totalCount == 0) {
+            collector->firstMessage = text;
+        }
+        ++collector->messageCounts[text];
+        ++collector->totalCount;
+    }
+};
+
+void ensureDebugListenerInstalled() {
+    static std::once_flag s_once;
+    static Desk32TagLibDebugListener s_listener;
+    std::call_once(s_once, []() {
+        TagLib::setDebugListener(&s_listener);
+    });
+}
+
+struct DiagnosticCollectorScope {
+    ActiveDiagnosticCollector collector;
+    ActiveDiagnosticCollector* previous = nullptr;
+
+    DiagnosticCollectorScope() noexcept
+        : previous(t_activeCollector) {
+        t_activeCollector = &collector;
+    }
+
+    ~DiagnosticCollectorScope() {
+        t_activeCollector = previous;
+    }
+
+    DiagnosticCollectorScope(const DiagnosticCollectorScope&) = delete;
+    DiagnosticCollectorScope& operator=(const DiagnosticCollectorScope&) = delete;
+};
+
+std::mutex g_diagnosticCallbackMutex;
+MetadataReader::DiagnosticCallback g_diagnosticCallback;
+
+void emitDiagnosticReportIfAny(const std::string& path,
+                               const ActiveDiagnosticCollector& collector) {
+    if (collector.totalCount == 0) {
+        return;
+    }
+    MetadataReader::DiagnosticCallback cbCopy;
+    {
+        std::lock_guard<std::mutex> lock(g_diagnosticCallbackMutex);
+        cbCopy = g_diagnosticCallback;
+    }
+    if (!cbCopy) {
+        return;
+    }
+    TagLibDiagnosticReport report;
+    report.filePath = path;
+    report.representativeMessage = collector.firstMessage;
+    report.totalCount = collector.totalCount;
+    report.messageCounts = collector.messageCounts;
+    cbCopy(report);
+}
+
 } // namespace
+
+void MetadataReader::setDiagnosticCallback(DiagnosticCallback cb) {
+    std::lock_guard<std::mutex> lock(g_diagnosticCallbackMutex);
+    g_diagnosticCallback = std::move(cb);
+}
 
 std::map<std::string, std::string> TrackMetadata::canonicalTagMap() const {
     std::map<std::string, std::string> m;
@@ -175,6 +264,8 @@ TrackMetadata MetadataReader::parseTags(const std::string& path,
     std::error_code ec;
     const bool existsOnDisk = !path.empty() && std::filesystem::exists(path, ec);
 
+    ensureDebugListenerInstalled();
+
     // Preserve synthetic unit-test contract for virtual "/path/to/*" test fixtures only.
     if (!existsOnDisk) {
         if (path.rfind("/path/to/", 0) == 0) {
@@ -189,22 +280,30 @@ TrackMetadata MetadataReader::parseTags(const std::string& path,
             meta.durationSeconds = 180.0;
             meta.totalFrames = static_cast<uint64_t>(meta.durationSeconds * meta.sampleRate);
             meta.codecName = "FLAC";
+        } else {
+            meta.metadataParseFailed = true;
         }
         return meta;
     }
 
+    DiagnosticCollectorScope diagScope;
+
     // Strictly open READ-ONLY per SYS-08 (Specification §2.5).
     TagLib::FileStream stream(path.c_str(), /*openReadOnly=*/true);
     if (!stream.isOpen()) {
+        meta.metadataParseFailed = true;
+        emitDiagnosticReportIfAny(path, diagScope.collector);
         return meta;
     }
 
     TagLib::FileRef ref(&stream, /*readAudioProperties=*/true);
-    meta.codecName = codecFromExtension(path);
-    if (ref.isNull() || !ref.file()) {
+    if (ref.isNull() || !ref.file() || !ref.file()->isValid()) {
         meta.provenanceEmbedSupported = false;
+        meta.metadataParseFailed = true;
+        emitDiagnosticReportIfAny(path, diagScope.collector);
         return meta;
     }
+    meta.codecName = codecFromExtension(path);
 
     meta.provenanceEmbedSupported = (ref.tag() != nullptr);
 
@@ -390,10 +489,15 @@ TrackMetadata MetadataReader::parseTags(const std::string& path,
         }
     }
 
+    if (diagScope.collector.totalCount > 0) {
+        meta.metadataParseFailed = true;
+    }
+    emitDiagnosticReportIfAny(path, diagScope.collector);
     return meta;
 }
 
 bool MetadataReader::supportsPropertyEmbedding(const std::string& path) {
+    ensureDebugListenerInstalled();
     std::error_code ec;
     if (path.empty() || !std::filesystem::exists(path, ec)) {
         return false;
@@ -401,7 +505,7 @@ bool MetadataReader::supportsPropertyEmbedding(const std::string& path) {
     TagLib::FileStream stream(path.c_str(), /*openReadOnly=*/true);
     if (!stream.isOpen()) return false;
     TagLib::FileRef ref(&stream, false);
-    if (ref.isNull() || !ref.file() || !ref.tag()) {
+    if (ref.isNull() || !ref.file() || !ref.file()->isValid() || !ref.tag()) {
         return false;
     }
     return true;
@@ -413,6 +517,7 @@ TagWriteStatus MetadataReader::writeProvenanceTags(const std::string& path,
                                                    const std::string& originalSha256,
                                                    const std::string& marker)
 {
+    ensureDebugListenerInstalled();
     if (path.empty() || originalPath.empty() || copyTimestampIso.empty() || !isValidSha256Hex(originalSha256)) {
         return TagWriteStatus::VerificationFailed;
     }
@@ -467,6 +572,7 @@ TagWriteStatus MetadataReader::writeUserTags(const std::string& path,
                                              const TrackMetadata& updatedMeta,
                                              std::string& outError)
 {
+    ensureDebugListenerInstalled();
     outError.clear();
     if (path.empty()) {
         outError = "Empty file path";

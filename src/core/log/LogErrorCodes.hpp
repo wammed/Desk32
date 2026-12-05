@@ -31,6 +31,7 @@ constexpr int32_t AutoAdvanceNotPlaying = 1035;
 constexpr int32_t AutoAdvanceTrackMismatch = 1036;
 constexpr int32_t FolderSessionEnumerationExcluded = 1043;
 constexpr int32_t FolderSessionNoSupportedAudioFiles = 1044;
+constexpr int32_t MetadataTagLibDiagnostic = 1045;
 
 // 2000-2999: AudioBackend / PipeWire / ALSA / JACK
 constexpr int32_t PipeWireInitFailed = 2001;

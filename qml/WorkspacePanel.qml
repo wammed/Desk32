@@ -187,6 +187,17 @@ Rectangle {
         return s
     }
 
+    property bool _refreshAllPending: false
+
+    function scheduleRefreshAll() {
+        if (_refreshAllPending) return
+        _refreshAllPending = true
+        Qt.callLater(function() {
+            _refreshAllPending = false
+            wsRoot.refreshAll()
+        })
+    }
+
     function refreshAll() {
         workspacesList = WorkspaceManager.getRegisteredWorkspaces()
         filesList = WorkspaceManager.hasOpenWorkspace ? WorkspaceManager.getWorkspaceFiles("") : []
@@ -215,11 +226,11 @@ Rectangle {
 
     Connections {
         target: WorkspaceManager
-        function onWorkspaceStateChanged() { wsRoot.refreshAll() }
-        function onWorkspaceContentsChanged() { wsRoot.refreshAll() }
+        function onWorkspaceStateChanged() { wsRoot.scheduleRefreshAll() }
+        function onWorkspaceContentsChanged() { wsRoot.scheduleRefreshAll() }
         function onExternalModificationDetected(path, detail) {
             wsRoot.setNotice(qsTr("External modification: %1 (%2)").arg(path).arg(detail), "warning")
-            wsRoot.refreshAll()
+            wsRoot.scheduleRefreshAll()
         }
         function onWorkspaceErrorOccurred(op, msg) {
             wsRoot.setNotice(op + ": " + msg, "error")

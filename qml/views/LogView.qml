@@ -450,7 +450,7 @@ Item {
 
                     ConsoleComboBox {
                         Layout.preferredWidth: 146
-                        model: ["All", "Session", "AudioEngine", "Deck", "Transport", "FolderSession", "Playback", "DSP", "ExternalInsert", "Render", "Workspace", "MasterControl", "Preset", "Settings"]
+                        model: ["All", "Session", "AudioEngine", "Deck", "Transport", "FolderSession", "Playback", "DSP", "ExternalInsert", "Render", "Workspace", "Metadata", "MasterControl", "Preset", "Settings"]
                         onActivated: {
                             logViewRoot.categoryFilter = currentText
                             logViewRoot.refresh()

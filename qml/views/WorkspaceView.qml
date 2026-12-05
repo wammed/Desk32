@@ -33,6 +33,16 @@ Item {
     property var deckStates: ({ "A": ({}), "B": ({}), "C": ({}), "D": ({}) })
     property string lockRejectedMsg: ""
     property var sessionDiscardedInfo: null
+    property bool _refreshPending: false
+
+    function scheduleRefresh() {
+        if (_refreshPending) return
+        _refreshPending = true
+        Qt.callLater(function() {
+            _refreshPending = false
+            wsRoot.refresh()
+        })
+    }
 
     function setNotice(msg, sev) {
         statusNotice = msg || ""
@@ -48,7 +58,7 @@ Item {
         } else {
             wsRoot.setNotice(qsTr("Opened workspace %1 for this session").arg(targetPath), "success")
         }
-        wsRoot.refresh()
+        wsRoot.scheduleRefresh()
     }
 
     function adoptSaveByIdFromUi(saveId) {
@@ -300,9 +310,9 @@ Item {
 
     Connections {
         target: WorkspaceManager
-        function onWorkspaceStateChanged() { wsRoot.refresh() }
-        function onWorkspaceContentsChanged() { wsRoot.refresh() }
-        function onExternalModificationDetected() { wsRoot.refresh() }
+        function onWorkspaceStateChanged() { wsRoot.scheduleRefresh() }
+        function onWorkspaceContentsChanged() { wsRoot.scheduleRefresh() }
+        function onExternalModificationDetected() { wsRoot.scheduleRefresh() }
         function onAdoptSaveAsyncFinished(r) {
             if (r && r.success) {
                 wsRoot.setNotice(qsTr("Rolled back workspace to %1 (auto-save backup: %2)").arg(wsRoot.selectedSaveId || "-").arg(r.autoSaveId || "-"), "success")
@@ -1692,7 +1702,7 @@ Item {
                 } else {
                     wsRoot.setNotice(WorkspaceManager.lastError(), "error")
                 }
-                wsRoot.refresh()
+                wsRoot.scheduleRefresh()
             }
         }
     }
