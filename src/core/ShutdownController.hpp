@@ -116,14 +116,15 @@ private slots:
 private:
   void setStatusText(const QString &text);
   void startShutdownSequence(const QString &reason);
-  void continueAfterAudioFade(const QString &reason);
-  void runWorkerTeardown(const QString &reason);
-  void finishOnMainThread();
+  void continueAfterAudioFade(const QString &reason, uint64_t generation);
+  void runWorkerTeardown(const QString &reason, uint64_t generation);
+  void finishOnMainThread(uint64_t generation);
 
   ShutdownPhase m_phase{ShutdownPhase::Idle};
   std::atomic<bool> m_shuttingDown{false};
   std::atomic<bool> m_allowWindowClose{false};
   std::atomic<bool> m_completed{false};
+  std::atomic<uint64_t> m_generation{0};
 
   QString m_shutdownReason;
   QString m_activeAtomicOperation;

@@ -102,6 +102,7 @@ private slots:
     void testP3GlobalAndPerDspApplicationAndExclusions();
     void testP3InvalidFilePreservesPriorState();
     void testP3RenderPathReflectsGlobalPreset();
+    void testListeningPresetUserApplyPersistAndIsolation();
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -965,6 +966,100 @@ void TestDspPresets::testP3RenderPathReflectsGlobalPreset() {
                             .arg(res.value(QStringLiteral("maxAbsDiff")).toDouble())
                             .arg(res.value(QStringLiteral("listeningLeakage")).toDouble())));
     QCOMPARE(res.value(QStringLiteral("listeningLeakage")).toDouble(), 0.0);
+}
+
+void TestDspPresets::testListeningPresetUserApplyPersistAndIsolation() {
+    auto &sm = SettingsManager::instance();
+    sm.resetForTesting();
+    sm.setConfigFilePathForTesting(m_tempDir->filePath(QStringLiteral("lc_settings.json")));
+    QVERIFY(sm.load());
+
+    {
+        EngineController ctrl;
+        QVERIFY(ctrl.initialize(true));
+
+        // 5. Verify Harman Target has strictly monotonic frequencies and +2.5 dB on band 11 (4000 Hz)
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("Harman Target")));
+        double prevL = 0.0;
+        double prevR = 0.0;
+        for (int i = 0; i < 16; ++i) {
+            const double fl = ctrl.getListeningBand(false, i).value(QStringLiteral("frequency")).toDouble();
+            const double fr = ctrl.getListeningBand(true, i).value(QStringLiteral("frequency")).toDouble();
+            QVERIFY2(fl > prevL, qPrintable(QStringLiteral("Non-monotonic left freq at band %1").arg(i)));
+            QVERIFY2(fr > prevR, qPrintable(QStringLiteral("Non-monotonic right freq at band %1").arg(i)));
+            prevL = fl;
+            prevR = fr;
+        }
+        QCOMPARE(ctrl.getListeningBand(false, 7).value(QStringLiteral("frequency")).toDouble(), 630.0);
+        QCOMPARE(ctrl.getListeningBand(false, 7).value(QStringLiteral("gainDb")).toDouble(), 0.0);
+        QCOMPARE(ctrl.getListeningBand(false, 11).value(QStringLiteral("frequency")).toDouble(), 4000.0);
+        QCOMPARE(ctrl.getListeningBand(false, 11).value(QStringLiteral("gainDb")).toDouble(), 2.5);
+
+        // 1. Save user LC preset with asymmetric bands & preamp, switch away, then apply via setListeningPreset()
+        ctrl.setListeningBand(false, 5, 250.0, -3.5, 1.8, 0, true);
+        ctrl.setListeningBand(true, 5, 250.0, 2.5, 1.2, 0, true);
+        ctrl.setListeningPreampDb(-2.0);
+        QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("Custom"));
+        QVERIFY(ctrl.saveListeningPreset(QStringLiteral("UserStudioLC"), false));
+        QVERIFY(!ctrl.saveListeningPreset(QStringLiteral("UserStudioLC"), false)); // duplicate without overwrite must fail
+        QVERIFY(!ctrl.saveListeningPreset(QStringLiteral("Monitor Flat"), false)); // built-in read-only must fail
+
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+        QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("Monitor Flat"));
+        QCOMPARE(ctrl.getListeningBand(false, 5).value(QStringLiteral("gainDb")).toDouble(), 0.0);
+        QCOMPARE(ctrl.getListeningPreampDb(), 0.0);
+
+        QVERIFY(ctrl.setListeningPreset(QStringLiteral("UserStudioLC")));
+        QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("UserStudioLC"));
+        QCOMPARE(ctrl.getListeningBand(false, 5).value(QStringLiteral("gainDb")).toDouble(), -3.5);
+        QCOMPARE(ctrl.getListeningBand(true, 5).value(QStringLiteral("gainDb")).toDouble(), 2.5);
+        QCOMPARE(ctrl.getListeningPreampDb(), -2.0);
+        QCOMPARE(sm.listeningPreset(), QStringLiteral("UserStudioLC"));
+
+        // 3. Non-existent preset returns false, keeps prior state, and logs Failed + PresetNotFound
+        QVERIFY(!ctrl.setListeningPreset(QStringLiteral("DoesNotExistLC")));
+        QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("UserStudioLC"));
+        QCOMPARE(ctrl.getListeningBand(false, 5).value(QStringLiteral("gainDb")).toDouble(), -3.5);
+        QCOMPARE(ctrl.lastDspPresetReport().value(QStringLiteral("ok")).toBool(), false);
+        desk32::core::log::LogService::instance().flush();
+        desk32::core::log::LogFilter lf;
+        lf.category = "ListeningCorrection";
+        lf.status = "Failed";
+        lf.target = "DoesNotExistLC";
+        const auto failLogs = desk32::core::log::LogService::instance().queryLogs(lf);
+        QVERIFY(!failLogs.empty());
+        QCOMPARE(failLogs.front().errorCode, desk32::core::log::ErrorCode::PresetNotFound);
+
+        // 4. applyPeqPreset() must NEVER load Listening Correction presets into Mastering PEQ
+        ctrl.applyPeqPreset(QStringLiteral("Monitor Flat"));
+        QCOMPARE(ctrl.getPeqBand(false, 5).value(QStringLiteral("gainDb")).toDouble(), 0.0);
+        ctrl.applyPeqPreset(QStringLiteral("UserStudioLC"));
+        QCOMPARE(ctrl.getPeqBand(false, 5).value(QStringLiteral("gainDb")).toDouble(), 0.0);
+        ctrl.applyPeqPreset(QStringLiteral("Acoustic Clarity"));
+        QCOMPARE(ctrl.getPeqBand(false, 5).value(QStringLiteral("gainDb")).toDouble(), 0.0);
+        desk32::core::log::LogService::instance().flush();
+        desk32::core::log::LogFilter pf;
+        pf.category = "DSP";
+        pf.status = "Failed";
+        pf.target = "UserStudioLC";
+        const auto peqFailLogs = desk32::core::log::LogService::instance().queryLogs(pf);
+        QVERIFY(!peqFailLogs.empty());
+        QCOMPARE(peqFailLogs.front().errorCode, desk32::core::log::ErrorCode::PresetNotFound);
+    }
+
+    // 2. Startup restore (new EngineController reading SettingsManager) restores user LC preset
+    {
+        EngineController restoredCtrl;
+        QVERIFY(restoredCtrl.initialize(true));
+        QCOMPARE(restoredCtrl.listeningPresetName(), QStringLiteral("UserStudioLC"));
+        QCOMPARE(restoredCtrl.getListeningBand(false, 5).value(QStringLiteral("gainDb")).toDouble(), -3.5);
+        QCOMPARE(restoredCtrl.getListeningBand(true, 5).value(QStringLiteral("gainDb")).toDouble(), 2.5);
+        QCOMPARE(restoredCtrl.getListeningPreampDb(), -2.0);
+    }
+
+    QVERIFY(PresetManager::instance().deletePreset(
+        QString::fromLatin1(PresetCategories::ListeningCorrection), QStringLiteral("UserStudioLC")));
+    sm.resetForTesting();
 }
 
 QTEST_MAIN(TestDspPresets)

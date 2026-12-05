@@ -421,6 +421,96 @@ bool PresetManager::deletePreset(const QString& category, const QString& presetN
     return ok;
 }
 
+bool PresetManager::hasUserPreset(const QString& category, const QString& presetName) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const QString trimmed = presetName.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+    const QString cleanName = sanitizeName(trimmed);
+    if (isFactoryPreset(category, trimmed) || isFactoryPreset(category, cleanName)) {
+        return false;
+    }
+    const QString filePath = categoryDirectory(category) + "/" + cleanName + ".json";
+    return QFile::exists(filePath);
+}
+
+bool PresetManager::renamePreset(const QString& category,
+                                 const QString& oldName,
+                                 const QString& newName,
+                                 bool overwrite,
+                                 QString* outError) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const QString trimmedOld = oldName.trimmed();
+    const QString trimmedNew = newName.trimmed();
+    if (trimmedOld.isEmpty() || trimmedNew.isEmpty()) {
+        if (outError) *outError = QStringLiteral("Preset name cannot be empty.");
+        return false;
+    }
+    if (isFactoryPreset(category, trimmedOld)) {
+        if (outError) *outError = QStringLiteral("Built-in factory presets cannot be renamed.");
+        return false;
+    }
+    const QString cleanNew = sanitizeName(trimmedNew);
+    if (isFactoryPreset(category, trimmedNew) || isFactoryPreset(category, cleanNew)) {
+        if (outError) {
+            *outError = QStringLiteral("Cannot overwrite read-only built-in preset '%1'.").arg(cleanNew);
+        }
+        return false;
+    }
+
+    const QString dirPath = categoryDirectory(category);
+    const QString cleanOld = sanitizeName(trimmedOld);
+    const QString srcPath = dirPath + "/" + cleanOld + ".json";
+    if (!QFile::exists(srcPath)) {
+        if (outError) *outError = QStringLiteral("User preset '%1' not found.").arg(oldName);
+        return false;
+    }
+
+    const QString dstPath = dirPath + "/" + cleanNew + ".json";
+    if (dstPath != srcPath && QFile::exists(dstPath) && !overwrite) {
+        if (outError) *outError = QStringLiteral("A preset named '%1' already exists.").arg(cleanNew);
+        return false;
+    }
+
+    QFile srcFile(srcPath);
+    if (!srcFile.open(QIODevice::ReadOnly)) {
+        if (outError) *outError = QStringLiteral("Failed to read preset '%1'.").arg(oldName);
+        return false;
+    }
+    QJsonParseError parseError{};
+    QJsonDocument doc = QJsonDocument::fromJson(srcFile.readAll(), &parseError);
+    srcFile.close();
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (outError) *outError = QStringLiteral("Preset JSON parse error in '%1'.").arg(oldName);
+        return false;
+    }
+
+    QJsonObject obj = doc.object();
+    obj["name"] = cleanNew;
+    if (obj.contains("preset_name") || category == PresetCategories::ListeningCorrection) {
+        obj["preset_name"] = cleanNew;
+    }
+    obj["saved_at"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+
+    QSaveFile saveFile(dstPath);
+    if (!saveFile.open(QIODevice::WriteOnly)) {
+        if (outError) *outError = QStringLiteral("Failed to write renamed preset '%1'.").arg(cleanNew);
+        return false;
+    }
+    saveFile.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    if (!saveFile.commit()) {
+        if (outError) *outError = QStringLiteral("Failed to commit renamed preset '%1'.").arg(cleanNew);
+        return false;
+    }
+
+    if (dstPath != srcPath) {
+        QFile::remove(srcPath);
+    }
+    emit presetSaved(category, cleanNew);
+    return true;
+}
+
 QString PresetManager::findUserDspPresetFileLocked(DspPresetKind kind,
                                                    DspPresetTarget target,
                                                    const QString& idOrName) const {

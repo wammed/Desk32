@@ -67,8 +67,15 @@ public:
     /// Check if a preset is a read-only factory preset
     [[nodiscard]] bool isFactoryPreset(const QString& category, const QString& presetName) const;
 
+    /// Check if a user-saved preset file exists for a non-factory preset name
+    [[nodiscard]] bool hasUserPreset(const QString& category, const QString& presetName) const;
+
     /// Save a preset to JSON (atomic write with .tmp rename)
     bool savePreset(const QString& category, const QString& presetName, const QJsonObject& data, bool overwrite = true);
+
+    /// Rename a user-saved preset JSON file atomically
+    bool renamePreset(const QString& category, const QString& oldName, const QString& newName,
+                      bool overwrite = false, QString* outError = nullptr);
 
     /// Load a preset from JSON
     [[nodiscard]] QJsonObject loadPreset(const QString& category, const QString& presetName) const;

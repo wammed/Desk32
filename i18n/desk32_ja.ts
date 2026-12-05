@@ -2502,6 +2502,10 @@ PRESERVE</source>
         <source>Applied Listening Correction &apos;%1&apos;.</source>
         <translation>リスニング補正 &apos;%1&apos; を適用しました。</translation>
     </message>
+    <message>
+        <source>Failed to apply Listening Correction &apos;%1&apos;.</source>
+        <translation>リスニング補正 &apos;%1&apos; の適用に失敗しました。</translation>
+    </message>
 </context>
 <context>
     <name>PrototypeGallery</name>

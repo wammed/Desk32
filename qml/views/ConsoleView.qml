@@ -1675,15 +1675,29 @@ Item {
                             }
                             ConsoleComboBox {
                                 id: routingPresetCombo
+                                objectName: "routingPresetCombo"
                                 implicitWidth: 168
                                 implicitHeight: 24
                                 font.pixelSize: 10
                                 font.bold: true
-                                model: EngineController.availableListeningPresets()
-                                currentIndex: Math.max(0, model.indexOf(EngineController.listeningPresetName))
+                                model: EngineController.listeningPresetNames
+                                fallbackDisplayText: EngineController.listeningPresetName
                                 enabled: EngineController.outputRoutingMode === 0 && !consoleRoot.isDirect
+                                function syncSelection() {
+                                    currentIndex = model ? model.indexOf(EngineController.listeningPresetName) : -1
+                                }
+                                Component.onCompleted: syncSelection()
+                                Connections {
+                                    target: EngineController
+                                    function onListeningPresetChanged() { routingPresetCombo.syncSelection() }
+                                    function onPresetManagementChanged() { routingPresetCombo.syncSelection() }
+                                }
                                 onActivated: function(idx) {
-                                    EngineController.setListeningPreset(model[idx])
+                                    if (idx >= 0 && idx < model.length) {
+                                        if (!EngineController.setListeningPreset(model[idx])) {
+                                            syncSelection()
+                                        }
+                                    }
                                 }
                             }
                         }

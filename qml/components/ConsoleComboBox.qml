@@ -6,11 +6,12 @@ ComboBox {
 
     implicitHeight: 30
     font.pixelSize: 11
+    property string fallbackDisplayText: ""
 
     contentItem: Label {
         leftPadding: 10
         rightPadding: 26
-        text: control.displayText
+        text: control.currentIndex >= 0 ? control.displayText : control.fallbackDisplayText
         font: control.font
         color: control.enabled ? "#DCE6F0" : "#677584"
         verticalAlignment: Text.AlignVCenter

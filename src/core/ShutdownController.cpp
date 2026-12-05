@@ -379,6 +379,7 @@ void ShutdownController::startShutdownSequence(const QString &reason) {
   if (m_shuttingDown.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
+  const uint64_t gen = m_generation.load(std::memory_order_acquire);
   m_atomicHangTimer->stop();
   m_phase = ShutdownPhase::ShuttingDown;
   setStatusText(tr("Shutting down..."));
@@ -393,15 +394,19 @@ void ShutdownController::startShutdownSequence(const QString &reason) {
   ctrl.beginAudioFadeOutForShutdown();
 
   if (needFadeDelay && QCoreApplication::instance()) {
-    QTimer::singleShot(25, this, [this, reason]() {
-      continueAfterAudioFade(reason);
+    QTimer::singleShot(25, this, [this, reason, gen]() {
+      continueAfterAudioFade(reason, gen);
     });
   } else {
-    continueAfterAudioFade(reason);
+    continueAfterAudioFade(reason, gen);
   }
 }
 
-void ShutdownController::continueAfterAudioFade(const QString &reason) {
+void ShutdownController::continueAfterAudioFade(const QString &reason,
+                                                uint64_t generation) {
+  if (generation != m_generation.load(std::memory_order_acquire)) {
+    return;
+  }
   auto &ctrl = EngineController::instance();
   ctrl.stopAllDecksForShutdown(QStringLiteral("app_shutdown"));
 
@@ -411,11 +416,12 @@ void ShutdownController::continueAfterAudioFade(const QString &reason) {
   if (m_shutdownThread.joinable()) {
     m_shutdownThread.join();
   }
-  m_shutdownThread =
-      std::thread([this, reason]() { runWorkerTeardown(reason); });
+  m_shutdownThread = std::thread(
+      [this, reason, generation]() { runWorkerTeardown(reason, generation); });
 }
 
-void ShutdownController::runWorkerTeardown(const QString &reason) {
+void ShutdownController::runWorkerTeardown(const QString &reason,
+                                           uint64_t generation) {
   auto &ctrl = EngineController::instance();
   auto &ws = engine::workspace::WorkspaceManager::instance();
   auto &render = engine::render::RenderEngine::instance();
@@ -490,13 +496,17 @@ void ShutdownController::runWorkerTeardown(const QString &reason) {
   // Step 7: Dispatch final resource destruction & application exit to main thread
   if (QCoreApplication::instance()) {
     QMetaObject::invokeMethod(
-        this, [this]() { finishOnMainThread(); }, Qt::QueuedConnection);
+        this, [this, generation]() { finishOnMainThread(generation); },
+        Qt::QueuedConnection);
   } else {
-    finishOnMainThread();
+    finishOnMainThread(generation);
   }
 }
 
-void ShutdownController::finishOnMainThread() {
+void ShutdownController::finishOnMainThread(uint64_t generation) {
+  if (generation != m_generation.load(std::memory_order_acquire)) {
+    return;
+  }
   if (m_shutdownThread.joinable()) {
     m_shutdownThread.join();
   }
@@ -559,8 +569,12 @@ void ShutdownController::setTimeoutsForTesting(uint32_t audioStopMs,
 }
 
 void ShutdownController::resetForTesting() {
+  m_generation.fetch_add(1, std::memory_order_acq_rel);
   if (m_shutdownThread.joinable()) {
     m_shutdownThread.join();
+  }
+  if (QCoreApplication::instance()) {
+    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
   }
   m_atomicHangTimer->stop();
   m_shuttingDown.store(false, std::memory_order_release);

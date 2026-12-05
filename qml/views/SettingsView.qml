@@ -20,6 +20,7 @@ Item {
     property int cacheFileCount: 0
     property string cachePathText: ""
     property string feedbackBanner: ""
+    property bool feedbackBannerIsError: false
     property bool resetDefaultsArmed: false
 
     function formatBytes(bytes) {
@@ -190,6 +191,7 @@ Item {
                     accentColor: "#00E676"
                     onClicked: {
                         var ok = SettingsManager.save()
+                        settingsRoot.feedbackBannerIsError = !ok
                         settingsRoot.feedbackBanner = ok ? qsTr("Saved configuration to %1").arg(SettingsManager.configFilePath) : qsTr("Failed to save configuration")
                     }
                 }
@@ -218,11 +220,24 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 30
                     height: 30; radius: 4
-                    color: "#092117"; border.color: "#227A54"
+                    color: settingsRoot.feedbackBannerIsError ? "#2E1216" : "#092117"
+                    border.color: settingsRoot.feedbackBannerIsError ? "#FF5252" : "#227A54"
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 8
-                        Label { Layout.fillWidth: true; Layout.minimumWidth: 0; text: settingsRoot.feedbackBanner; font.family: "Monospace"; font.pixelSize: 10; color: "#B9F6CA"; elide: Text.ElideMiddle }
-                        ConsoleButton { text: "✕"; implicitWidth: 24; implicitHeight: 20; fontSize: 9; onClicked: settingsRoot.feedbackBanner = "" }
+                        Label {
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            text: settingsRoot.feedbackBanner
+                            font.family: "Monospace"; font.pixelSize: 10
+                            color: settingsRoot.feedbackBannerIsError ? "#FFB3B8" : "#B9F6CA"
+                            elide: Text.ElideMiddle
+                        }
+                        ConsoleButton {
+                            text: "✕"; implicitWidth: 24; implicitHeight: 20; fontSize: 9
+                            onClicked: {
+                                settingsRoot.feedbackBanner = ""
+                                settingsRoot.feedbackBannerIsError = false
+                            }
+                        }
                     }
                 }
 
@@ -466,11 +481,35 @@ Item {
 
                                 Label { text: qsTr("Active Listening Correction Preset"); font.pixelSize: 12; color: "#BCC8D4" }
                                 ConsoleComboBox {
+                                    id: settingsListeningPresetCombo
+                                    objectName: "settingsListeningPresetCombo"
                                     Layout.fillWidth: true
                                     implicitHeight: 32
-                                    model: EngineController.availableListeningPresets()
-                                    currentIndex: Math.max(0, model.indexOf(EngineController.listeningPresetName))
-                                    onActivated: EngineController.setListeningPreset(currentText)
+                                    model: EngineController.listeningPresetNames
+                                    fallbackDisplayText: EngineController.listeningPresetName
+                                    function syncSelection() {
+                                        currentIndex = model ? model.indexOf(EngineController.listeningPresetName) : -1
+                                    }
+                                    Component.onCompleted: syncSelection()
+                                    Connections {
+                                        target: EngineController
+                                        function onListeningPresetChanged() { settingsListeningPresetCombo.syncSelection() }
+                                        function onPresetManagementChanged() { settingsListeningPresetCombo.syncSelection() }
+                                    }
+                                    onActivated: function(idx) {
+                                        if (idx >= 0 && idx < model.length) {
+                                            var selected = model[idx]
+                                            var ok = EngineController.setListeningPreset(selected)
+                                            if (!ok) {
+                                                var rep = EngineController.lastDspPresetReport()
+                                                settingsRoot.feedbackBannerIsError = true
+                                                settingsRoot.feedbackBanner = (rep && rep.errorMessage)
+                                                    ? rep.errorMessage
+                                                    : qsTr("Failed to apply Listening Correction preset '%1'.").arg(selected)
+                                                syncSelection()
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -524,6 +563,7 @@ Item {
                                         onClicked: {
                                             var ok = EngineController.clearWaveformCache()
                                             settingsRoot.refresh()
+                                            settingsRoot.feedbackBannerIsError = !ok
                                             settingsRoot.feedbackBanner = ok ? qsTr("Cleared disk waveform cache.") : qsTr("Failed to remove one or more cache files.")
                                         }
                                     }
@@ -565,6 +605,7 @@ Item {
                                             SettingsManager.resetToDefaults(true)
                                             settingsRoot.resetDefaultsArmed = false
                                             settingsRoot.refresh()
+                                            settingsRoot.feedbackBannerIsError = false
                                             settingsRoot.feedbackBanner = qsTr("Settings reset to factory console defaults.")
                                         }
                                     }

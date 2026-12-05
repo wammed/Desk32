@@ -294,12 +294,10 @@ public:
         } else if (presetName == "Harman Target") {
             leftBands[1].frequency = 60.0;
             leftBands[1].gainDb = 4.0;   // Low boost
-            leftBands[7].frequency = 4000.0;
-            leftBands[7].gainDb = 2.5;   // Presence boost
+            leftBands[11].gainDb = 2.5;  // Presence boost at 4000 Hz
             rightBands[1].frequency = 60.0;
             rightBands[1].gainDb = 4.0;
-            rightBands[7].frequency = 4000.0;
-            rightBands[7].gainDb = 2.5;
+            rightBands[11].gainDb = 2.5;
         } else if (presetName == "Bass Punch") {
             leftBands[2].gainDb = 3.5;   // 63 Hz
             leftBands[3].gainDb = 2.0;   // 100 Hz

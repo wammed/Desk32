@@ -40,7 +40,7 @@ ScrollableModalPopup {
     function refreshLists() {
         globalPresets = EngineController.listGlobalDspPresets()
         perDspPresets = EngineController.listPerDspPresets(selectedDspTarget)
-        listeningPresets = EngineController.availableListeningPresets()
+        listeningPresets = EngineController.listListeningPresets()
     }
 
     function updateStatusFromReport(fallbackOkText) {
@@ -75,18 +75,8 @@ ScrollableModalPopup {
             statusMessage = qsTr("Enter a preset name before saving.")
             return
         }
-        if (kindStr === "listening") {
-            var data = EngineController.captureCurrentStateAsPreset("listening_correction")
-            var okLc = EngineController.savePreset("listening_correction", trimmed, data)
-            statusIsError = !okLc
-            statusMessage = okLc ? qsTr("Saved Listening Correction preset '%1'.").arg(trimmed)
-                                 : qsTr("Could not save Listening Correction preset '%1' (read-only factory name?).").arg(trimmed)
-            if (okLc) saveNameInput.text = ""
-            refreshLists()
-            return
-        }
 
-        var tgt = (kindStr === "global") ? "all" : selectedDspTarget
+        var tgt = (kindStr === "global") ? "all" : (kindStr === "per-dsp" ? selectedDspTarget : "")
         if (EngineController.isBuiltInDspPreset(kindStr, tgt, trimmed)) {
             statusIsError = true
             statusMessage = qsTr("Cannot overwrite read-only built-in preset '%1'.").arg(trimmed)
@@ -101,14 +91,22 @@ ScrollableModalPopup {
     }
 
     function executeSave(kindStr, trimmed, overwrite) {
-        var ok = (kindStr === "global")
-                 ? EngineController.saveGlobalDspPreset(trimmed, overwrite)
-                 : EngineController.savePerDspPreset(selectedDspTarget, trimmed, overwrite)
+        var ok = false
+        if (kindStr === "global") {
+            ok = EngineController.saveGlobalDspPreset(trimmed, overwrite)
+        } else if (kindStr === "listening") {
+            ok = EngineController.saveListeningPreset(trimmed, overwrite)
+        } else {
+            ok = EngineController.savePerDspPreset(selectedDspTarget, trimmed, overwrite)
+        }
         pendingOverwriteKind = ""
         pendingOverwriteName = ""
         if (ok) {
             saveNameInput.text = ""
-            updateStatusFromReport(qsTr("Saved preset '%1'.").arg(trimmed))
+            updateStatusFromReport(
+                kindStr === "listening"
+                    ? qsTr("Saved Listening Correction preset '%1'.").arg(trimmed)
+                    : qsTr("Saved preset '%1'.").arg(trimmed))
         } else {
             updateStatusFromReport(qsTr("Save failed."))
         }
@@ -339,6 +337,7 @@ ScrollableModalPopup {
 
         TextField {
             id: saveNameInput
+            objectName: "presetSaveNameInput"
             Layout.fillWidth: true
             implicitHeight: 32
             placeholderText: presetModal.activeLayer === 0
@@ -399,6 +398,7 @@ ScrollableModalPopup {
                 wrapMode: Text.WordWrap
             }
             ConsoleButton {
+                objectName: "presetOverwriteConfirmBtn"
                 implicitWidth: 94
                 implicitHeight: 26
                 text: qsTr("OVERWRITE")
@@ -445,6 +445,7 @@ ScrollableModalPopup {
 
             TextField {
                 id: renameField
+                objectName: "presetRenameInput"
                 Layout.fillWidth: true
                 implicitHeight: 26
                 text: presetModal.renamingPresetName
@@ -456,9 +457,12 @@ ScrollableModalPopup {
                     color: "#080C10"
                     border.color: "#2F5068"
                 }
+                onAccepted: renameApplyBtn.clicked()
             }
 
             ConsoleButton {
+                id: renameApplyBtn
+                objectName: "presetRenameApplyBtn"
                 implicitWidth: 78
                 implicitHeight: 26
                 text: qsTr("APPLY")
@@ -466,7 +470,8 @@ ScrollableModalPopup {
                 accentColor: "#00E5FF"
                 highlighted: true
                 onClicked: {
-                    var k = presetModal.activeLayer === 0 ? "global" : "per-dsp"
+                    var k = presetModal.activeLayer === 0 ? "global"
+                            : (presetModal.activeLayer === 1 ? "per-dsp" : "listening")
                     var ok = EngineController.renameUserDspPreset(k, presetModal.selectedDspTarget,
                                                                   presetModal.renamingPresetId, renameField.text, false)
                     presetModal.renamingPresetId = ""
@@ -500,6 +505,7 @@ ScrollableModalPopup {
 
         Label {
             id: statusLbl
+            objectName: "presetModalStatusLabel"
             anchors.fill: parent
             anchors.margins: 6
             text: presetModal.statusMessage
@@ -625,9 +631,9 @@ ScrollableModalPopup {
             model: presetModal.listeningPresets
 
             Rectangle {
-                readonly property bool isActiveLc: modelData === EngineController.listeningPresetName
+                readonly property bool isActiveLc: modelData.name === EngineController.listeningPresetName
                 Layout.fillWidth: true
-                implicitHeight: 36
+                implicitHeight: 38
                 radius: 4
                 color: isActiveLc ? "#2A2112" : "#11161D"
                 border.color: isActiveLc ? "#F5B841" : "#242E3A"
@@ -638,9 +644,26 @@ ScrollableModalPopup {
                     anchors.rightMargin: 8
                     spacing: 8
 
+                    Rectangle {
+                        implicitWidth: lcBadgeText.implicitWidth + 10
+                        implicitHeight: 18
+                        radius: 2
+                        color: modelData.isFactory ? "#1B2836" : "#1D2B1F"
+                        border.color: modelData.isFactory ? "#3B5B78" : "#3E7A4B"
+                        Label {
+                            id: lcBadgeText
+                            anchors.centerIn: parent
+                            text: modelData.isFactory ? qsTr("BUILT-IN") : qsTr("USER")
+                            font.family: "Monospace"
+                            font.pixelSize: 8
+                            font.bold: true
+                            color: modelData.isFactory ? "#8EC8EB" : "#8EE8A2"
+                        }
+                    }
+
                     Label {
                         Layout.fillWidth: true
-                        text: modelData
+                        text: modelData.name
                         font.family: "Monospace"
                         font.pixelSize: 11
                         font.bold: isActiveLc
@@ -656,9 +679,41 @@ ScrollableModalPopup {
                         accentColor: "#F5B841"
                         highlighted: isActiveLc
                         onClicked: {
-                            EngineController.setListeningPreset(modelData)
-                            presetModal.statusIsError = false
-                            presetModal.statusMessage = qsTr("Applied Listening Correction '%1'.").arg(modelData)
+                            var ok = EngineController.setListeningPreset(modelData.name)
+                            presetModal.updateStatusFromReport(
+                                ok ? qsTr("Applied Listening Correction '%1'.").arg(modelData.name)
+                                   : qsTr("Failed to apply Listening Correction '%1'.").arg(modelData.name))
+                            presetModal.refreshLists()
+                        }
+                    }
+
+                    ConsoleButton {
+                        visible: !modelData.isFactory
+                        implicitWidth: 68
+                        implicitHeight: 26
+                        text: qsTr("RENAME")
+                        fontSize: 9
+                        onClicked: {
+                            presetModal.renamingPresetId = modelData.id
+                            presetModal.renamingPresetName = modelData.name
+                            renameField.text = modelData.name
+                            renameField.forceActiveFocus()
+                        }
+                    }
+
+                    ConsoleButton {
+                        visible: !modelData.isFactory
+                        implicitWidth: 64
+                        implicitHeight: 26
+                        text: qsTr("DEL")
+                        fontSize: 9
+                        accentColor: "#FF5252"
+                        onClicked: {
+                            var ok = EngineController.deleteUserDspPreset("listening", "", modelData.id)
+                            presetModal.updateStatusFromReport(
+                                ok ? qsTr("Deleted '%1'.").arg(modelData.name)
+                                   : qsTr("Delete failed."))
+                            presetModal.refreshLists()
                         }
                     }
                 }

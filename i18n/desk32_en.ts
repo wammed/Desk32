@@ -2432,7 +2432,11 @@ PRESERVE</source>
     <message>
         <location filename="../qml/components/PresetModalPopup.qml" line="661"/>
         <source>Applied Listening Correction &apos;%1&apos;.</source>
-        <translation type="unfinished"></translation>
+        <translation>Applied Listening Correction &apos;%1&apos;.</translation>
+    </message>
+    <message>
+        <source>Failed to apply Listening Correction &apos;%1&apos;.</source>
+        <translation>Failed to apply Listening Correction &apos;%1&apos;.</translation>
     </message>
 </context>
 <context>

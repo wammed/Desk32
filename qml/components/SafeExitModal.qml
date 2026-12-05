@@ -258,6 +258,7 @@ Popup {
                     }
                     implicitHeight: 34
                     Layout.minimumWidth: 116
+                    Layout.preferredWidth: implicitWidth
                     leftPadding: 20; rightPadding: 20
                     fontSize: 12
                     accentColor: "#9AA9B8"
@@ -303,6 +304,7 @@ Popup {
                     text: qsTr("Keep Waiting")
                     implicitHeight: 34
                     Layout.minimumWidth: 116
+                    Layout.preferredWidth: implicitWidth
                     leftPadding: 20; rightPadding: 20
                     fontSize: 12
                     accentColor: "#00E5FF"
@@ -355,6 +357,7 @@ Popup {
                     }
                     implicitHeight: 34
                     Layout.minimumWidth: 116
+                    Layout.preferredWidth: implicitWidth
                     leftPadding: 20; rightPadding: 20
                     fontSize: 12
                     anodizedFill: exitModal.phase === 3 || exitModal.phase === 4 || exitModal.phase === 6

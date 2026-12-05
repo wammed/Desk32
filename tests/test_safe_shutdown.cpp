@@ -12,6 +12,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -580,6 +581,14 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
   QVERIFY(mainObj != nullptr);
   auto *win = qobject_cast<QQuickWindow *>(mainObj.get());
   QVERIFY(win != nullptr);
+  const auto closeWindowGuard = qScopeGuard([&]() {
+    if (win) {
+      win->close();
+      win = nullptr;
+    }
+    mainObj.reset();
+    QCoreApplication::processEvents();
+  });
   win->setVisibility(QWindow::Windowed);
   win->resize(1280, 720);
   win->show();
@@ -608,32 +617,63 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
           win->activeFocusItem()->objectName() ==
               QStringLiteral("exitModalCancelBtn"),
       2000);
-  auto verifyButtonNoElide = [](QObject *btn) {
+  auto checkButtonNoElide = [](QObject *btn, QString *errOut) -> bool {
     auto *btnItem = qobject_cast<QQuickItem *>(btn);
-    QVERIFY(btnItem != nullptr);
-    QTRY_VERIFY_WITH_TIMEOUT(btnItem->width() >= 116.0, 1000);
+    if (!btnItem) {
+      if (errOut) {
+        *errOut = QStringLiteral("Button is not a QQuickItem");
+      }
+      return false;
+    }
+    const qreal minExpected = std::max<qreal>(116.0, btnItem->implicitWidth());
+    if (btnItem->width() < minExpected) {
+      if (errOut) {
+        *errOut = QStringLiteral("Button '%1' width %2 < expected %3")
+                      .arg(btn->property("text").toString())
+                      .arg(btnItem->width())
+                      .arg(minExpected);
+      }
+      return false;
+    }
     const auto children = btn->findChildren<QObject *>();
     bool checkedLabel = false;
     for (QObject *ch : children) {
       if (ch->property("truncated").isValid() &&
           ch->property("text").toString() ==
               btn->property("text").toString()) {
-        QVERIFY2(!ch->property("truncated").toBool(),
-                 qPrintable(QStringLiteral("Button text truncated: ") +
-                            btn->property("text").toString()));
+        if (ch->property("truncated").toBool()) {
+          if (errOut) {
+            *errOut = QStringLiteral("Button text truncated: ") +
+                      btn->property("text").toString();
+          }
+          return false;
+        }
         auto *lblItem = qobject_cast<QQuickItem *>(ch);
-        QVERIFY(lblItem != nullptr);
-        QVERIFY2(lblItem->width() >= lblItem->implicitWidth(),
-                 qPrintable(QStringLiteral("Label narrower than implicitWidth: %1 < %2")
-                                .arg(lblItem->width())
-                                .arg(lblItem->implicitWidth())));
+        if (!lblItem || lblItem->width() < lblItem->implicitWidth()) {
+          if (errOut) {
+            *errOut =
+                QStringLiteral("Label narrower than implicitWidth: %1 < %2")
+                    .arg(lblItem ? lblItem->width() : -1.0)
+                    .arg(lblItem ? lblItem->implicitWidth() : -1.0);
+          }
+          return false;
+        }
         checkedLabel = true;
       }
     }
-    QVERIFY(checkedLabel);
+    if (!checkedLabel && errOut) {
+      *errOut = QStringLiteral("Matching label child not found for button: ") +
+                btn->property("text").toString();
+    }
+    return checkedLabel;
   };
-  verifyButtonNoElide(cancelBtn);
-  verifyButtonNoElide(confirmBtn);
+  {
+    QString elideErr;
+    QTRY_VERIFY2_WITH_TIMEOUT(checkButtonNoElide(cancelBtn, &elideErr),
+                              qPrintable(elideErr), 2000);
+    QTRY_VERIFY2_WITH_TIMEOUT(checkButtonNoElide(confirmBtn, &elideErr),
+                              qPrintable(elideErr), 2000);
+  }
 
   // Pressing Enter immediately on open must NOT start shutdown
   QTest::keyClick(win, Qt::Key_Return);
@@ -711,8 +751,13 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
           win->activeFocusItem()->objectName() ==
               QStringLiteral("exitModalCancelBtn"),
       2000);
-  verifyButtonNoElide(cancelBtn);
-  verifyButtonNoElide(confirmBtn);
+  {
+    QString elideErr;
+    QTRY_VERIFY2_WITH_TIMEOUT(checkButtonNoElide(cancelBtn, &elideErr),
+                              qPrintable(elideErr), 2000);
+    QTRY_VERIFY2_WITH_TIMEOUT(checkButtonNoElide(confirmBtn, &elideErr),
+                              qPrintable(elideErr), 2000);
+  }
   QTest::keyClick(win, Qt::Key_Return);
   QTRY_COMPARE_WITH_TIMEOUT(
       sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::Idle),
@@ -752,8 +797,13 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
           win->activeFocusItem()->objectName() ==
               QStringLiteral("exitModalCancelBtn"),
       2000);
-  verifyButtonNoElide(cancelBtn);
-  verifyButtonNoElide(confirmBtn);
+  {
+    QString elideErr;
+    QTRY_VERIFY2_WITH_TIMEOUT(checkButtonNoElide(cancelBtn, &elideErr),
+                              qPrintable(elideErr), 2000);
+    QTRY_VERIFY2_WITH_TIMEOUT(checkButtonNoElide(confirmBtn, &elideErr),
+                              qPrintable(elideErr), 2000);
+  }
   QTest::keyClick(win, Qt::Key_Return);
   QTRY_COMPARE_WITH_TIMEOUT(
       sc.phase(), static_cast<int>(ShutdownController::ShutdownPhase::Idle),
@@ -791,8 +841,13 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
   auto *keepWaitingBtn =
       modalObj->findChild<QObject *>(QStringLiteral("exitModalKeepWaitingBtn"));
   QVERIFY(keepWaitingBtn != nullptr);
-  verifyButtonNoElide(keepWaitingBtn);
-  verifyButtonNoElide(confirmBtn);
+  {
+    QString elideErr;
+    QTRY_VERIFY2_WITH_TIMEOUT(checkButtonNoElide(keepWaitingBtn, &elideErr),
+                              qPrintable(elideErr), 2000);
+    QTRY_VERIFY2_WITH_TIMEOUT(checkButtonNoElide(confirmBtn, &elideErr),
+                              qPrintable(elideErr), 2000);
+  }
 
   // Pressing Enter immediately in Phase 6 must Keep Waiting (NOT force-exit)
   QTest::keyClick(win, Qt::Key_Return);
@@ -808,10 +863,6 @@ void TestSafeShutdown::testModalDefaultFocusEnterEscAndTabAcrossPhases() {
     QVERIFY(doneSpy.wait(5000));
     QVERIFY(sc.hasCompletedShutdown());
   }
-
-  win->close();
-  mainObj.reset();
-  QCoreApplication::processEvents();
 }
 
 QTEST_MAIN(TestSafeShutdown)

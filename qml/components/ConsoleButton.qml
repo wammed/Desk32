@@ -35,7 +35,7 @@ Button {
     ThemeGlow { id: themeGlow }
 
     implicitHeight: 30
-    implicitWidth: Math.max(44, contentLabel.implicitWidth + Math.max(16, leftPadding + rightPadding + 2) + (showLed ? 10 : 0))
+    implicitWidth: Math.max(44, Math.ceil(contentLabel.implicitWidth) + Math.max(16, leftPadding + rightPadding + 4) + (showLed ? 10 : 0))
     leftPadding: 7
     rightPadding: 7
     topPadding: 3

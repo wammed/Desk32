@@ -5508,8 +5508,9 @@ QVariantList EngineController::getPeqCurve(bool isRightChannel, int numPoints) {
 }
 
 void EngineController::applyPeqPreset(const QString &presetName) {
-  bool ok = m_uiPeq.applyPreset(presetName.toStdString());
-  if (ok) {
+  const QString trimmed = presetName.trimmed();
+  if (trimmed == QLatin1String("Monitor Flat") &&
+      m_uiPeq.applyPreset("Monitor Flat")) {
     m_uiPeq.setPreampDb(0.0);
     if (m_pipeline) {
       // P0-21: Publish entire 16-band-per-channel PEQ configuration atomically
@@ -5544,18 +5545,35 @@ void EngineController::applyPeqPreset(const QString &presetName) {
     emit peqParametersChanged();
     emit diagnosticsChanged();
     log::LogService::instance().log("DSP", "ApplyPEQPreset", "Success",
-                                    "Applied PEQ Preset: " + presetName,
+                                    "Applied PEQ Preset: " + trimmed,
                                     "DSPNode", "PEQ");
     return;
   }
 
-  const QJsonObject obj = m_presetManager.loadPreset(
-      engine::preset::PresetCategories::ListeningCorrection, presetName);
-  if (!obj.isEmpty() && applyPeqBandsFromJson(obj, presetName)) {
-    log::LogService::instance().log("DSP", "ApplyPEQPreset", "Success",
-                                    "Applied PEQ Preset: " + presetName,
-                                    "DSPNode", "PEQ");
+  engine::preset::DspPresetDocument doc;
+  engine::preset::PresetValidationReport rep;
+  if (!trimmed.isEmpty() &&
+      !m_presetManager.isFactoryPreset(
+          engine::preset::PresetCategories::ListeningCorrection, trimmed) &&
+      m_presetManager.loadDspPreset(engine::preset::DspPresetKind::PerDsp,
+                                    engine::preset::DspPresetTarget::Peq,
+                                    trimmed, doc, rep) &&
+      applyPerDspPreset(QStringLiteral("peq"), trimmed)) {
+    return;
   }
+
+  QJsonObject det;
+  det.insert(QStringLiteral("preset_id"), presetName);
+  det.insert(QStringLiteral("category"), QStringLiteral("peq"));
+  det.insert(QStringLiteral("stage"), QStringLiteral("preset_load"));
+  log::LogService::instance().log(
+      "DSP", "ApplyPEQPreset", "Failed",
+      QString("Mastering PEQ preset '%1' not found (Listening Correction "
+              "presets cannot be applied to Mastering Chain PEQ).")
+          .arg(presetName),
+      "DSPNode", presetName,
+      QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+      QString(), QString(), log::ErrorCode::PresetNotFound, 0.0);
 }
 
 void EngineController::setFilterParams(double hpfFreq, bool hpfOn, int hpfSlope,
@@ -6016,28 +6034,192 @@ QStringList EngineController::availableListeningPresets() {
       engine::preset::PresetCategories::ListeningCorrection);
 }
 
-void EngineController::setListeningPreset(const QString &presetName) {
-  if (m_pipeline) {
-    // P0-27: Precompute preset coefficients on Control Thread and publish
-    // atomically via Mailbox
-    m_pipeline->paramMailbox().setListeningPreset(presetName.toStdString());
-    m_pipeline->invalidateLevel1Measurement();
+QVariantList EngineController::listListeningPresets() const {
+  QVariantList out;
+  const QStringList names = m_presetManager.listPresets(
+      engine::preset::PresetCategories::ListeningCorrection);
+  for (const QString &name : names) {
+    QVariantMap m;
+    m[QStringLiteral("id")] = name;
+    m[QStringLiteral("name")] = name;
+    m[QStringLiteral("isFactory")] = m_presetManager.isFactoryPreset(
+        engine::preset::PresetCategories::ListeningCorrection, name);
+    out.append(m);
   }
-  bool ok = m_uiListeningCorrection.applyPreset(presetName.toStdString());
-  if (ok) {
-    m_uiListeningCorrection.setPreampDb(0.0);
-    m_listeningPresetName = presetName;
-    if (SettingsManager::instance().isLoaded() && !m_applyingInitialSettings) {
-      SettingsManager::instance().setListeningPreset(presetName);
+  return out;
+}
+
+bool EngineController::setListeningPreset(const QString &presetName) {
+  const QString trimmed = presetName.trimmed();
+  auto failPreset = [&](const QString &errMsg, int32_t errCode) -> bool {
+    engine::preset::PresetValidationReport rep;
+    rep.ok = false;
+    rep.errorMessage = errMsg;
+    {
+      std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+      m_lastDspPresetReport = rep;
     }
-    emit listeningPresetChanged(presetName);
+    QJsonObject det;
+    det.insert(QStringLiteral("preset_id"), presetName);
+    det.insert(QStringLiteral("category"),
+               QString::fromLatin1(
+                   engine::preset::PresetCategories::ListeningCorrection));
+    det.insert(QStringLiteral("stage"), QStringLiteral("preset_load"));
+    log::LogService::instance().log(
+        "ListeningCorrection", "ApplyPreset", "Failed", errMsg,
+        engine::preset::PresetCategories::ListeningCorrection, presetName,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(), QString(), errCode, 0.0);
+    // Re-notify UI controls so selectors resync to the true active preset
+    emit listeningPresetChanged(m_listeningPresetName);
+    return false;
+  };
+
+  if (trimmed.isEmpty()) {
+    return failPreset(QStringLiteral("Listening Correction preset name is empty."),
+                      log::ErrorCode::PresetNotFound);
+  }
+
+  if (m_presetManager.isFactoryPreset(
+          engine::preset::PresetCategories::ListeningCorrection, trimmed)) {
+    if (m_pipeline) {
+      // P0-27: Precompute preset coefficients on Control Thread and publish
+      // atomically via Mailbox
+      m_pipeline->paramMailbox().setListeningPreset(trimmed.toStdString());
+      m_pipeline->invalidateLevel1Measurement();
+    }
+    const bool ok = m_uiListeningCorrection.applyPreset(trimmed.toStdString());
+    if (!ok) {
+      return failPreset(
+          QStringLiteral("Failed to apply factory Listening Correction preset '%1'.")
+              .arg(trimmed),
+          log::ErrorCode::PresetParseFailed);
+    }
+    m_uiListeningCorrection.setPreampDb(0.0);
+    m_listeningPresetName = trimmed;
+    {
+      std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+      m_lastDspPresetReport = engine::preset::PresetValidationReport{};
+    }
+    if (SettingsManager::instance().isLoaded() && !m_applyingInitialSettings) {
+      SettingsManager::instance().setListeningPreset(trimmed);
+    }
+    emit listeningPresetChanged(m_listeningPresetName);
     emit peqParametersChanged();
     emit diagnosticsChanged();
     log::LogService::instance().log(
         "ListeningCorrection", "ApplyPreset", "Success",
-        "Applied Listening Correction preset: " + presetName, "Preset",
-        presetName);
+        "Applied Listening Correction preset: " + trimmed, "Preset", trimmed);
+    return true;
   }
+
+  const QJsonObject obj = m_presetManager.loadPreset(
+      engine::preset::PresetCategories::ListeningCorrection, trimmed);
+  if (obj.isEmpty()) {
+    return failPreset(
+        QStringLiteral("Listening Correction preset '%1' not found.").arg(trimmed),
+        log::ErrorCode::PresetNotFound);
+  }
+  if (!obj.contains("left_bands") && !obj.contains("right_bands") &&
+      !obj.contains("bands")) {
+    return failPreset(
+        QStringLiteral("Listening Correction preset '%1' is missing band data.")
+            .arg(trimmed),
+        log::ErrorCode::PresetParseFailed);
+  }
+
+  const QString resolvedName =
+      obj.value(QStringLiteral("name")).toString().trimmed().isEmpty()
+          ? trimmed
+          : obj.value(QStringLiteral("name")).toString().trimmed();
+  if (!applyListeningCorrectionJson(obj, resolvedName)) {
+    return failPreset(
+        QStringLiteral("Failed to apply user Listening Correction preset '%1'.")
+            .arg(resolvedName),
+        log::ErrorCode::PresetParseFailed);
+  }
+  {
+    std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+    m_lastDspPresetReport = engine::preset::PresetValidationReport{};
+  }
+  if (SettingsManager::instance().isLoaded() && !m_applyingInitialSettings) {
+    SettingsManager::instance().setListeningPreset(m_listeningPresetName);
+  }
+  log::LogService::instance().log(
+      "ListeningCorrection", "ApplyPreset", "Success",
+      "Applied user Listening Correction preset: " + m_listeningPresetName,
+      "Preset", m_listeningPresetName);
+  return true;
+}
+
+bool EngineController::saveListeningPreset(const QString &name, bool overwrite) {
+  const QString trimmed = name.trimmed();
+  auto failSave = [&](const QString &errMsg) -> bool {
+    engine::preset::PresetValidationReport rep;
+    rep.ok = false;
+    rep.errorMessage = errMsg;
+    {
+      std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+      m_lastDspPresetReport = rep;
+    }
+    log::LogService::instance().log(
+        "PresetManagement", "SavePreset", "Failed",
+        QString("Failed to save Listening Correction preset '%1': %2")
+            .arg(trimmed, errMsg),
+        engine::preset::PresetCategories::ListeningCorrection, trimmed);
+    return false;
+  };
+
+  if (trimmed.isEmpty()) {
+    return failSave(QStringLiteral("Preset name cannot be empty."));
+  }
+  if (m_presetManager.isFactoryPreset(
+          engine::preset::PresetCategories::ListeningCorrection, trimmed)) {
+    return failSave(
+        QStringLiteral("Cannot overwrite read-only built-in preset '%1'.")
+            .arg(trimmed));
+  }
+  if (!overwrite &&
+      m_presetManager.hasUserPreset(
+          engine::preset::PresetCategories::ListeningCorrection, trimmed)) {
+    return failSave(
+        QStringLiteral("Listening Correction preset '%1' already exists.")
+            .arg(trimmed));
+  }
+
+  QJsonObject json = QJsonObject::fromVariantMap(captureCurrentStateAsPreset(
+      engine::preset::PresetCategories::ListeningCorrection));
+  json[QStringLiteral("preset_name")] = trimmed;
+  if (!m_presetManager.savePreset(
+          engine::preset::PresetCategories::ListeningCorrection, trimmed, json,
+          overwrite)) {
+    return failSave(
+        QStringLiteral("Could not save Listening Correction preset '%1'.")
+            .arg(trimmed));
+  }
+
+  const QJsonObject savedObj = m_presetManager.loadPreset(
+      engine::preset::PresetCategories::ListeningCorrection, trimmed);
+  const QString savedName =
+      savedObj.value(QStringLiteral("name")).toString().trimmed().isEmpty()
+          ? trimmed
+          : savedObj.value(QStringLiteral("name")).toString().trimmed();
+
+  {
+    std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+    m_lastDspPresetReport = engine::preset::PresetValidationReport{};
+  }
+  m_listeningPresetName = savedName;
+  if (SettingsManager::instance().isLoaded() && !m_applyingInitialSettings) {
+    SettingsManager::instance().setListeningPreset(savedName);
+  }
+  log::LogService::instance().log(
+      "PresetManagement", "SavePreset", "Success",
+      QString("Saved Listening Correction preset '%1'.").arg(savedName),
+      engine::preset::PresetCategories::ListeningCorrection, savedName);
+  emit listeningPresetChanged(m_listeningPresetName);
+  emit presetManagementChanged();
+  return true;
 }
 
 QVariantMap EngineController::getListeningBand(bool isRightChannel,
@@ -7693,6 +7875,14 @@ bool EngineController::applyAudioDeviceJson(const QJsonObject &obj) {
 
 bool EngineController::applyPresetProfile(const QString &category,
                                           const QString &presetName) {
+  if (category == engine::preset::PresetCategories::ListeningCorrection) {
+    const bool ok = setListeningPreset(presetName);
+    if (ok) {
+      emit presetManagementChanged();
+    }
+    return ok;
+  }
+
   QJsonObject obj = m_presetManager.loadPreset(category, presetName);
   if (obj.isEmpty()) {
     QJsonObject det;
@@ -7707,22 +7897,6 @@ bool EngineController::applyPresetProfile(const QString &category,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
         QString(), QString(), log::ErrorCode::PresetNotFound, 0.0);
     return false;
-  }
-
-  if (category == engine::preset::PresetCategories::ListeningCorrection) {
-    if (m_presetManager.isFactoryPreset(category, presetName)) {
-      setListeningPreset(presetName);
-      return true;
-    }
-    const bool ok = applyListeningCorrectionJson(obj, presetName);
-    if (ok) {
-      log::LogService::instance().log(
-          "ListeningCorrection", "ApplyPreset", "Success",
-          "Applied user Listening Correction preset: " + presetName, "Preset",
-          presetName);
-    }
-    emit presetManagementChanged();
-    return ok;
   }
 
   if (category == engine::preset::PresetCategories::ExternalInsert) {
@@ -9946,7 +10120,12 @@ QVariantList EngineController::listPerDspPresets(const QString &target) const {
 bool EngineController::hasUserDspPresetNamed(const QString &kind,
                                              const QString &target,
                                              const QString &name) const {
-  const bool isGlobal = (kind.trimmed().toLower() == QLatin1String("global"));
+  const QString k = kind.trimmed().toLower();
+  if (k == QLatin1String("listening")) {
+    return m_presetManager.hasUserPreset(
+        engine::preset::PresetCategories::ListeningCorrection, name);
+  }
+  const bool isGlobal = (k == QLatin1String("global"));
   engine::preset::DspPresetTarget t = engine::preset::DspPresetTarget::Peq;
   if (!isGlobal && !engine::preset::dspTargetFromString(target, t)) {
     return false;
@@ -9960,7 +10139,12 @@ bool EngineController::hasUserDspPresetNamed(const QString &kind,
 bool EngineController::isBuiltInDspPreset(const QString &kind,
                                           const QString &target,
                                           const QString &idOrName) const {
-  const bool isGlobal = (kind.trimmed().toLower() == QLatin1String("global"));
+  const QString k = kind.trimmed().toLower();
+  if (k == QLatin1String("listening")) {
+    return m_presetManager.isFactoryPreset(
+        engine::preset::PresetCategories::ListeningCorrection, idOrName.trimmed());
+  }
+  const bool isGlobal = (k == QLatin1String("global"));
   engine::preset::DspPresetTarget t = engine::preset::DspPresetTarget::Peq;
   if (!isGlobal && !engine::preset::dspTargetFromString(target, t)) {
     return false;
@@ -10109,7 +10293,60 @@ bool EngineController::renameUserDspPreset(const QString &kind,
                                            const QString &id,
                                            const QString &newName,
                                            bool overwrite) {
-  const bool isGlobal = (kind.trimmed().toLower() == QLatin1String("global"));
+  const QString k = kind.trimmed().toLower();
+  if (k == QLatin1String("listening")) {
+    QString err;
+    const bool ok = m_presetManager.renamePreset(
+        engine::preset::PresetCategories::ListeningCorrection, id, newName,
+        overwrite, &err);
+    if (!ok) {
+      engine::preset::PresetValidationReport rep;
+      rep.ok = false;
+      rep.errorMessage = err;
+      {
+        std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+        m_lastDspPresetReport = rep;
+      }
+      log::LogService::instance().log(
+          "PresetManagement", "RenameDspPreset", "Failed",
+          QString("Failed to rename Listening Correction preset '%1' -> '%2': %3")
+              .arg(id, newName, err),
+          engine::preset::PresetCategories::ListeningCorrection, id);
+      return false;
+    }
+
+    const QJsonObject renamedObj = m_presetManager.loadPreset(
+        engine::preset::PresetCategories::ListeningCorrection, newName.trimmed());
+    const QString finalName =
+        renamedObj.value(QStringLiteral("name")).toString().trimmed().isEmpty()
+            ? newName.trimmed()
+            : renamedObj.value(QStringLiteral("name")).toString().trimmed();
+    {
+      std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+      m_lastDspPresetReport = engine::preset::PresetValidationReport{};
+    }
+    if (m_listeningPresetName == id) {
+      m_listeningPresetName = finalName;
+      if (SettingsManager::instance().isLoaded() &&
+          !m_applyingInitialSettings) {
+        SettingsManager::instance().setListeningPreset(finalName);
+      }
+      emit listeningPresetChanged(m_listeningPresetName);
+    } else if (SettingsManager::instance().isLoaded() &&
+               !m_applyingInitialSettings &&
+               SettingsManager::instance().listeningPreset() == id) {
+      SettingsManager::instance().setListeningPreset(finalName);
+    }
+    log::LogService::instance().log(
+        "PresetManagement", "RenameDspPreset", "Success",
+        QString("Renamed Listening Correction preset '%1' -> '%2'")
+            .arg(id, finalName),
+        engine::preset::PresetCategories::ListeningCorrection, finalName);
+    emit presetManagementChanged();
+    return true;
+  }
+
+  const bool isGlobal = (k == QLatin1String("global"));
   engine::preset::DspPresetTarget t = engine::preset::DspPresetTarget::Peq;
   if (!isGlobal && !engine::preset::dspTargetFromString(target, t)) {
     return false;
@@ -10152,7 +10389,62 @@ bool EngineController::renameUserDspPreset(const QString &kind,
 bool EngineController::deleteUserDspPreset(const QString &kind,
                                            const QString &target,
                                            const QString &idOrName) {
-  const bool isGlobal = (kind.trimmed().toLower() == QLatin1String("global"));
+  const QString k = kind.trimmed().toLower();
+  if (k == QLatin1String("listening")) {
+    QString err;
+    if (m_presetManager.isFactoryPreset(
+            engine::preset::PresetCategories::ListeningCorrection, idOrName)) {
+      err = QStringLiteral("Cannot delete read-only built-in preset '%1'.")
+                .arg(idOrName);
+    } else if (!m_presetManager.deletePreset(
+                   engine::preset::PresetCategories::ListeningCorrection,
+                   idOrName)) {
+      err = QStringLiteral("Listening Correction preset '%1' not found.")
+                .arg(idOrName);
+    }
+    if (!err.isEmpty()) {
+      engine::preset::PresetValidationReport rep;
+      rep.ok = false;
+      rep.errorMessage = err;
+      {
+        std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+        m_lastDspPresetReport = rep;
+      }
+      log::LogService::instance().log(
+          "PresetManagement", "DeleteDspPreset", "Failed",
+          QString("Failed to delete Listening Correction preset '%1': %2")
+              .arg(idOrName, err),
+          engine::preset::PresetCategories::ListeningCorrection, idOrName);
+      return false;
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(m_dspPresetStateMutex);
+      m_lastDspPresetReport = engine::preset::PresetValidationReport{};
+    }
+    if (m_listeningPresetName == idOrName) {
+      m_listeningPresetName = QStringLiteral("Custom");
+      if (SettingsManager::instance().isLoaded() &&
+          !m_applyingInitialSettings) {
+        SettingsManager::instance().setListeningPreset(
+            QStringLiteral("Monitor Flat"));
+      }
+      emit listeningPresetChanged(m_listeningPresetName);
+    } else if (SettingsManager::instance().isLoaded() &&
+               !m_applyingInitialSettings &&
+               SettingsManager::instance().listeningPreset() == idOrName) {
+      SettingsManager::instance().setListeningPreset(
+          QStringLiteral("Monitor Flat"));
+    }
+    log::LogService::instance().log(
+        "PresetManagement", "DeleteDspPreset", "Success",
+        QString("Deleted user Listening Correction preset '%1'").arg(idOrName),
+        engine::preset::PresetCategories::ListeningCorrection, idOrName);
+    emit presetManagementChanged();
+    return true;
+  }
+
+  const bool isGlobal = (k == QLatin1String("global"));
   engine::preset::DspPresetTarget t = engine::preset::DspPresetTarget::Peq;
   if (!isGlobal && !engine::preset::dspTargetFromString(target, t)) {
     return false;

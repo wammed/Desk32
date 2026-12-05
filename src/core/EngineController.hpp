@@ -91,6 +91,7 @@ class EngineController : public QObject {
     Q_PROPERTY(double limiterGainReductionDb READ limiterGainReductionDb NOTIFY dspTelemetryChanged)
     Q_PROPERTY(int limiterLatencyFrames READ limiterLatencyFrames NOTIFY dspTelemetryChanged)
     Q_PROPERTY(QString listeningPresetName READ listeningPresetName NOTIFY listeningPresetChanged)
+    Q_PROPERTY(QStringList listeningPresetNames READ availableListeningPresets NOTIFY presetManagementChanged)
     Q_PROPERTY(bool listeningCorrectionActive READ listeningCorrectionActive NOTIFY outputRoutingModeChanged)
     Q_PROPERTY(bool geqBypassed READ isGeqBypassed WRITE setGeqBypassed NOTIFY geqParametersChanged)
     Q_PROPERTY(bool geqGlobalBypass READ isGeqGlobalBypass WRITE setGeqGlobalBypass NOTIFY geqParametersChanged)
@@ -403,7 +404,9 @@ public:
 
     // Listening Correction Presets & Per-Band Control (Section 5.10)
     Q_INVOKABLE QStringList availableListeningPresets();
-    Q_INVOKABLE void setListeningPreset(const QString& presetName);
+    Q_INVOKABLE QVariantList listListeningPresets() const;
+    Q_INVOKABLE bool setListeningPreset(const QString& presetName);
+    Q_INVOKABLE bool saveListeningPreset(const QString& name, bool overwrite = false);
     Q_INVOKABLE QVariantMap getListeningBand(bool isRightChannel, int bandIndex);
     Q_INVOKABLE void setListeningBand(bool isRightChannel, int bandIndex, double frequency, double gainDb, double q, int filterType, bool enabled);
     Q_INVOKABLE QVariantList getListeningCurve(bool isRightChannel, int numPoints = 128);

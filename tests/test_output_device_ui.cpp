@@ -59,6 +59,7 @@ private slots:
   void testStartFromDeckAndAlbumRenderEnumerationExclusion();
   void testMainQmlCompilesWithOutputDevicePanel();
   void testBacklightGlowLayerCompliance();
+  void testListeningPresetModalAndComboSync();
 
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -2130,6 +2131,117 @@ void TestOutputDeviceUi::testBacklightGlowLayerCompliance() {
   QCOMPARE(renderMonBtn->property("glowState").toString(), QStringLiteral("on"));
   QCOMPARE(renderMonBtn->property("accentColor").value<QColor>(), QColor("#00E5FF"));
   ctrl.setOutputRoutingMode(prevRoute);
+}
+
+void TestOutputDeviceUi::testListeningPresetModalAndComboSync() {
+  auto &ctrl = EngineController::instance();
+  auto &sm = desk32::core::SettingsManager::instance();
+  sm.resetForTesting();
+  sm.setConfigFilePathForTesting(m_tempDir->path() + "/lc_ui_settings.json");
+  QVERIFY(sm.load());
+  QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+
+  QQmlComponent consoleComp(
+      m_qmlEngine.get(),
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/views/ConsoleView.qml")));
+  QVERIFY2(consoleComp.status() == QQmlComponent::Ready,
+           qPrintable(consoleComp.errorString()));
+  std::unique_ptr<QObject> consoleObj(consoleComp.create());
+  QVERIFY(consoleObj != nullptr);
+
+  QQmlComponent settingsComp(
+      m_qmlEngine.get(),
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/views/SettingsView.qml")));
+  QVERIFY2(settingsComp.status() == QQmlComponent::Ready,
+           qPrintable(settingsComp.errorString()));
+  std::unique_ptr<QObject> settingsObj(settingsComp.create());
+  QVERIFY(settingsObj != nullptr);
+
+  auto *routingCombo =
+      consoleObj->findChild<QObject *>(QStringLiteral("routingPresetCombo"));
+  auto *settingsCombo =
+      settingsObj->findChild<QObject *>(QStringLiteral("settingsListeningPresetCombo"));
+  QVERIFY(routingCombo != nullptr);
+  QVERIFY(settingsCombo != nullptr);
+
+  // Tweaking a Listening band transitions preset to "Custom": combo must NOT display "Monitor Flat"
+  ctrl.setListeningBand(false, 4, 250.0, 3.0, 1.2, 0, true);
+  QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("Custom"));
+  QCOMPARE(routingCombo->property("currentIndex").toInt(), -1);
+  QCOMPARE(routingCombo->property("fallbackDisplayText").toString(), QStringLiteral("Custom"));
+  QCOMPARE(settingsCombo->property("currentIndex").toInt(), -1);
+  QCOMPARE(settingsCombo->property("fallbackDisplayText").toString(), QStringLiteral("Custom"));
+
+  // Saving via PresetModalPopup flow updates ComboBox models live and handles overwrite/rename/delete/apply
+  QQmlComponent modalComp(
+      m_qmlEngine.get(),
+      QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/components/PresetModalPopup.qml")));
+  QVERIFY2(modalComp.status() == QQmlComponent::Ready,
+           qPrintable(modalComp.errorString()));
+  std::unique_ptr<QObject> modalObj(modalComp.create());
+  QVERIFY(modalObj != nullptr);
+  modalObj->setProperty("activeLayer", 2);
+  QMetaObject::invokeMethod(modalObj.get(), "refreshLists");
+
+  // Factory name rejected on save with clear error
+  QMetaObject::invokeMethod(modalObj.get(), "requestSave",
+                            Q_ARG(QVariant, QStringLiteral("listening")),
+                            Q_ARG(QVariant, QStringLiteral("Monitor Flat")));
+  QCOMPARE(modalObj->property("statusIsError").toBool(), true);
+  QVERIFY(modalObj->property("statusMessage").toString().contains(QStringLiteral("Monitor Flat")));
+
+  // New user save succeeds and immediately appears in both ComboBoxes
+  QMetaObject::invokeMethod(modalObj.get(), "requestSave",
+                            Q_ARG(QVariant, QStringLiteral("listening")),
+                            Q_ARG(QVariant, QStringLiteral("UiLcTest")));
+  QCOMPARE(modalObj->property("statusIsError").toBool(), false);
+  QVERIFY(routingCombo->property("model").toStringList().contains(QStringLiteral("UiLcTest")));
+  QVERIFY(settingsCombo->property("model").toStringList().contains(QStringLiteral("UiLcTest")));
+  QCOMPARE(routingCombo->property("currentText").toString(), QStringLiteral("UiLcTest"));
+  QCOMPARE(settingsCombo->property("currentText").toString(), QStringLiteral("UiLcTest"));
+
+  // Duplicate save triggers inline overwrite confirmation instead of bogus read-only error
+  QMetaObject::invokeMethod(modalObj.get(), "requestSave",
+                            Q_ARG(QVariant, QStringLiteral("listening")),
+                            Q_ARG(QVariant, QStringLiteral("UiLcTest")));
+  QCOMPARE(modalObj->property("pendingOverwriteKind").toString(), QStringLiteral("listening"));
+  QCOMPARE(modalObj->property("pendingOverwriteName").toString(), QStringLiteral("UiLcTest"));
+  ctrl.setListeningBand(false, 4, 250.0, 4.5, 1.2, 0, true);
+  QMetaObject::invokeMethod(modalObj.get(), "executeSave",
+                            Q_ARG(QVariant, QStringLiteral("listening")),
+                            Q_ARG(QVariant, QStringLiteral("UiLcTest")),
+                            Q_ARG(QVariant, true));
+  QCOMPARE(modalObj->property("statusIsError").toBool(), false);
+
+  // Switch back to Monitor Flat then apply user preset via EngineController + check ComboBox & failure handling
+  QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+  QCOMPARE(ctrl.getListeningBand(false, 4).value(QStringLiteral("gainDb")).toDouble(), 0.0);
+  QVERIFY(ctrl.setListeningPreset(QStringLiteral("UiLcTest")));
+  QCOMPARE(ctrl.getListeningBand(false, 4).value(QStringLiteral("gainDb")).toDouble(), 4.5);
+  QCOMPARE(routingCombo->property("currentText").toString(), QStringLiteral("UiLcTest"));
+
+  // Applying a missing preset updates failure status in PresetModalPopup (not false success)
+  QVERIFY(!ctrl.setListeningPreset(QStringLiteral("MissingUiLc")));
+  QMetaObject::invokeMethod(modalObj.get(), "updateStatusFromReport",
+                            Q_ARG(QVariant, QStringLiteral("FallbackOk")));
+  QCOMPARE(modalObj->property("statusIsError").toBool(), true);
+  QVERIFY(modalObj->property("statusMessage").toString().contains(QStringLiteral("MissingUiLc")));
+
+  // Rename & delete user preset via unified EngineController endpoints updates UI lists
+  QVERIFY(ctrl.renameUserDspPreset(QStringLiteral("listening"), QString(),
+                                   QStringLiteral("UiLcTest"), QStringLiteral("UiLcRenamed"), false));
+  QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("UiLcRenamed"));
+  QVERIFY(routingCombo->property("model").toStringList().contains(QStringLiteral("UiLcRenamed")));
+  QVERIFY(!routingCombo->property("model").toStringList().contains(QStringLiteral("UiLcTest")));
+
+  QVERIFY(ctrl.deleteUserDspPreset(QStringLiteral("listening"), QString(), QStringLiteral("UiLcRenamed")));
+  QVERIFY(!routingCombo->property("model").toStringList().contains(QStringLiteral("UiLcRenamed")));
+  QCOMPARE(ctrl.listeningPresetName(), QStringLiteral("Custom"));
+  QCOMPARE(routingCombo->property("currentIndex").toInt(), -1);
+  QCOMPARE(routingCombo->property("fallbackDisplayText").toString(), QStringLiteral("Custom"));
+
+  QVERIFY(ctrl.setListeningPreset(QStringLiteral("Monitor Flat")));
+  sm.resetForTesting();
 }
 
 QTEST_MAIN(TestOutputDeviceUi)

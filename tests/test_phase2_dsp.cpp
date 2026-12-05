@@ -340,8 +340,15 @@ void TestPhase2Dsp::test24BandParametricEqAndResponseCurve() {
 
   // 3. Preset application (Section 5.10)
   QVERIFY(peq.applyPreset("Harman Target"));
-  QVERIFY(peq.leftBand(1).gainDb > 3.0); // Sub-bass boost
-  QVERIFY(peq.leftBand(7).gainDb > 2.0); // Ear gain boost
+  QVERIFY(peq.leftBand(1).gainDb > 3.0);  // Sub-bass boost (60 Hz)
+  QCOMPARE(peq.leftBand(7).frequency, 630.0);
+  QCOMPARE(peq.leftBand(7).gainDb, 0.0);
+  QCOMPARE(peq.leftBand(11).frequency, 4000.0);
+  QVERIFY(peq.leftBand(11).gainDb > 2.0); // Presence boost at 4000 Hz
+  for (size_t i = 1; i < ParametricEQ::BANDS_PER_CHANNEL; ++i) {
+    QVERIFY(peq.leftBand(i).frequency > peq.leftBand(i - 1).frequency);
+    QVERIFY(peq.rightBand(i).frequency > peq.rightBand(i - 1).frequency);
+  }
 
   QVERIFY(peq.applyPreset("Monitor Flat"));
   for (size_t i = 0; i < ParametricEQ::BANDS_PER_CHANNEL; ++i) {
