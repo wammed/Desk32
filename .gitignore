@@ -73,3 +73,9 @@ docs/local/
 
 #　workspace rules
 .agents/
+
+# Compiled Qt shaders (generated at build time)
+*.qsb
+
+# Heaptrack profiling captures
+Heaptrack/*.zst

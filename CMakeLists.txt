@@ -64,6 +64,51 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
 )
 message(STATUS "Found Qt6: ${Qt6_VERSION}")
 
+find_package(Qt6ShaderToolsTools QUIET)
+if(TARGET Qt6::qsb)
+    set(DESK32_QSB_EXECUTABLE Qt6::qsb)
+else()
+    find_program(DESK32_QSB_EXECUTABLE
+        NAMES qsb qsb-qt6
+        HINTS
+            "${Qt6_DIR}/../../../bin"
+            "${Qt6_DIR}/../../../lib/qt6/bin"
+            "/usr/lib/qt6/bin"
+            "/usr/lib64/qt6/bin"
+            "/usr/libexec/qt6"
+    )
+endif()
+if(NOT DESK32_QSB_EXECUTABLE)
+    message(FATAL_ERROR
+        "Qt Shader Baker ('qsb') was not found. Please install Qt 6 Shader Tools:\n"
+        "  - Ubuntu / Debian: sudo apt-get install -y qt6-shader-baker qt6-shadertools-dev\n"
+        "  - Fedora: sudo dnf install -y qt6-qtshadertools-devel\n"
+        "  - CachyOS / Arch Linux: sudo pacman -S --needed qt6-shadertools"
+    )
+endif()
+
+set(DESK32_PANEL_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders/panel_surface.frag")
+set(DESK32_PANEL_SHADER_QSB "${CMAKE_BINARY_DIR}/generated/resources/shaders/panel_surface.frag.qsb")
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/resources/shaders")
+
+add_custom_command(
+    OUTPUT "${DESK32_PANEL_SHADER_QSB}"
+    COMMAND "${DESK32_QSB_EXECUTABLE}"
+        --glsl "100 es,120,150,300 es,330"
+        --hlsl 50
+        --msl 12
+        -o "${DESK32_PANEL_SHADER_QSB}"
+        "${DESK32_PANEL_SHADER_SRC}"
+    DEPENDS "${DESK32_PANEL_SHADER_SRC}"
+    COMMENT "Baking panel_surface.frag shader to QSB"
+    VERBATIM
+)
+add_custom_target(desk32_shaders ALL DEPENDS "${DESK32_PANEL_SHADER_QSB}")
+set_source_files_properties("${DESK32_PANEL_SHADER_QSB}" PROPERTIES
+    GENERATED TRUE
+    QT_RESOURCE_ALIAS "resources/shaders/panel_surface.frag.qsb"
+)
+
 find_package(ALSA REQUIRED)
 find_package(Vulkan REQUIRED)
 
@@ -219,7 +264,7 @@ qt_add_qml_module(desk32
         resources/ui/knob_pointer.png
         resources/ui/panel_shadow_9slice.png
         resources/ui/screw_hex_dark.png
-        resources/shaders/panel_surface.frag.qsb
+        "${DESK32_PANEL_SHADER_QSB}"
 )
 
 # Translations (Full Bilingual Support)
@@ -279,7 +324,7 @@ target_link_libraries(desk32 PRIVATE
 target_include_directories(desk32 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-add_dependencies(desk32 desk32_git_version)
+add_dependencies(desk32 desk32_git_version desk32_shaders)
 
 # Testing support
 enable_testing()

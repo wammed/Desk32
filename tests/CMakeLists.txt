@@ -514,6 +514,12 @@ add_dependencies(test_workspace_v381 desk32_git_version)
 add_test(NAME test_workspace_v381 COMMAND test_workspace_v381)
 set_tests_properties(test_workspace_v381 PROPERTIES TIMEOUT 300)
 
+# Generated shader resource property in tests directory scope
+set_source_files_properties("${DESK32_PANEL_SHADER_QSB}" PROPERTIES
+    GENERATED TRUE
+    QT_RESOURCE_ALIAS "resources/shaders/panel_surface.frag.qsb"
+)
+
 # Output Device Enumeration & Selection UI Verification
 add_executable(test_output_device_ui
     test_output_device_ui.cpp
@@ -571,7 +577,7 @@ target_include_directories(test_output_device_ui PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
 )
 
-add_dependencies(test_output_device_ui desk32_git_version)
+add_dependencies(test_output_device_ui desk32_git_version desk32_shaders)
 qt_add_resources(test_output_device_ui "desk32_ui_resources"
     PREFIX "/Desk32"
     BASE "${CMAKE_SOURCE_DIR}"
@@ -593,7 +599,7 @@ qt_add_resources(test_output_device_ui "desk32_ui_resources"
         "${CMAKE_SOURCE_DIR}/resources/ui/knob_pointer.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/panel_shadow_9slice.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/screw_hex_dark.png"
-        "${CMAKE_SOURCE_DIR}/resources/shaders/panel_surface.frag.qsb"
+        "${DESK32_PANEL_SHADER_QSB}"
 )
 add_test(NAME test_output_device_ui COMMAND test_output_device_ui)
 set_tests_properties(test_output_device_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -895,7 +901,7 @@ target_include_directories(test_render_format_conversion PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
 )
 
-add_dependencies(test_render_format_conversion desk32_git_version)
+add_dependencies(test_render_format_conversion desk32_git_version desk32_shaders)
 qt_add_resources(test_render_format_conversion "desk32_render_fmt_ui_resources"
     PREFIX "/Desk32"
     BASE "${CMAKE_SOURCE_DIR}"
@@ -918,7 +924,7 @@ qt_add_resources(test_render_format_conversion "desk32_render_fmt_ui_resources"
         "${CMAKE_SOURCE_DIR}/resources/ui/knob_pointer.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/panel_shadow_9slice.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/screw_hex_dark.png"
-        "${CMAKE_SOURCE_DIR}/resources/shaders/panel_surface.frag.qsb"
+        "${DESK32_PANEL_SHADER_QSB}"
 )
 add_test(NAME test_render_format_conversion COMMAND test_render_format_conversion)
 set_tests_properties(test_render_format_conversion PROPERTIES
@@ -983,7 +989,7 @@ target_include_directories(test_safe_shutdown PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
 )
 
-add_dependencies(test_safe_shutdown desk32_git_version)
+add_dependencies(test_safe_shutdown desk32_git_version desk32_shaders)
 qt_add_resources(test_safe_shutdown "desk32_safe_shutdown_ui_resources"
     PREFIX "/Desk32"
     BASE "${CMAKE_SOURCE_DIR}"
@@ -1006,7 +1012,7 @@ qt_add_resources(test_safe_shutdown "desk32_safe_shutdown_ui_resources"
         "${CMAKE_SOURCE_DIR}/resources/ui/knob_pointer.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/panel_shadow_9slice.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/screw_hex_dark.png"
-        "${CMAKE_SOURCE_DIR}/resources/shaders/panel_surface.frag.qsb"
+        "${DESK32_PANEL_SHADER_QSB}"
 )
 add_test(NAME test_safe_shutdown COMMAND test_safe_shutdown)
 set_tests_properties(test_safe_shutdown PROPERTIES

@@ -27,6 +27,8 @@ jobs:
             qt6-declarative-dev \
             qt6-tools-dev \
             qt6-l10n-tools \
+            qt6-shader-baker \
+            qt6-shadertools-dev \
             libgl1-mesa-dev \
             libasound2-dev \
             pipewire \
@@ -83,6 +85,8 @@ jobs:
             qt6-declarative-dev \
             qt6-tools-dev \
             qt6-l10n-tools \
+            qt6-shader-baker \
+            qt6-shadertools-dev \
             libgl1-mesa-dev \
             libasound2-dev \
             pipewire \
@@ -139,6 +143,8 @@ jobs:
             qt6-declarative-dev \
             qt6-tools-dev \
             qt6-l10n-tools \
+            qt6-shader-baker \
+            qt6-shadertools-dev \
             libgl1-mesa-dev \
             libasound2-dev \
             pipewire \
@@ -196,6 +202,8 @@ jobs:
             qt6-declarative-dev \
             qt6-tools-dev \
             qt6-l10n-tools \
+            qt6-shader-baker \
+            qt6-shadertools-dev \
             libgl1-mesa-dev \
             libasound2-dev \
             pipewire \
@@ -253,6 +261,8 @@ jobs:
             qt6-declarative-dev \
             qt6-tools-dev \
             qt6-l10n-tools \
+            qt6-shader-baker \
+            qt6-shadertools-dev \
             libgl1-mesa-dev \
             libasound2-dev \
             pipewire \
@@ -311,6 +321,7 @@ jobs:
             qt6-qtbase-devel \
             qt6-qtdeclarative-devel \
             qt6-qttools-devel \
+            qt6-qtshadertools-devel \
             mesa-libGL-devel \
             alsa-lib-devel \
             pipewire \
@@ -367,6 +378,7 @@ jobs:
             qt6-base \
             qt6-declarative \
             qt6-tools \
+            qt6-shadertools \
             pipewire \
             jack2 \
             alsa-lib \

@@ -35,7 +35,7 @@
 
 ---
 
-## Verified Environments & Verification Scope (Draft)
+## Verified Environments & Verification Scope
 
 - **Hardware-Verified Environment (Baseline):**
   - OS / DE: **CachyOS + COSMIC Desktop Environment (Wayland)**
@@ -57,14 +57,14 @@ Desk32 is distributed strictly as source code. Dependencies must be installed vi
 ### Prerequisites (Arch Linux / CachyOS)
 
 ```bash
-sudo pacman -S --needed base-devel cmake ninja pkgconf qt6-base qt6-declarative qt6-tools \
+sudo pacman -S --needed base-devel cmake ninja pkgconf qt6-base qt6-declarative qt6-tools qt6-shadertools \
     pipewire jack2 alsa-lib sqlite flac libvorbis opus ffmpeg libsoxr taglib vulkan-headers vulkan-icd-loader
 ```
 
 ### Prerequisites (Ubuntu 26.04+ / Fedora 44+)
 
-- **Ubuntu (26.04+ with TagLib ≥ 2.0):** `build-essential cmake ninja-build pkg-config qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools libgl1-mesa-dev libasound2-dev pipewire libpipewire-0.3-dev libjack-jackd2-dev libsoxr-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libtag-dev ffmpeg`
-- **Fedora (44+ with TagLib ≥ 2.0):** `gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qttools-devel mesa-libGL-devel alsa-lib-devel pipewire pipewire-devel pipewire-jack-audio-connection-kit-devel soxr-devel sqlite-devel ffmpeg-free ffmpeg-free-devel taglib-devel vulkan-headers vulkan-loader-devel`
+- **Ubuntu (26.04+ with TagLib ≥ 2.0):** `build-essential cmake ninja-build pkg-config qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools qt6-shader-baker qt6-shadertools-dev libgl1-mesa-dev libasound2-dev pipewire libpipewire-0.3-dev libjack-jackd2-dev libsoxr-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libtag1-dev ffmpeg`
+- **Fedora (44+ with TagLib ≥ 2.0):** `gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qttools-devel qt6-qtshadertools-devel mesa-libGL-devel alsa-lib-devel pipewire pipewire-devel pipewire-jack-audio-connection-kit-devel soxr-devel sqlite-devel ffmpeg-free ffmpeg-free-devel taglib-devel vulkan-headers vulkan-loader-devel`
 
 > **Note:** Metadata tagging and discovery require TagLib **2.0 or newer** together with `pkgconf` / `pkg-config` (which provides the `taglib` module metadata during CMake configuration). Older TagLib 1.x packages will fail at CMake configure time.
 
