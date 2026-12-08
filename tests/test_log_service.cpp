@@ -27,6 +27,7 @@ private slots:
     void testSys05OperationRetentionAndCascadePurge();
     void testXdgStatePathJsonlFilterParityAndOrphanPurge();
     void testDateTimeFilterAndExportScope();
+    void testJsonlExportTimestampLocal();
     void cleanupTestCase();
 
 private:
@@ -792,6 +793,82 @@ void TestLogService::testDateTimeFilterAndExportScope()
         QCOMPARE(QJsonDocument::fromJson(lines[0]).object()["message"].toString(), QString("Day26 Afternoon 2"));
         QCOMPARE(QJsonDocument::fromJson(lines[1]).object()["message"].toString(), QString("Day27 EndOfDay"));
     }
+
+    service.stop();
+}
+
+void TestLogService::testJsonlExportTimestampLocal()
+{
+    const QString dbPath = m_tempDir.path() + "/test_timestamp_local.db";
+    {
+        LogRepository seedRepo("SeedTimestampLocalConn");
+        QVERIFY(seedRepo.open(dbPath));
+
+        auto makeEv = [](const char* ts, const char* off, const char* cat, const char* msg) {
+            LogEvent ev = LogEvent::create(LogLevel::Success, cat, msg, "{}", "Op", "System", "", 0, 1.0);
+            ev.timestampUtc = ts;
+            ev.localUtcOffset = off;
+            return ev;
+        };
+
+        std::vector<LogEvent> rows = {
+            makeEv("2026-12-06T01:28:39.961Z", "+09:00", "Deck", "JST Row"),
+            makeEv("2026-01-01T02:00:00.123Z", "-05:00", "DSP", "EST Year Boundary Row"),
+            makeEv("2026-12-31T22:15:05.007Z", "+05:30", "Deck", "IST Year Boundary Row"),
+            makeEv("2026-06-15T12:00:00.500Z", "+00:00", "Render", "UTC Offset Row"),
+        };
+        QVERIFY(seedRepo.insertBatch(rows));
+        seedRepo.close();
+    }
+
+    LogService service;
+    QVERIFY(service.start(dbPath));
+
+    const QString allPath = m_tempDir.path() + "/export_all_local.jsonl";
+    const QString filteredPath = m_tempDir.path() + "/export_filtered_local.jsonl";
+
+    QVERIFY(service.exportToJsonl(allPath));
+
+    QVariantMap filter;
+    filter["category"] = QStringLiteral("Deck");
+    QVERIFY(service.exportFilteredToJsonl(filteredPath, filter));
+
+    auto readJsonLines = [](const QString& path) {
+        QList<QJsonObject> objs;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return objs;
+        const QList<QByteArray> raw = f.readAll().split('\n');
+        for (const QByteArray& line : raw) {
+            if (line.trimmed().isEmpty()) continue;
+            objs.append(QJsonDocument::fromJson(line).object());
+        }
+        return objs;
+    };
+
+    const QList<QJsonObject> allObjs = readJsonLines(allPath);
+    QCOMPARE(allObjs.size(), 4);
+
+    QCOMPARE(allObjs[0]["timestamp_utc"].toString(), QString("2026-12-06T01:28:39.961Z"));
+    QCOMPARE(allObjs[0]["local_utc_offset"].toString(), QString("+09:00"));
+    QCOMPARE(allObjs[0]["timestamp_local"].toString(), QString("2026-12-06T10:28:39.961+09:00"));
+
+    QCOMPARE(allObjs[1]["timestamp_utc"].toString(), QString("2026-01-01T02:00:00.123Z"));
+    QCOMPARE(allObjs[1]["local_utc_offset"].toString(), QString("-05:00"));
+    QCOMPARE(allObjs[1]["timestamp_local"].toString(), QString("2025-12-31T21:00:00.123-05:00"));
+
+    QCOMPARE(allObjs[2]["timestamp_utc"].toString(), QString("2026-12-31T22:15:05.007Z"));
+    QCOMPARE(allObjs[2]["local_utc_offset"].toString(), QString("+05:30"));
+    QCOMPARE(allObjs[2]["timestamp_local"].toString(), QString("2027-01-01T03:45:05.007+05:30"));
+
+    QCOMPARE(allObjs[3]["timestamp_utc"].toString(), QString("2026-06-15T12:00:00.500Z"));
+    QCOMPARE(allObjs[3]["local_utc_offset"].toString(), QString("+00:00"));
+    QCOMPARE(allObjs[3]["timestamp_local"].toString(), QString("2026-06-15T12:00:00.500+00:00"));
+
+    const QList<QJsonObject> filteredObjs = readJsonLines(filteredPath);
+    QCOMPARE(filteredObjs.size(), 2);
+    QCOMPARE(filteredObjs[0]["timestamp_local"].toString(), QString("2026-12-06T10:28:39.961+09:00"));
+    QCOMPARE(filteredObjs[1]["timestamp_local"].toString(), QString("2027-01-01T03:45:05.007+05:30"));
+    QCOMPARE(service.filteredEventCount(filter), qint64(2));
 
     service.stop();
 }

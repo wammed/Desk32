@@ -51,6 +51,7 @@ public:
     bool exportJsonl(const QString& filePath, const LogFilter& filter = {});
 
     int64_t countEvents();
+    int64_t countFilteredEvents(const LogFilter& filter);
     int64_t countOperations();
     int purgeOldEvents(int maxRetentionDays = 180, int64_t maxEvents = 300000);
     int purgeOldOperations(int maxRetentionDays = 180, int64_t maxOperations = 300000);
@@ -61,6 +62,7 @@ public:
 
     Q_INVOKABLE [[nodiscard]] QString sessionId() const { return m_sessionId; }
     Q_INVOKABLE qint64 totalEventCount();
+    Q_INVOKABLE qint64 filteredEventCount(const QVariantMap& filter);
 
     // QML-invokable APIs
     Q_INVOKABLE void log(

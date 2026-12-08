@@ -592,6 +592,8 @@ Item {
                         spacing: 8
 
                         ConsoleButton {
+                            id: quickSwitchABButton
+                            objectName: "quickSwitchABButton"
                             Layout.fillWidth: true
                             Layout.preferredWidth: 140
                             implicitHeight: 42
@@ -600,7 +602,18 @@ Item {
                             font.bold: true
                             accentColor: "#00E5FF"
                             glowState: (EngineController.activeDeckId === "A" || EngineController.activeDeckId === "B") ? "on" : "off"
-                            toolTipText: qsTr("Quick Switch Active Deck between A and B")
+                            readonly property bool compareSwitchWillEndFolder: {
+                                var _t = consoleRoot.activeDeckPollTick
+                                if (EngineController.switchingMode !== 1) return false
+                                var srcId = EngineController.activeDeckId
+                                var tgtId = (srcId === "A") ? "B" : "A"
+                                var srcSt = EngineController.getDeckState(srcId)
+                                var tgtSt = EngineController.getDeckState(tgtId)
+                                return !!(srcSt && srcSt.folderActive) || !!(tgtSt && tgtSt.folderActive)
+                            }
+                            toolTipText: compareSwitchWillEndFolder
+                                         ? qsTr("Quick Switch Active Deck between A and B (Comparative switch also ends Folder Session)")
+                                         : qsTr("Quick Switch Active Deck between A and B")
                             onClicked: EngineController.quickSwitchAB()
                         }
 

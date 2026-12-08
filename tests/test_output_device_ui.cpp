@@ -62,6 +62,8 @@ private slots:
   void testBacklightGlowLayerCompliance();
   void testListeningPresetModalAndComboSync();
   void testDeckLockVisibilityAndOperationRejection();
+  void testFolderSessionEndUiAndDeckBorderColors();
+  void testLogViewFilteredExportIgnoresDisplayLimit();
   void testQtQmlConsoleSuppressionAndLogRouting();
 
 private:
@@ -2517,6 +2519,286 @@ void TestOutputDeviceUi::testDeckLockVisibilityAndOperationRejection() {
                .toString(),
            track2);
   ctrl.stop(QStringLiteral("A"));
+}
+
+void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
+  const QString fsDir = m_tempDir->path() + QStringLiteral("/folder_end_ui");
+  QDir().mkpath(fsDir);
+  const QString track1 = fsDir + QStringLiteral("/01_first.wav");
+  const QString track2 = fsDir + QStringLiteral("/02_second.wav");
+  const QString standalone = m_tempDir->path() + QStringLiteral("/standalone.wav");
+  for (const QString &p : {track1, track2, standalone}) {
+    QProcess ff;
+    ff.start(QStringLiteral("ffmpeg"),
+             {QStringLiteral("-y"), QStringLiteral("-f"),
+              QStringLiteral("lavfi"), QStringLiteral("-i"),
+              QStringLiteral("sine=frequency=440:sample_rate=48000:duration=1"),
+              QStringLiteral("-ac"), QStringLiteral("2"), p});
+    QVERIFY(ff.waitForFinished(10000) && ff.exitCode() == 0);
+  }
+
+  auto &ctrl = EngineController::instance();
+  ctrl.setDeckLocked(QStringLiteral("A"), false);
+  ctrl.setDeckLocked(QStringLiteral("B"), false);
+  ctrl.setSwitchingMode(0);
+  ctrl.switchDeck(QStringLiteral("A"), 0);
+  QVERIFY(ctrl.loadTrack(QStringLiteral("A"), standalone));
+  QVERIFY(ctrl.loadTrack(QStringLiteral("B"), standalone));
+
+  const QUrl cardUrl = QUrl::fromLocalFile(
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/components/DeckSlotCard.qml"));
+  QQmlComponent cardComp(m_qmlEngine.get(), cardUrl);
+  QVERIFY2(cardComp.status() == QQmlComponent::Ready,
+           qPrintable(cardComp.errorString()));
+
+  std::unique_ptr<QObject> cardA(cardComp.create());
+  std::unique_ptr<QObject> cardB(cardComp.create());
+  QVERIFY(cardA != nullptr && cardB != nullptr);
+  cardA->setProperty("deckId", QStringLiteral("A"));
+  cardB->setProperty("deckId", QStringLiteral("B"));
+
+  auto *pillA = cardA->findChild<QObject *>(QStringLiteral("folderSessionPill"));
+  auto *pillLblA =
+      cardA->findChild<QObject *>(QStringLiteral("folderSessionPillLabel"));
+  auto *oledBannerA =
+      cardA->findChild<QObject *>(QStringLiteral("oledFolderBanner"));
+  auto *oledBannerLblA =
+      cardA->findChild<QObject *>(QStringLiteral("oledFolderBannerLabel"));
+  auto *stepLblA =
+      cardA->findChild<QObject *>(QStringLiteral("folderStepCounterLabel"));
+  auto *stopBtnA = cardA->findChild<QObject *>(QStringLiteral("deckStopButton"));
+  auto *playBtnB = cardB->findChild<QObject *>(QStringLiteral("deckPlayButton"));
+  QVERIFY(pillA && pillLblA && oledBannerA && oledBannerLblA && stepLblA &&
+          stopBtnA && playBtnB);
+
+  const QUrl consoleUrl = QUrl::fromLocalFile(
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/views/ConsoleView.qml"));
+  QQmlComponent consoleComp(m_qmlEngine.get(), consoleUrl);
+  QVERIFY2(consoleComp.status() == QQmlComponent::Ready,
+           qPrintable(consoleComp.errorString()));
+  std::unique_ptr<QObject> consoleObj(consoleComp.create());
+  QVERIFY(consoleObj != nullptr);
+  auto *quickAbBtn =
+      consoleObj->findChild<QObject *>(QStringLiteral("quickSwitchABButton"));
+  QVERIFY(quickAbBtn != nullptr);
+
+  // §6 Normal active deck uses cyan border
+  QCOMPARE(cardA->property("folderActive").toBool(), false);
+  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#2CD6F2"));
+  QCOMPARE(stopBtnA->property("toolTipText").toString(),
+           QStringLiteral("Stop Deck A"));
+  QCOMPARE(playBtnB->property("toolTipText").toString(),
+           QStringLiteral("Play Deck B"));
+  QCOMPARE(quickAbBtn->property("toolTipText").toString(),
+           QStringLiteral("Quick Switch Active Deck between A and B"));
+
+  // Start Folder Session on Deck A: standby amber (#C88D22), bright amber while playing (#F5B841), #C88D22 when paused
+  QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fsDir, {}));
+  QCOMPARE(cardA->property("folderActive").toBool(), true);
+  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#C88D22"));
+  QCOMPARE(pillA->property("visible").toBool(), true);
+  QCOMPARE(oledBannerA->property("visible").toBool(), true);
+  QCOMPARE(pillA->property("height").toDouble(), 18.0);
+  QCOMPARE(oledBannerA->property("height").toDouble(), 18.0);
+  QCOMPARE(stopBtnA->property("toolTipText").toString(),
+           QStringLiteral("Stop Deck A (also ends Folder Session)"));
+
+  ctrl.play(QStringLiteral("A"));
+  QCOMPARE(cardA->property("isPlaying").toBool(), true);
+  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#F5B841"));
+  QCOMPARE(cardA->property("accentColor").value<QColor>(), QColor("#66F5B841"));
+
+  ctrl.pause(QStringLiteral("A"));
+  QCOMPARE(cardA->property("isPaused").toBool(), true);
+  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#C88D22"));
+
+  // §5 Comparative tooltips change only when switchingMode === 1 and involved deck is folderActive
+  QCOMPARE(playBtnB->property("toolTipText").toString(),
+           QStringLiteral("Play Deck B"));
+  QCOMPARE(quickAbBtn->property("toolTipText").toString(),
+           QStringLiteral("Quick Switch Active Deck between A and B"));
+  ctrl.setSwitchingMode(1);
+  QVERIFY(playBtnB->property("toolTipText").toString().contains(
+      QStringLiteral("Folder Session")));
+  QVERIFY(quickAbBtn->property("toolTipText").toString().contains(
+      QStringLiteral("Folder Session")));
+  ctrl.setSwitchingMode(0);
+  QCOMPARE(playBtnB->property("toolTipText").toString(),
+           QStringLiteral("Play Deck B"));
+
+  // §1 + §2 user_stop: ENDED (STOP) · 1/2, amber, NO flash, center stepper stays "="
+  ctrl.stop(QStringLiteral("A"));
+  QCOMPARE(cardA->property("folderActive").toBool(), false);
+  QCOMPARE(cardA->property("endedSessionActive").toBool(), true);
+  QCOMPARE(pillA->property("visible").toBool(), true);
+  QCOMPARE(oledBannerA->property("visible").toBool(), true);
+  QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("ENDED"));
+  QCOMPARE(oledBannerLblA->property("text").toString(),
+           QStringLiteral("ENDED (STOP) · 1/2"));
+  QCOMPARE(stepLblA->property("text").toString(), QStringLiteral("="));
+  QCOMPARE(cardA->property("sessionEndFlashOpacity").toDouble(), 0.0);
+
+  // Starting a new folder session immediately clears ended state
+  QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fsDir, {}));
+  QCOMPARE(cardA->property("folderActive").toBool(), true);
+  QCOMPARE(cardA->property("endedSessionActive").toBool(), false);
+  QCOMPARE(oledBannerLblA->property("text").toString(),
+           QStringLiteral("FOLDER 1/2"));
+
+  // §1 + §2 comparative_switch: CANCELLED (COMPARE) · 1/2, orange flash
+  ctrl.setSwitchingMode(1);
+  ctrl.quickSwitchAB();
+  QCOMPARE(cardA->property("endedSessionActive").toBool(), true);
+  QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("CANCELLED"));
+  QCOMPARE(oledBannerLblA->property("text").toString(),
+           QStringLiteral("CANCELLED (COMPARE) · 1/2"));
+  QCOMPARE(cardA->property("sessionEndFlashColor").value<QColor>(),
+           QColor("#F97316"));
+  QVERIFY(cardA->property("sessionEndFlashOpacity").toDouble() > 0.0);
+
+  // §1 + §2 + §6 deck_locked: red border wins, DISCARDED (DECK LOCKED) · 1/2, red flash
+  ctrl.setSwitchingMode(0);
+  ctrl.switchDeck(QStringLiteral("A"), 0);
+  QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fsDir, {}));
+  ctrl.setDeckLocked(QStringLiteral("A"), true);
+  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#EF4444"));
+  QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("DISCARDED"));
+  QCOMPARE(oledBannerLblA->property("text").toString(),
+           QStringLiteral("DISCARDED (DECK LOCKED) · 1/2"));
+  QCOMPARE(cardA->property("sessionEndFlashColor").value<QColor>(),
+           QColor("#FF5252"));
+  QVERIFY(cardA->property("sessionEndFlashOpacity").toDouble() > 0.0);
+  ctrl.setDeckLocked(QStringLiteral("A"), false);
+
+  // §1 + §2 track_replaced: DISCARDED (TRACK REPLACED) · 1/2, red flash
+  QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fsDir, {}));
+  QVERIFY(ctrl.loadTrack(QStringLiteral("A"), standalone));
+  QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("DISCARDED"));
+  QCOMPARE(oledBannerLblA->property("text").toString(),
+           QStringLiteral("DISCARDED (TRACK REPLACED) · 1/2"));
+  QCOMPARE(cardA->property("sessionEndFlashColor").value<QColor>(),
+           QColor("#FF5252"));
+
+  // §1 + §2 end_of_folder: FOLDER COMPLETE (2/2), cyan, NO flash
+  QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fsDir, {}));
+  ctrl.advanceFolderNext(QStringLiteral("A"));
+  // Wait out any previous flash fade before asserting end_of_folder triggers no flash
+  QTest::qWait(750);
+  QCOMPARE(cardA->property("sessionEndFlashOpacity").toDouble(), 0.0);
+  ctrl.advanceFolderNext(QStringLiteral("A"));
+  QCOMPARE(cardA->property("folderActive").toBool(), false);
+  QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("COMPLETE"));
+  QCOMPARE(oledBannerLblA->property("text").toString(),
+           QStringLiteral("FOLDER COMPLETE (2/2)"));
+  QCOMPARE(oledBannerA->property("border").value<QObject *>()->property("color").value<QColor>(),
+           QColor("#2CD6F2"));
+  QCOMPARE(cardA->property("sessionEndFlashOpacity").toDouble(), 0.0);
+
+  // §1 track_closed and error reasons via signal
+  emit ctrl.folderSessionEnded(QStringLiteral("A"),
+                               QStringLiteral("track_closed"), fsDir, 0, 2);
+  QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("DISCARDED"));
+  QCOMPARE(oledBannerLblA->property("text").toString(),
+           QStringLiteral("DISCARDED (TRACK CLOSED) · 1/2"));
+
+  for (const QString &errReason :
+       {QStringLiteral("decode_error"), QStringLiteral("open_initial_failed"),
+        QStringLiteral("open_track_failed"), QStringLiteral("read_ahead_failed")}) {
+    emit ctrl.folderSessionEnded(QStringLiteral("A"), errReason, fsDir, 1, 2);
+    QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("ABORTED"));
+    QCOMPARE(oledBannerLblA->property("text").toString(),
+             QStringLiteral("ABORTED (ERROR) · 2/2"));
+    QCOMPARE(cardA->property("sessionEndFlashColor").value<QColor>(),
+             QColor("#FF5252"));
+  }
+
+  // Clear via clearEndedSessionState() (timer callback behavior)
+  QVERIFY(QMetaObject::invokeMethod(cardA.get(), "clearEndedSessionState"));
+  QCOMPARE(cardA->property("endedSessionActive").toBool(), false);
+  QCOMPARE(pillA->property("visible").toBool(), false);
+  QCOMPARE(oledBannerA->property("visible").toBool(), false);
+}
+
+void TestOutputDeviceUi::testLogViewFilteredExportIgnoresDisplayLimit() {
+  auto &logSvc = LogService::instance();
+  const qint64 baselineSessionCount = logSvc.filteredEventCount(
+      QVariantMap{{QStringLiteral("category"), QStringLiteral("Session")}});
+  const int addedSessionCount = 560;
+  for (int i = 0; i < addedSessionCount; ++i) {
+    logSvc.log(QStringLiteral("Session"), QStringLiteral("SessionTick"),
+               QStringLiteral("Info"),
+               QStringLiteral("Session event %1").arg(i),
+               QStringLiteral("System"), QStringLiteral("App"),
+               QStringLiteral("{}"));
+  }
+  for (int i = 0; i < 25; ++i) {
+    logSvc.log(QStringLiteral("Deck"), QStringLiteral("LoadTrack"),
+               QStringLiteral("Success"),
+               QStringLiteral("Deck event %1").arg(i),
+               QStringLiteral("Deck"), QStringLiteral("A"),
+               QStringLiteral("{}"));
+  }
+  logSvc.flush();
+
+  const qint64 expectedSessionTotal = baselineSessionCount + addedSessionCount;
+  QCOMPARE(logSvc.filteredEventCount(QVariantMap{
+               {QStringLiteral("category"), QStringLiteral("Session")}}),
+           expectedSessionTotal);
+
+  const QUrl logViewUrl = QUrl::fromLocalFile(
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/views/LogView.qml"));
+  QQmlComponent logComp(m_qmlEngine.get(), logViewUrl);
+  QVERIFY2(logComp.status() == QQmlComponent::Ready,
+           qPrintable(logComp.errorString()));
+  std::unique_ptr<QObject> logObj(logComp.create());
+  QVERIFY(logObj != nullptr);
+
+  logObj->setProperty("categoryFilter", QStringLiteral("Session"));
+
+  auto checkLimitAndExport = [&](int limitVal, const QString &outFile) {
+    logObj->setProperty("limitCount", limitVal);
+    QVERIFY(QMetaObject::invokeMethod(logObj.get(), "refresh"));
+
+    const QVariantList displayed =
+        logObj->property("rawLogs").toList();
+    QCOMPARE(displayed.size(),
+             static_cast<int>(std::min<qint64>(expectedSessionTotal, limitVal)));
+    QCOMPARE(logObj->property("totalFilteredCount").toLongLong(),
+             expectedSessionTotal);
+
+    QVariant summaryVar;
+    QVERIFY(QMetaObject::invokeMethod(logObj.get(), "activeFilterSummary",
+                                      Q_RETURN_ARG(QVariant, summaryVar)));
+    QVERIFY(!summaryVar.toString().contains(QStringLiteral("Limit:")));
+
+    QVariant okVar;
+    QVERIFY(QMetaObject::invokeMethod(
+        logObj.get(), "performJsonlExport", Q_RETURN_ARG(QVariant, okVar),
+        Q_ARG(QVariant, outFile),
+        Q_ARG(QVariant, QStringLiteral("displayed"))));
+    QCOMPARE(okVar.toBool(), true);
+    QVERIFY(logObj->property("exportFeedbackText")
+                .toString()
+                .contains(QString::number(expectedSessionTotal)));
+
+    QFile f(outFile);
+    QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    QList<QByteArray> lines = f.readAll().split('\n');
+    lines.removeAll(QByteArray());
+    QCOMPARE(lines.size(), static_cast<int>(expectedSessionTotal));
+    for (const QByteArray &line : lines) {
+      const QJsonObject obj = QJsonDocument::fromJson(line).object();
+      QCOMPARE(obj["category"].toString(), QStringLiteral("Session"));
+      QVERIFY(!obj["timestamp_local"].toString().isEmpty());
+      QVERIFY(!obj["timestamp_utc"].toString().isEmpty());
+      QVERIFY(!obj["local_utc_offset"].toString().isEmpty());
+    }
+  };
+
+  // Default 500, lower 200, higher 1000: display table respects limitCount, filtered export outputs ALL matching rows
+  checkLimitAndExport(500, m_tempDir->path() + "/logview_export_500.jsonl");
+  checkLimitAndExport(200, m_tempDir->path() + "/logview_export_200.jsonl");
+  checkLimitAndExport(1000, m_tempDir->path() + "/logview_export_1000.jsonl");
 }
 
 void TestOutputDeviceUi::testQtQmlConsoleSuppressionAndLogRouting() {

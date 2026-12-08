@@ -1439,8 +1439,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/views/LogView.qml" line="639"/>
-        <source>Displayed Logs (%1)</source>
-        <translation>現在表示されているログ (%1件)</translation>
+        <source>Filtered Logs (%1)</source>
+        <translation>絞り込みログ (%1件)</translation>
     </message>
     <message>
         <location filename="../qml/views/LogView.qml" line="680"/>
@@ -1653,8 +1653,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/views/LogView.qml" line="1281"/>
-        <source>Export Displayed Audit Logs as JSON Lines (.jsonl)</source>
-        <translation>現在表示中の監査ログを JSON Lines (.jsonl) で出力</translation>
+        <source>Export Filtered Audit Logs as JSON Lines (.jsonl)</source>
+        <translation>絞り込んだ監査ログを JSON Lines (.jsonl) で出力</translation>
     </message>
     <message>
         <location filename="../qml/views/LogView.qml" line="1295"/>
@@ -1663,8 +1663,8 @@ PRESERVE</source>
     </message>
     <message>
         <location filename="../qml/views/LogView.qml" line="1296"/>
-        <source>Exported DISPLAYED (%1): %2</source>
-        <translation>表示ログ出力完了 (%1件): %2</translation>
+        <source>Exported FILTERED (%1): %2</source>
+        <translation>絞り込みログ出力完了 (%1件): %2</translation>
     </message>
     <message>
         <location filename="../qml/views/LogView.qml" line="1298"/>

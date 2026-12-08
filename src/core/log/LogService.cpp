@@ -256,6 +256,14 @@ int64_t LogService::countEvents() {
     return m_queryRepo->countEvents();
 }
 
+int64_t LogService::countFilteredEvents(const LogFilter& filter) {
+    if (!m_queryRepo) return 0;
+    if (m_running.load(std::memory_order_relaxed) && m_queue.size() > 0) {
+        flush();
+    }
+    return m_queryRepo->countFilteredEvents(filter);
+}
+
 qint64 LogService::totalEventCount() {
     return static_cast<qint64>(countEvents());
 }
@@ -447,6 +455,10 @@ bool LogService::exportToJsonl(const QString& filePath) {
 
 bool LogService::exportFilteredToJsonl(const QString& filePath, const QVariantMap& filterMap) {
     return exportJsonl(filePath, toLogFilter(filterMap));
+}
+
+qint64 LogService::filteredEventCount(const QVariantMap& filterMap) {
+    return static_cast<qint64>(countFilteredEvents(toLogFilter(filterMap)));
 }
 
 } // namespace desk32::core::log

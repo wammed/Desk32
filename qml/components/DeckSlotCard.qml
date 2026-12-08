@@ -28,7 +28,88 @@ BrushedMetalPanel {
         return parts.length > 0 ? parts[parts.length - 1] : fp
     }
     readonly property int trackOrigin: (deckState && deckState.trackOrigin !== undefined) ? deckState.trackOrigin : 0
-    property string endedSessionLabel: ""
+    property string endedSessionReason: ""
+    property string endedFolderPath: ""
+    property int endedTrackIndex: 0
+    property int endedTotalTracks: 0
+    property bool activeDeckFolderActive: false
+    property real sessionEndFlashOpacity: 0.0
+    property color sessionEndFlashColor: "#FF5252"
+
+    readonly property bool endedSessionActive: !folderActive && endedSessionReason.length > 0
+    function updateActiveDeckFolderActive() {
+        var actId = EngineController.activeDeckId
+        if (!actId || actId.length === 0) {
+            activeDeckFolderActive = false
+            return
+        }
+        var actSt = EngineController.getDeckState(actId)
+        activeDeckFolderActive = !!(actSt && actSt.folderActive)
+    }
+    readonly property string endedPositionDisplay: {
+        var y = endedTotalTracks > 0 ? endedTotalTracks : 0
+        var x = (endedTotalTracks > 0 && endedTrackIndex >= 0) ? (endedTrackIndex + 1) : 0
+        return x + "/" + y
+    }
+    readonly property string endedBannerText: {
+        var _lang = LanguageManager.currentLanguage
+        if (endedSessionReason === "end_of_folder") return qsTr("FOLDER COMPLETE (%1)").arg(endedPositionDisplay)
+        if (endedSessionReason === "user_stop") return qsTr("ENDED (STOP) · %1").arg(endedPositionDisplay)
+        if (endedSessionReason === "comparative_switch") return qsTr("CANCELLED (COMPARE) · %1").arg(endedPositionDisplay)
+        if (endedSessionReason === "track_replaced") return qsTr("DISCARDED (TRACK REPLACED) · %1").arg(endedPositionDisplay)
+        if (endedSessionReason === "deck_locked") return qsTr("DISCARDED (DECK LOCKED) · %1").arg(endedPositionDisplay)
+        if (endedSessionReason === "track_closed") return qsTr("DISCARDED (TRACK CLOSED) · %1").arg(endedPositionDisplay)
+        if (endedSessionReason === "decode_error"
+                || endedSessionReason === "open_initial_failed"
+                || endedSessionReason === "open_track_failed"
+                || endedSessionReason === "read_ahead_failed") {
+            return qsTr("ABORTED (ERROR) · %1").arg(endedPositionDisplay)
+        }
+        return qsTr("ENDED · %1").arg(endedPositionDisplay)
+    }
+    readonly property string endedPillText: {
+        var _lang = LanguageManager.currentLanguage
+        if (endedSessionReason === "end_of_folder") return qsTr("COMPLETE")
+        if (endedSessionReason === "user_stop") return qsTr("ENDED")
+        if (endedSessionReason === "comparative_switch") return qsTr("CANCELLED")
+        if (endedSessionReason === "track_replaced"
+                || endedSessionReason === "deck_locked"
+                || endedSessionReason === "track_closed") {
+            return qsTr("DISCARDED")
+        }
+        if (endedSessionReason === "decode_error"
+                || endedSessionReason === "open_initial_failed"
+                || endedSessionReason === "open_track_failed"
+                || endedSessionReason === "read_ahead_failed") {
+            return qsTr("ABORTED")
+        }
+        return qsTr("ENDED")
+    }
+    readonly property var endedStyle: {
+        if (endedSessionReason === "end_of_folder") {
+            return { bg: "#082129", border: "#2CD6F2", dot: "#2CD6F2", text: "#9BEFFF" }
+        }
+        if (endedSessionReason === "comparative_switch") {
+            return { bg: "#2A1508", border: "#F97316", dot: "#F97316", text: "#FDBA74" }
+        }
+        if (endedSessionReason === "track_replaced"
+                || endedSessionReason === "deck_locked"
+                || endedSessionReason === "track_closed"
+                || endedSessionReason === "decode_error"
+                || endedSessionReason === "open_initial_failed"
+                || endedSessionReason === "open_track_failed"
+                || endedSessionReason === "read_ahead_failed") {
+            return { bg: "#2B1216", border: "#EF4444", dot: "#FF5252", text: "#FECACA" }
+        }
+        return { bg: "#241908", border: "#F5B841", dot: "#F5B841", text: "#FFD573" }
+    }
+    function clearEndedSessionState() {
+        endedSessionReason = ""
+        endedFolderPath = ""
+        endedTrackIndex = 0
+        endedTotalTracks = 0
+        endedSessionTimer.stop()
+    }
     readonly property bool canCopyToWorkspace: WorkspaceManager.hasOpenWorkspace
                                                && hasTrack
                                                && !!(deckState && deckState.canCopyToWorkspace !== false)
@@ -52,7 +133,10 @@ BrushedMetalPanel {
         deckSeekSlider.value = pos
     }
 
-    Component.onCompleted: syncSeekSlider()
+    Component.onCompleted: {
+        syncSeekSlider()
+        updateActiveDeckFolderActive()
+    }
 
     function formatMsTime(frames, sampleRate) {
         var sr = (sampleRate && sampleRate > 0) ? sampleRate : 48000.0
@@ -89,10 +173,18 @@ BrushedMetalPanel {
               : (isActive ? "#172029" : "#12161c")
     borderColor: isLocked
                  ? "#EF4444"
-                 : (isErrorStopped ? "#FF5252" : (isActive ? "#2CD6F2" : (folderActive ? "#C88D22" : "#2c3440")))
+                 : (isErrorStopped
+                    ? "#FF5252"
+                    : (folderActive
+                       ? (isPlaying ? "#F5B841" : "#C88D22")
+                       : (isActive ? "#2CD6F2" : "#2c3440")))
     accentColor: isLocked
                  ? "#D9FF4D5A"
-                 : (isActive ? "#402CD6F2" : (folderActive ? "#30F5B841" : "transparent"))
+                 : (isErrorStopped
+                    ? "#40FF5252"
+                    : (folderActive
+                       ? (isPlaying ? "#66F5B841" : "#30F5B841")
+                       : (isActive ? "#402CD6F2" : "transparent")))
     accentWidth: isLocked ? 2 : 1
     cornerRadius: 6
     brushedOpacity: 0.30
@@ -147,18 +239,62 @@ BrushedMetalPanel {
         }
     }
 
+    // Transient border flash on Folder Session cancellation/discard/abort
+    Rectangle {
+        id: folderSessionEndFlashFrame
+        objectName: "folderSessionEndFlashFrame"
+        visible: cardRoot.sessionEndFlashOpacity > 0.005
+        z: 3
+        anchors.fill: parent
+        radius: cardRoot.cornerRadius
+        color: "transparent"
+        border.color: cardRoot.sessionEndFlashColor
+        border.width: 2
+        opacity: cardRoot.sessionEndFlashOpacity
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: Math.max(0, cardRoot.cornerRadius - 2)
+            color: "transparent"
+            border.color: cardRoot.sessionEndFlashColor
+            border.width: 2
+        }
+    }
+
+    SequentialAnimation {
+        id: folderSessionEndFlashAnim
+        PropertyAction {
+            target: cardRoot
+            property: "sessionEndFlashOpacity"
+            value: 1.0
+        }
+        PauseAnimation { duration: 120 }
+        NumberAnimation {
+            target: cardRoot
+            property: "sessionEndFlashOpacity"
+            from: 1.0
+            to: 0.0
+            duration: 550
+            easing.type: Easing.OutQuad
+        }
+    }
+
     Connections {
         target: EngineController
         function onDeckStateChanged(id) {
+            cardRoot.updateActiveDeckFolderActive()
             if (id === cardRoot.deckId || id === "" || id === "ALL") {
                 cardRoot.refreshState()
                 if (cardRoot.folderActive) {
-                    cardRoot.endedSessionLabel = ""
-                    endedSessionTimer.stop()
+                    cardRoot.clearEndedSessionState()
+                    folderSessionEndFlashAnim.stop()
+                    cardRoot.sessionEndFlashOpacity = 0.0
                 }
             }
         }
         function onActiveDeckChanged() {
+            cardRoot.updateActiveDeckFolderActive()
             cardRoot.refreshState()
         }
         function onDeckWaveformReady(id) {
@@ -168,10 +304,16 @@ BrushedMetalPanel {
         }
         function onFolderSessionEnded(id, reason, folderPath, trackIndex, totalTracks) {
             if (id === cardRoot.deckId && reason !== "new_folder_session" && reason !== "app_shutdown") {
-                cardRoot.endedSessionLabel = (reason === "track_replaced" || reason === "deck_locked")
-                                             ? qsTr("DISCARDED")
-                                             : qsTr("ENDED")
+                cardRoot.endedSessionReason = reason
+                cardRoot.endedFolderPath = folderPath || ""
+                cardRoot.endedTrackIndex = trackIndex
+                cardRoot.endedTotalTracks = totalTracks
                 endedSessionTimer.restart()
+
+                if (reason !== "user_stop" && reason !== "end_of_folder") {
+                    cardRoot.sessionEndFlashColor = (reason === "comparative_switch") ? "#F97316" : "#FF5252"
+                    folderSessionEndFlashAnim.restart()
+                }
             }
         }
     }
@@ -186,7 +328,7 @@ BrushedMetalPanel {
         id: endedSessionTimer
         interval: 8000
         repeat: false
-        onTriggered: cardRoot.endedSessionLabel = ""
+        onTriggered: cardRoot.clearEndedSessionState()
     }
 
     Timer {
@@ -273,22 +415,26 @@ BrushedMetalPanel {
                 }
 
                 Rectangle {
+                    id: folderStepCounterBox
+                    objectName: "folderStepCounterBox"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 22
                     height: 22
                     radius: 3
                     color: "#090c10"
-                    border.color: cardRoot.folderActive ? "#1F6E80" : (cardRoot.endedSessionLabel.length > 0 ? "#A67C23" : "#2b323e")
+                    border.color: cardRoot.folderActive ? "#1F6E80" : "#2b323e"
                     Label {
+                        id: folderStepCounterLabel
+                        objectName: "folderStepCounterLabel"
                         anchors.centerIn: parent
                         text: cardRoot.folderActive
                               ? "%1/%2".arg((cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1)
                                            .arg(cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0)
-                              : (cardRoot.endedSessionLabel.length > 0 ? cardRoot.endedSessionLabel : "=")
+                              : "="
                         font.family: "Monospace"
-                        font.pixelSize: cardRoot.endedSessionLabel.length > 0 && !cardRoot.folderActive ? 7 : 9
-                        font.bold: cardRoot.folderActive || cardRoot.endedSessionLabel.length > 0
-                        color: cardRoot.folderActive ? "#00E5FF" : (cardRoot.endedSessionLabel.length > 0 ? "#F5B841" : "#677584")
+                        font.pixelSize: 9
+                        font.bold: cardRoot.folderActive
+                        color: cardRoot.folderActive ? "#00E5FF" : "#677584"
                     }
                 }
 
@@ -372,31 +518,37 @@ BrushedMetalPanel {
                 }
             }
 
-            // Prominent Folder Session Status Pill in Left Column
+            // Prominent Folder Session Status Pill in Left Column (stays 18px for 8s after session ends)
             Rectangle {
-                visible: cardRoot.folderActive
+                id: folderSessionPill
+                objectName: "folderSessionPill"
+                visible: cardRoot.folderActive || cardRoot.endedSessionActive
                 Layout.fillWidth: true
                 Layout.preferredHeight: 18
                 height: 18
                 radius: 3
-                color: "#241908"
-                border.color: "#F5B841"
+                color: cardRoot.folderActive ? "#241908" : cardRoot.endedStyle.bg
+                border.color: cardRoot.folderActive ? "#F5B841" : cardRoot.endedStyle.border
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 5; anchors.rightMargin: 5
                     spacing: 4
                     Rectangle {
+                        id: folderSessionPillDot
+                        objectName: "folderSessionPillDot"
                         width: 6; height: 6; radius: 3
-                        color: "#F5B841"
+                        color: cardRoot.folderActive ? "#F5B841" : cardRoot.endedStyle.dot
                     }
                     Label {
+                        id: folderSessionPillLabel
+                        objectName: "folderSessionPillLabel"
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        text: qsTr("FOLDER SESSION")
+                        text: cardRoot.folderActive ? qsTr("FOLDER SESSION") : cardRoot.endedPillText
                         font.family: "Monospace"
                         font.pixelSize: 8
                         font.bold: true
-                        color: "#FFD573"
+                        color: cardRoot.folderActive ? "#FFD573" : cardRoot.endedStyle.text
                     }
                 }
             }
@@ -409,6 +561,8 @@ BrushedMetalPanel {
                 spacing: 4
 
                 ConsoleButton {
+                    id: deckPlayButton
+                    objectName: "deckPlayButton"
                     Layout.fillWidth: true
                     implicitHeight: 30
                     text: "▶"
@@ -422,7 +576,12 @@ BrushedMetalPanel {
                     glowState: cardRoot.isPlaying ? "on" : "off"
                     isEmphasized: cardRoot.isPlaying || down
                     enabled: cardRoot.hasTrack
-                    toolTipText: qsTr("Play Deck %1").arg(cardRoot.deckId)
+                    readonly property bool compareSwitchWillEndFolder: EngineController.switchingMode === 1
+                                                                       && !cardRoot.isActive
+                                                                       && (cardRoot.folderActive || cardRoot.activeDeckFolderActive)
+                    toolTipText: compareSwitchWillEndFolder
+                                 ? qsTr("Play Deck %1 (Comparative switch also ends Folder Session)").arg(cardRoot.deckId)
+                                 : qsTr("Play Deck %1").arg(cardRoot.deckId)
                     onClicked: {
                         if (EngineController.activeDeckId !== cardRoot.deckId) {
                             EngineController.switchDeck(cardRoot.deckId, EngineController.switchingMode)
@@ -450,6 +609,8 @@ BrushedMetalPanel {
                 }
 
                 ConsoleButton {
+                    id: deckStopButton
+                    objectName: "deckStopButton"
                     Layout.fillWidth: true
                     implicitHeight: 30
                     text: "⏹"
@@ -460,7 +621,9 @@ BrushedMetalPanel {
                     anodizedText: cardRoot.hasTrack ? "#FFF2EB" : "#805338"
                     glowState: cardRoot.isErrorStopped ? "bypass" : ((!cardRoot.isPlaying && !cardRoot.isPaused && cardRoot.hasTrack) ? "on" : "off")
                     enabled: cardRoot.hasTrack
-                    toolTipText: qsTr("Stop Deck %1").arg(cardRoot.deckId)
+                    toolTipText: cardRoot.folderActive
+                                 ? qsTr("Stop Deck %1 (also ends Folder Session)").arg(cardRoot.deckId)
+                                 : qsTr("Stop Deck %1").arg(cardRoot.deckId)
                     onClicked: EngineController.stop(cardRoot.deckId)
                 }
             }
@@ -558,34 +721,45 @@ BrushedMetalPanel {
                         }
                     }
 
-                    // Active Folder Session Banner inside OLED (Folder position + folder name + read-ahead tooltip)
+                    // Active / Ended Folder Session Banner inside OLED (stays 18px for 8s after session ends)
                     Rectangle {
                         id: oledFolderBanner
-                        visible: cardRoot.folderActive
+                        objectName: "oledFolderBanner"
+                        visible: cardRoot.folderActive || cardRoot.endedSessionActive
                         Layout.fillWidth: true
                         Layout.preferredHeight: 18
                         height: 18
                         radius: 3
-                        color: "#241908"
-                        border.color: "#F5B841"
+                        color: cardRoot.folderActive ? "#241908" : cardRoot.endedStyle.bg
+                        border.color: cardRoot.folderActive ? "#F5B841" : cardRoot.endedStyle.border
                         RowLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 6; anchors.rightMargin: 6
                             spacing: 5
                             Rectangle {
+                                id: oledFolderBannerDot
+                                objectName: "oledFolderBannerDot"
                                 width: 6; height: 6; radius: 3
-                                color: "#F5B841"
+                                color: cardRoot.folderActive ? "#F5B841" : cardRoot.endedStyle.dot
                             }
                             Label {
-                                text: qsTr("FOLDER %1/%2")
-                                      .arg((cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1)
-                                      .arg(cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0)
+                                id: oledFolderBannerLabel
+                                objectName: "oledFolderBannerLabel"
+                                Layout.fillWidth: !cardRoot.folderActive
+                                Layout.minimumWidth: 0
+                                elide: Text.ElideRight
+                                text: cardRoot.folderActive
+                                      ? qsTr("FOLDER %1/%2")
+                                        .arg((cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1)
+                                        .arg(cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0)
+                                      : cardRoot.endedBannerText
                                 font.family: "Monospace"
                                 font.pixelSize: 8
                                 font.bold: true
-                                color: "#FFD573"
+                                color: cardRoot.folderActive ? "#FFD573" : cardRoot.endedStyle.text
                             }
                             Label {
+                                visible: cardRoot.folderActive
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 elide: Text.ElideMiddle
@@ -604,15 +778,20 @@ BrushedMetalPanel {
                         ConsoleToolTip {
                             visible: oledFolderHover.containsMouse
                             text: {
-                                var cur = (cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1
-                                var tot = cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0
-                                var fp = (cardRoot.deckState && cardRoot.deckState.folderPath) ? cardRoot.deckState.folderPath : ""
-                                var next = (cardRoot.deckState && cardRoot.deckState.readAheadFile) ? cardRoot.deckState.readAheadFile : ""
-                                var msg = qsTr("Folder Session active: %1 (%2/%3)").arg(fp).arg(cur).arg(tot)
-                                if (next.length > 0) {
-                                    msg += "\n" + qsTr("Next: %1").arg(next)
+                                if (cardRoot.folderActive) {
+                                    var cur = (cardRoot.deckState ? (cardRoot.deckState.folderCurrentIndex || 0) : 0) + 1
+                                    var tot = cardRoot.deckState ? (cardRoot.deckState.folderTotalTracks || 0) : 0
+                                    var fp = (cardRoot.deckState && cardRoot.deckState.folderPath) ? cardRoot.deckState.folderPath : ""
+                                    var next = (cardRoot.deckState && cardRoot.deckState.readAheadFile) ? cardRoot.deckState.readAheadFile : ""
+                                    var msg = qsTr("Folder Session active: %1 (%2/%3)").arg(fp).arg(cur).arg(tot)
+                                    if (next.length > 0) {
+                                        msg += "\n" + qsTr("Next: %1").arg(next)
+                                    }
+                                    return msg
                                 }
-                                return msg
+                                return cardRoot.endedFolderPath.length > 0
+                                       ? cardRoot.endedBannerText + " — " + cardRoot.endedFolderPath
+                                       : cardRoot.endedBannerText
                             }
                         }
                     }

@@ -12,6 +12,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTextStream>
+#include <QTimeZone>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -218,6 +219,27 @@ public:
     if (q.exec("SELECT COUNT(*) FROM operation_logs") && q.next()) {
       return q.value(0).toLongLong();
     }
+    return 0;
+  }
+
+  int64_t countFilteredEvents(const LogFilter &filter) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_db.isOpen())
+      return 0;
+
+    QString sql = QStringLiteral("SELECT COUNT(*) FROM operation_logs WHERE 1=1");
+    QList<QVariant> binds;
+    appendFilterConditions(filter, sql, binds);
+
+    QSqlQuery q(m_db);
+    q.prepare(sql);
+    for (const auto &b : binds) {
+      q.addBindValue(b);
+    }
+    if (q.exec() && q.next()) {
+      return q.value(0).toLongLong();
+    }
+    m_lastError = q.lastError().text().toStdString();
     return 0;
   }
 
@@ -598,6 +620,8 @@ public:
                                 : QJsonValue(QJsonValue::Null));
       rowObj.insert(QStringLiteral("timestamp_utc"), ts);
       rowObj.insert(QStringLiteral("local_utc_offset"), off);
+      rowObj.insert(QStringLiteral("timestamp_local"),
+                    formatTimestampLocal(ts, off));
       rowObj.insert(QStringLiteral("category"), cat);
       rowObj.insert(QStringLiteral("operation"), op);
       rowObj.insert(QStringLiteral("status"), status);
@@ -626,6 +650,48 @@ public:
   [[nodiscard]] std::string lastError() const { return m_lastError; }
 
 private:
+  static QString formatTimestampLocal(const QString &utcIso,
+                                      const QString &offsetStr) {
+    const QString trimmedUtc = utcIso.trimmed();
+    QDateTime utcDt = QDateTime::fromString(trimmedUtc, Qt::ISODateWithMs);
+    if (!utcDt.isValid()) {
+      utcDt = QDateTime::fromString(trimmedUtc, Qt::ISODate);
+    }
+    if (!utcDt.isValid()) {
+      return QString();
+    }
+    if (utcDt.timeSpec() == Qt::LocalTime) {
+      utcDt.setTimeZone(QTimeZone::utc());
+    } else {
+      utcDt = utcDt.toTimeZone(QTimeZone::utc());
+    }
+
+    const QString trimmedOff = offsetStr.trimmed();
+    if (trimmedOff == QLatin1String("Z") || trimmedOff == QLatin1String("z")) {
+      return utcDt.toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzz")) +
+             QStringLiteral("+00:00");
+    }
+    if (trimmedOff.size() != 6 ||
+        (trimmedOff[0] != QLatin1Char('+') &&
+         trimmedOff[0] != QLatin1Char('-')) ||
+        trimmedOff[3] != QLatin1Char(':')) {
+      return QString();
+    }
+    bool okH = false;
+    bool okM = false;
+    const int hours = trimmedOff.mid(1, 2).toInt(&okH);
+    const int mins = trimmedOff.mid(4, 2).toInt(&okM);
+    if (!okH || !okM || hours < 0 || hours > 23 || mins < 0 || mins > 59) {
+      return QString();
+    }
+    const int sign = (trimmedOff[0] == QLatin1Char('-')) ? -1 : 1;
+    const qint64 offsetSecs =
+        static_cast<qint64>(sign) * (hours * 3600LL + mins * 60LL);
+    const QDateTime localDt = utcDt.addSecs(offsetSecs);
+    return localDt.toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzz")) +
+           trimmedOff;
+  }
+
   static QString normalizeUtcBound(const std::string &utc, bool isUpperBound) {
     QString s = QString::fromStdString(utc).trimmed();
     if (s.isEmpty())

@@ -22,6 +22,7 @@ Item {
     property string searchFilter: ""
     property int limitCount: 500
     property int totalStoredCount: 0
+    property int totalFilteredCount: 0
     property string exportScope: "displayed" // "all" | "displayed"
     property string exportFeedbackText: ""
 
@@ -203,7 +204,6 @@ Item {
         if (playbackOnlyMode) parts.push(qsTr("Playback"))
         if (activeFromUtc.length > 0 || activeToUtc.length > 0) parts.push(qsTr("Time Filtered"))
         if (searchFilter.trim().length > 0) parts.push(qsTr("Search"))
-        parts.push(qsTr("Limit: %1").arg(limitCount))
         return parts.join(" • ")
     }
 
@@ -321,8 +321,11 @@ Item {
         }
     }
 
-    function buildFilterMap() {
-        var f = { limit: limitCount }
+    function buildFilterMap(includeLimit) {
+        var f = {}
+        if (includeLimit === undefined || includeLimit) {
+            f.limit = limitCount
+        }
         if (playbackOnlyMode) f.playbackHistoryOnly = true
         if (categoryFilter !== "All") f.category = categoryFilter
         if (statusFilter !== "All") f.status = statusFilter
@@ -332,9 +335,30 @@ Item {
         return f
     }
 
+    function performJsonlExport(filePath, scope) {
+        if (!filePath || filePath.length === 0) return false
+        var isAll = (scope === "all")
+        var exportFilter = isAll ? null : buildFilterMap(false)
+        var ok = isAll
+                 ? LogService.exportToJsonl(filePath)
+                 : LogService.exportFilteredToJsonl(filePath, exportFilter)
+        if (ok) {
+            var countTxt = isAll
+                           ? LogService.totalEventCount()
+                           : LogService.filteredEventCount(exportFilter)
+            exportFeedbackText = isAll
+                ? qsTr("Exported ALL (%1): %2").arg(countTxt).arg(filePath)
+                : qsTr("Exported FILTERED (%1): %2").arg(countTxt).arg(filePath)
+        } else {
+            exportFeedbackText = qsTr("Export failed")
+        }
+        return ok
+    }
+
     function refresh() {
-        rawLogs = LogService.fetchLogs(buildFilterMap()) || []
+        rawLogs = LogService.fetchLogs(buildFilterMap(true)) || []
         totalStoredCount = LogService.totalEventCount()
+        totalFilteredCount = LogService.filteredEventCount(buildFilterMap(false))
         rebuildTreeRows()
         if (!selectedLog && rawLogs.length > 0) {
             selectEvent(rawLogs[0])
@@ -519,6 +543,7 @@ Item {
                         highlighted: exportMenuPopup.visible
                         onClicked: {
                             logViewRoot.totalStoredCount = LogService.totalEventCount()
+                            logViewRoot.totalFilteredCount = LogService.filteredEventCount(logViewRoot.buildFilterMap(false))
                             if (exportMenuPopup.visible) {
                                 exportMenuPopup.close()
                             } else {
@@ -612,7 +637,7 @@ Item {
                                     }
                                 }
 
-                                // Option 2: Currently Displayed Logs (Row Limit & Filtered Category/Time/Search)
+                                // Option 2: All Filtered Logs (ignores display row limit)
                                 Rectangle {
                                     Layout.fillWidth: true
                                     implicitHeight: 50
@@ -636,7 +661,7 @@ Item {
                                             spacing: 2
                                             Label {
                                                 Layout.fillWidth: true
-                                                text: qsTr("Displayed Logs (%1)").arg(logViewRoot.rawLogs.length)
+                                                text: qsTr("Filtered Logs (%1)").arg(logViewRoot.totalFilteredCount)
                                                 font.family: "Monospace"
                                                 font.pixelSize: 11
                                                 font.bold: true
@@ -1278,25 +1303,14 @@ Item {
         id: exportJsonlDlg
         title: logViewRoot.exportScope === "all"
                ? qsTr("Export All Stored Audit Logs as JSON Lines (.jsonl)")
-               : qsTr("Export Displayed Audit Logs as JSON Lines (.jsonl)")
+               : qsTr("Export Filtered Audit Logs as JSON Lines (.jsonl)")
         fileMode: FileDialog.SaveFile
         nameFilters: ["JSON Lines (*.jsonl)", "All Files (*)"]
         defaultSuffix: "jsonl"
         onAccepted: {
             var p = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
             if (p.length > 0) {
-                var isAll = (logViewRoot.exportScope === "all")
-                var ok = isAll
-                         ? LogService.exportToJsonl(p)
-                         : LogService.exportFilteredToJsonl(p, logViewRoot.buildFilterMap())
-                if (ok) {
-                    var countTxt = isAll ? logViewRoot.totalStoredCount : logViewRoot.rawLogs.length
-                    logViewRoot.exportFeedbackText = isAll
-                        ? qsTr("Exported ALL (%1): %2").arg(countTxt).arg(p)
-                        : qsTr("Exported DISPLAYED (%1): %2").arg(countTxt).arg(p)
-                } else {
-                    logViewRoot.exportFeedbackText = qsTr("Export failed")
-                }
+                logViewRoot.performJsonlExport(p, logViewRoot.exportScope)
             }
         }
     }
