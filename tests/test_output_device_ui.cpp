@@ -2564,12 +2564,21 @@ void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
       cardA->findChild<QObject *>(QStringLiteral("oledFolderBanner"));
   auto *oledBannerLblA =
       cardA->findChild<QObject *>(QStringLiteral("oledFolderBannerLabel"));
+  auto *oledBannerFolderLblA = cardA->findChild<QObject *>(
+      QStringLiteral("oledFolderBannerFolderNameLabel"));
   auto *stepLblA =
       cardA->findChild<QObject *>(QStringLiteral("folderStepCounterLabel"));
   auto *stopBtnA = cardA->findChild<QObject *>(QStringLiteral("deckStopButton"));
   auto *playBtnB = cardB->findChild<QObject *>(QStringLiteral("deckPlayButton"));
-  QVERIFY(pillA && pillLblA && oledBannerA && oledBannerLblA && stepLblA &&
-          stopBtnA && playBtnB);
+  auto *flashHoldA =
+      cardA->findChild<QObject *>(QStringLiteral("folderSessionEndFlashHold"));
+  auto *flashFadeA =
+      cardA->findChild<QObject *>(QStringLiteral("folderSessionEndFlashFade"));
+  QVERIFY(pillA && pillLblA && oledBannerA && oledBannerLblA &&
+          oledBannerFolderLblA && stepLblA && stopBtnA && playBtnB &&
+          flashHoldA && flashFadeA);
+  QCOMPARE(flashHoldA->property("duration").toInt(), 6000);
+  QCOMPARE(flashFadeA->property("duration").toInt(), 2000);
 
   const QUrl consoleUrl = QUrl::fromLocalFile(
       QStringLiteral(DESK32_SOURCE_DIR "/qml/views/ConsoleView.qml"));
@@ -2592,7 +2601,7 @@ void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
   QCOMPARE(quickAbBtn->property("toolTipText").toString(),
            QStringLiteral("Quick Switch Active Deck between A and B"));
 
-  // Start Folder Session on Deck A: standby amber (#C88D22), bright amber while playing (#F5B841), #C88D22 when paused
+  // Start Folder Session on Deck A: standby amber (#C88D22), violet while playing (#A78BFA), #C88D22 when paused
   QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fsDir, {}));
   QCOMPARE(cardA->property("folderActive").toBool(), true);
   QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#C88D22"));
@@ -2600,17 +2609,31 @@ void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
   QCOMPARE(oledBannerA->property("visible").toBool(), true);
   QCOMPARE(pillA->property("height").toDouble(), 18.0);
   QCOMPARE(oledBannerA->property("height").toDouble(), 18.0);
+  QCOMPARE(pillA->property("color").value<QColor>(), QColor("#241908"));
+  QCOMPARE(oledBannerFolderLblA->property("color").value<QColor>(),
+           QColor("#F0D699"));
   QCOMPARE(stopBtnA->property("toolTipText").toString(),
            QStringLiteral("Stop Deck A (also ends Folder Session)"));
 
   ctrl.play(QStringLiteral("A"));
   QCOMPARE(cardA->property("isPlaying").toBool(), true);
-  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#F5B841"));
-  QCOMPARE(cardA->property("accentColor").value<QColor>(), QColor("#66F5B841"));
+  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#A78BFA"));
+  QCOMPARE(cardA->property("accentColor").value<QColor>(), QColor("#66A78BFA"));
+  QCOMPARE(pillA->property("color").value<QColor>(), QColor("#211A33"));
+  QCOMPARE(pillLblA->property("color").value<QColor>(), QColor("#DDD6FE"));
+  QCOMPARE(oledBannerA->property("color").value<QColor>(), QColor("#211A33"));
+  QCOMPARE(oledBannerLblA->property("color").value<QColor>(),
+           QColor("#DDD6FE"));
+  QCOMPARE(oledBannerFolderLblA->property("color").value<QColor>(),
+           QColor("#C4B5FD"));
 
   ctrl.pause(QStringLiteral("A"));
   QCOMPARE(cardA->property("isPaused").toBool(), true);
   QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#C88D22"));
+  QCOMPARE(cardA->property("accentColor").value<QColor>(), QColor("#30F5B841"));
+  QCOMPARE(pillA->property("color").value<QColor>(), QColor("#241908"));
+  QCOMPARE(oledBannerFolderLblA->property("color").value<QColor>(),
+           QColor("#F0D699"));
 
   // §5 Comparative tooltips change only when switchingMode === 1 and involved deck is folderActive
   QCOMPARE(playBtnB->property("toolTipText").toString(),
@@ -2626,7 +2649,7 @@ void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
   QCOMPARE(playBtnB->property("toolTipText").toString(),
            QStringLiteral("Play Deck B"));
 
-  // §1 + §2 user_stop: ENDED (STOP) · 1/2, amber, NO flash, center stepper stays "="
+  // §1 + §2 user_stop: ENDED (STOP) · 1/2, RED, RED flash, center stepper stays "="
   ctrl.stop(QStringLiteral("A"));
   QCOMPARE(cardA->property("folderActive").toBool(), false);
   QCOMPARE(cardA->property("endedSessionActive").toBool(), true);
@@ -2635,8 +2658,15 @@ void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
   QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("ENDED"));
   QCOMPARE(oledBannerLblA->property("text").toString(),
            QStringLiteral("ENDED (STOP) · 1/2"));
+  QCOMPARE(pillA->property("color").value<QColor>(), QColor("#2B1216"));
+  QCOMPARE(oledBannerA->property("border").value<QObject *>()->property("color").value<QColor>(),
+           QColor("#EF4444"));
+  QCOMPARE(oledBannerLblA->property("color").value<QColor>(),
+           QColor("#FECACA"));
   QCOMPARE(stepLblA->property("text").toString(), QStringLiteral("="));
-  QCOMPARE(cardA->property("sessionEndFlashOpacity").toDouble(), 0.0);
+  QCOMPARE(cardA->property("sessionEndFlashColor").value<QColor>(),
+           QColor("#FF5252"));
+  QVERIFY(cardA->property("sessionEndFlashOpacity").toDouble() > 0.0);
 
   // Starting a new folder session immediately clears ended state
   QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fsDir, {}));
@@ -2645,16 +2675,20 @@ void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
   QCOMPARE(oledBannerLblA->property("text").toString(),
            QStringLiteral("FOLDER 1/2"));
 
-  // §1 + §2 comparative_switch: CANCELLED (COMPARE) · 1/2, orange flash
+  // §1 + §2 comparative_switch: CANCELLED (COMPARE) · 1/2, RED, RED flash with ~2.0s duration (800ms hold + 1200ms fade)
   ctrl.setSwitchingMode(1);
   ctrl.quickSwitchAB();
   QCOMPARE(cardA->property("endedSessionActive").toBool(), true);
   QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("CANCELLED"));
   QCOMPARE(oledBannerLblA->property("text").toString(),
            QStringLiteral("CANCELLED (COMPARE) · 1/2"));
+  QCOMPARE(oledBannerA->property("border").value<QObject *>()->property("color").value<QColor>(),
+           QColor("#EF4444"));
   QCOMPARE(cardA->property("sessionEndFlashColor").value<QColor>(),
-           QColor("#F97316"));
+           QColor("#FF5252"));
   QVERIFY(cardA->property("sessionEndFlashOpacity").toDouble() > 0.0);
+  QTest::qWait(500);
+  QCOMPARE(cardA->property("sessionEndFlashOpacity").toDouble(), 1.0);
 
   // §1 + §2 + §6 deck_locked: red border wins, DISCARDED (DECK LOCKED) · 1/2, red flash
   ctrl.setSwitchingMode(0);
@@ -2679,20 +2713,23 @@ void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
   QCOMPARE(cardA->property("sessionEndFlashColor").value<QColor>(),
            QColor("#FF5252"));
 
-  // §1 + §2 end_of_folder: FOLDER COMPLETE (2/2), cyan, NO flash
+  // §1 + §2 end_of_folder: COMPLETE (END OF FOLDER) · 2/2, emerald green, 8.0s green flash
   QVERIFY(ctrl.startFolderSession(QStringLiteral("A"), fsDir, {}));
   ctrl.advanceFolderNext(QStringLiteral("A"));
-  // Wait out any previous flash fade before asserting end_of_folder triggers no flash
-  QTest::qWait(750);
   QCOMPARE(cardA->property("sessionEndFlashOpacity").toDouble(), 0.0);
   ctrl.advanceFolderNext(QStringLiteral("A"));
   QCOMPARE(cardA->property("folderActive").toBool(), false);
   QCOMPARE(pillLblA->property("text").toString(), QStringLiteral("COMPLETE"));
   QCOMPARE(oledBannerLblA->property("text").toString(),
-           QStringLiteral("FOLDER COMPLETE (2/2)"));
+           QStringLiteral("COMPLETE (END OF FOLDER) · 2/2"));
+  QCOMPARE(pillA->property("color").value<QColor>(), QColor("#092418"));
   QCOMPARE(oledBannerA->property("border").value<QObject *>()->property("color").value<QColor>(),
-           QColor("#2CD6F2"));
-  QCOMPARE(cardA->property("sessionEndFlashOpacity").toDouble(), 0.0);
+           QColor("#00E676"));
+  QCOMPARE(oledBannerLblA->property("color").value<QColor>(),
+           QColor("#86EFAC"));
+  QCOMPARE(cardA->property("sessionEndFlashColor").value<QColor>(),
+           QColor("#00E676"));
+  QVERIFY(cardA->property("sessionEndFlashOpacity").toDouble() > 0.0);
 
   // §1 track_closed and error reasons via signal
   emit ctrl.folderSessionEnded(QStringLiteral("A"),

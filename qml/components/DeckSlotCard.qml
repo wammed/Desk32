@@ -53,7 +53,7 @@ BrushedMetalPanel {
     }
     readonly property string endedBannerText: {
         var _lang = LanguageManager.currentLanguage
-        if (endedSessionReason === "end_of_folder") return qsTr("FOLDER COMPLETE (%1)").arg(endedPositionDisplay)
+        if (endedSessionReason === "end_of_folder") return qsTr("COMPLETE (END OF FOLDER) · %1").arg(endedPositionDisplay)
         if (endedSessionReason === "user_stop") return qsTr("ENDED (STOP) · %1").arg(endedPositionDisplay)
         if (endedSessionReason === "comparative_switch") return qsTr("CANCELLED (COMPARE) · %1").arg(endedPositionDisplay)
         if (endedSessionReason === "track_replaced") return qsTr("DISCARDED (TRACK REPLACED) · %1").arg(endedPositionDisplay)
@@ -85,23 +85,14 @@ BrushedMetalPanel {
         }
         return qsTr("ENDED")
     }
+    readonly property var activeFolderStyle: isPlaying
+        ? { bg: "#211A33", border: "#A78BFA", dot: "#A78BFA", text: "#DDD6FE", folderName: "#C4B5FD" }
+        : { bg: "#241908", border: "#F5B841", dot: "#F5B841", text: "#FFD573", folderName: "#F0D699" }
     readonly property var endedStyle: {
         if (endedSessionReason === "end_of_folder") {
-            return { bg: "#082129", border: "#2CD6F2", dot: "#2CD6F2", text: "#9BEFFF" }
+            return { bg: "#092418", border: "#00E676", dot: "#00E676", text: "#86EFAC" }
         }
-        if (endedSessionReason === "comparative_switch") {
-            return { bg: "#2A1508", border: "#F97316", dot: "#F97316", text: "#FDBA74" }
-        }
-        if (endedSessionReason === "track_replaced"
-                || endedSessionReason === "deck_locked"
-                || endedSessionReason === "track_closed"
-                || endedSessionReason === "decode_error"
-                || endedSessionReason === "open_initial_failed"
-                || endedSessionReason === "open_track_failed"
-                || endedSessionReason === "read_ahead_failed") {
-            return { bg: "#2B1216", border: "#EF4444", dot: "#FF5252", text: "#FECACA" }
-        }
-        return { bg: "#241908", border: "#F5B841", dot: "#F5B841", text: "#FFD573" }
+        return { bg: "#2B1216", border: "#EF4444", dot: "#FF5252", text: "#FECACA" }
     }
     function clearEndedSessionState() {
         endedSessionReason = ""
@@ -176,14 +167,14 @@ BrushedMetalPanel {
                  : (isErrorStopped
                     ? "#FF5252"
                     : (folderActive
-                       ? (isPlaying ? "#F5B841" : "#C88D22")
+                       ? (isPlaying ? "#A78BFA" : "#C88D22")
                        : (isActive ? "#2CD6F2" : "#2c3440")))
     accentColor: isLocked
                  ? "#D9FF4D5A"
                  : (isErrorStopped
                     ? "#40FF5252"
                     : (folderActive
-                       ? (isPlaying ? "#66F5B841" : "#30F5B841")
+                       ? (isPlaying ? "#66A78BFA" : "#30F5B841")
                        : (isActive ? "#402CD6F2" : "transparent")))
     accentWidth: isLocked ? 2 : 1
     cornerRadius: 6
@@ -264,18 +255,23 @@ BrushedMetalPanel {
 
     SequentialAnimation {
         id: folderSessionEndFlashAnim
+        objectName: "folderSessionEndFlashAnim"
         PropertyAction {
             target: cardRoot
             property: "sessionEndFlashOpacity"
             value: 1.0
         }
-        PauseAnimation { duration: 120 }
+        PauseAnimation {
+            objectName: "folderSessionEndFlashHold"
+            duration: 6000
+        }
         NumberAnimation {
+            objectName: "folderSessionEndFlashFade"
             target: cardRoot
             property: "sessionEndFlashOpacity"
             from: 1.0
             to: 0.0
-            duration: 550
+            duration: 2000
             easing.type: Easing.OutQuad
         }
     }
@@ -310,10 +306,8 @@ BrushedMetalPanel {
                 cardRoot.endedTotalTracks = totalTracks
                 endedSessionTimer.restart()
 
-                if (reason !== "user_stop" && reason !== "end_of_folder") {
-                    cardRoot.sessionEndFlashColor = (reason === "comparative_switch") ? "#F97316" : "#FF5252"
-                    folderSessionEndFlashAnim.restart()
-                }
+                cardRoot.sessionEndFlashColor = (reason === "end_of_folder") ? "#00E676" : "#FF5252"
+                folderSessionEndFlashAnim.restart()
             }
         }
     }
@@ -527,8 +521,8 @@ BrushedMetalPanel {
                 Layout.preferredHeight: 18
                 height: 18
                 radius: 3
-                color: cardRoot.folderActive ? "#241908" : cardRoot.endedStyle.bg
-                border.color: cardRoot.folderActive ? "#F5B841" : cardRoot.endedStyle.border
+                color: cardRoot.folderActive ? cardRoot.activeFolderStyle.bg : cardRoot.endedStyle.bg
+                border.color: cardRoot.folderActive ? cardRoot.activeFolderStyle.border : cardRoot.endedStyle.border
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 5; anchors.rightMargin: 5
@@ -537,7 +531,7 @@ BrushedMetalPanel {
                         id: folderSessionPillDot
                         objectName: "folderSessionPillDot"
                         width: 6; height: 6; radius: 3
-                        color: cardRoot.folderActive ? "#F5B841" : cardRoot.endedStyle.dot
+                        color: cardRoot.folderActive ? cardRoot.activeFolderStyle.dot : cardRoot.endedStyle.dot
                     }
                     Label {
                         id: folderSessionPillLabel
@@ -548,7 +542,7 @@ BrushedMetalPanel {
                         font.family: "Monospace"
                         font.pixelSize: 8
                         font.bold: true
-                        color: cardRoot.folderActive ? "#FFD573" : cardRoot.endedStyle.text
+                        color: cardRoot.folderActive ? cardRoot.activeFolderStyle.text : cardRoot.endedStyle.text
                     }
                 }
             }
@@ -730,8 +724,8 @@ BrushedMetalPanel {
                         Layout.preferredHeight: 18
                         height: 18
                         radius: 3
-                        color: cardRoot.folderActive ? "#241908" : cardRoot.endedStyle.bg
-                        border.color: cardRoot.folderActive ? "#F5B841" : cardRoot.endedStyle.border
+                        color: cardRoot.folderActive ? cardRoot.activeFolderStyle.bg : cardRoot.endedStyle.bg
+                        border.color: cardRoot.folderActive ? cardRoot.activeFolderStyle.border : cardRoot.endedStyle.border
                         RowLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 6; anchors.rightMargin: 6
@@ -740,7 +734,7 @@ BrushedMetalPanel {
                                 id: oledFolderBannerDot
                                 objectName: "oledFolderBannerDot"
                                 width: 6; height: 6; radius: 3
-                                color: cardRoot.folderActive ? "#F5B841" : cardRoot.endedStyle.dot
+                                color: cardRoot.folderActive ? cardRoot.activeFolderStyle.dot : cardRoot.endedStyle.dot
                             }
                             Label {
                                 id: oledFolderBannerLabel
@@ -756,9 +750,11 @@ BrushedMetalPanel {
                                 font.family: "Monospace"
                                 font.pixelSize: 8
                                 font.bold: true
-                                color: cardRoot.folderActive ? "#FFD573" : cardRoot.endedStyle.text
+                                color: cardRoot.folderActive ? cardRoot.activeFolderStyle.text : cardRoot.endedStyle.text
                             }
                             Label {
+                                id: oledFolderBannerFolderNameLabel
+                                objectName: "oledFolderBannerFolderNameLabel"
                                 visible: cardRoot.folderActive
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
@@ -766,7 +762,7 @@ BrushedMetalPanel {
                                 text: cardRoot.folderDisplayName
                                 font.family: "Monospace"
                                 font.pixelSize: 8
-                                color: "#F0D699"
+                                color: cardRoot.activeFolderStyle.folderName
                             }
                         }
                         MouseArea {
