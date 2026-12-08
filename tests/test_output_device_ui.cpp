@@ -2617,15 +2617,19 @@ void TestOutputDeviceUi::testFolderSessionEndUiAndDeckBorderColors() {
 
   ctrl.play(QStringLiteral("A"));
   QCOMPARE(cardA->property("isPlaying").toBool(), true);
-  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#A78BFA"));
-  QCOMPARE(cardA->property("accentColor").value<QColor>(), QColor("#66A78BFA"));
+  QCOMPARE(cardA->property("borderColor").value<QColor>(), QColor("#D8B4FE"));
+  QCOMPARE(cardA->property("accentColor").value<QColor>(), QColor("#99D8B4FE"));
   QCOMPARE(pillA->property("color").value<QColor>(), QColor("#211A33"));
-  QCOMPARE(pillLblA->property("color").value<QColor>(), QColor("#DDD6FE"));
+  QCOMPARE(pillA->property("border").value<QObject *>()->property("color").value<QColor>(),
+           QColor("#D8B4FE"));
+  QCOMPARE(pillLblA->property("color").value<QColor>(), QColor("#F5F3FF"));
   QCOMPARE(oledBannerA->property("color").value<QColor>(), QColor("#211A33"));
+  QCOMPARE(oledBannerA->property("border").value<QObject *>()->property("color").value<QColor>(),
+           QColor("#D8B4FE"));
   QCOMPARE(oledBannerLblA->property("color").value<QColor>(),
-           QColor("#DDD6FE"));
+           QColor("#F5F3FF"));
   QCOMPARE(oledBannerFolderLblA->property("color").value<QColor>(),
-           QColor("#C4B5FD"));
+           QColor("#EDE9FE"));
 
   ctrl.pause(QStringLiteral("A"));
   QCOMPARE(cardA->property("isPaused").toBool(), true);

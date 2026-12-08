@@ -86,7 +86,7 @@ BrushedMetalPanel {
         return qsTr("ENDED")
     }
     readonly property var activeFolderStyle: isPlaying
-        ? { bg: "#211A33", border: "#A78BFA", dot: "#A78BFA", text: "#DDD6FE", folderName: "#C4B5FD" }
+        ? { bg: "#211A33", border: "#D8B4FE", dot: "#D8B4FE", text: "#F5F3FF", folderName: "#EDE9FE" }
         : { bg: "#241908", border: "#F5B841", dot: "#F5B841", text: "#FFD573", folderName: "#F0D699" }
     readonly property var endedStyle: {
         if (endedSessionReason === "end_of_folder") {
@@ -167,14 +167,14 @@ BrushedMetalPanel {
                  : (isErrorStopped
                     ? "#FF5252"
                     : (folderActive
-                       ? (isPlaying ? "#A78BFA" : "#C88D22")
+                       ? (isPlaying ? "#D8B4FE" : "#C88D22")
                        : (isActive ? "#2CD6F2" : "#2c3440")))
     accentColor: isLocked
                  ? "#D9FF4D5A"
                  : (isErrorStopped
                     ? "#40FF5252"
                     : (folderActive
-                       ? (isPlaying ? "#66A78BFA" : "#30F5B841")
+                       ? (isPlaying ? "#99D8B4FE" : "#30F5B841")
                        : (isActive ? "#402CD6F2" : "transparent")))
     accentWidth: isLocked ? 2 : 1
     cornerRadius: 6
