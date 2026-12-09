@@ -1,37 +1,105 @@
+<p align="center">
+  <img src="images/Desk32-Banner.jpeg" alt="Desk32">
+</p>
+
 # Desk32
 
 [English](README.md) | [日本語]
 
-**Desk32** は、最高品質のモニタリング環境をローカルに再現する、オーディオマニア向けスタジオコンソール型ミュージックプレーヤー（Linux専用）です。
+**Desk32** は Linux 向けのスタジオコンソール型ミュージックプレーヤーです。4つのリファレンスデッキでの音源比較、内蔵 DSP チェーンでの処理、その結果のファイルへの書き出しを、すべてローカルで完結して行うために作られています。ネットワーク通信やテレメトリはありません。
 
-> **注意:** Desk32 は純粋な音質評価・リファレンス試聴のためのスタジオコンソールであり、DJ用同時ミキシング機能、ビート同期、クロスフェーダー等は明確に除外しています。
+Desk32 は DJ ツールではありません。ビートシンク、クロスフェーダー、ライブラリデータベースはありません。
+
+![Desk32 メインコンソール — GEQ](images/screenshot-geq.png)
+
+![Desk32 メインコンソール — PEQ](images/screenshot-peq.png)
 
 ---
 
 ## 主要な特徴
 
-- **Reference Deck System:** メイン画面に 4Deck（Deck A〜D）を常時表示。独立した Transport・Seek 位置を保持し、ワンタッチ比較試聴を実現。「通常切り替え（位置保持）」と「比較切り替え（切替元Pause＋切替先へサンプル/ms単位シーク＋Deck別オフセット調整）」の2モード制。
-- **フォルダ連続試聴（Folder Session）:** フォルダ直下の音源を自然順スナップショットで先頭から再生。肥大化したPlaylist機能に頼らず、アルバムやフォルダごとの順次試聴を補助。
-- **3系統のOutput Path（段階的実装）:**
-  1. *Listening Path*: リスニング専用補正（ヘッドホン/スピーカー/部屋音響補正）。
-  2. *Render Monitor Path*: リスニング補正混入なしでマスタリング結果そのものを試聴。
-  3. *Render / File Output Path*: オフラインファイルレンダリング経路（Phase 4）。
-- **内部処理 64-bit float 基準:** 内部ミキサー・サミング・内蔵DSPの基本演算は IEEE 754 64-bit 倍精度浮動小数点（double precision）を採用。
-- **スタジオコンソール型UI:** WQHD (2560 × 1440) フルスクリーンを標準ターゲットとし、トラック波形表示必須、32-band GEQおよび左右各12バンドPEQの非破壊全面切り替えを搭載。
-- **完全ローカル完結:** ネットワーク通信、テレメトリ、クラウド同期、オンラインAI機能を一切排除。ジャケット画像（Artwork）の抽出・キャッシュも行わない完全プライバシー設計。
-- **非同期操作ログ（Log Tab）:** SQLiteへの非同期構造化記録およびJSONLエクスポート。Audio Threadを一切ブロックしない設計。
+- **リファレンスデッキ:** 常時表示の4デッキ（A–D）。各デッキが独立したトランスポート、シーク位置、ロックを持ちます。デッキ間の即時切り替えと、比較のために再生位置へジャンプする切り替え（シーク着地はミリ秒精度）ができます。
+- **フォルダセッション:** フォルダを自然順に先頭から通して聴きます。プレイリストもライブラリデータベースも使いません。
+- **内蔵 DSP チェーン:** 32バンド GEQ、パラメトリック EQ（左右独立・各16バンド）、ハイパス／ローパスフィルター、コンプレッサー、リミッター、リバーブ。すべて 64-bit float 処理で、DSP 別プリセットと Global プリセットを持ちます。
+- **External Insert:** PipeWire/JACK 経由で外部プラグインホスト（Carla など）をチェーンに挿入できます。レイテンシー較正つき。
+- **3つの出力経路:** Listening（リスニング補正 EQ つき）、Render Monitor（補正なしで書き出し結果をモニター）、ファイルへの Render（WAV、FLAC、ALAC、WavPack。失敗・キャンセル時は完全ロールバック）。
+- **ワークスペース:** 作業コピーは専用フォルダの中だけに置きます。外のファイルは変更しません。
+- **ローカル完結とログ:** ネットワーク通信なし、テレメトリなし、アートワークは抽出も表示もしません。全操作はローカルの SQLite ログに記録され（JSONL エクスポート可）、記録はオーディオスレッドの外で行います。
+
+## 対応形式
+
+- **再生:** FLAC、WAV/PCM、AIFF、MP3、Ogg Vorbis、Opus、ALAC（`.m4a`）、WavPack。全経路（デッキへのロード、フォルダセッション、ワークスペース取り込み、Render 入力）で対応します。
+- **非対応:** AAC（`.m4a` 内の AAC を含む）、WMA、DSD（`.dsf` / `.dff`）はコーデック単位で排除され、理由が画面に表示されログに記録されます。`.m4a` 内の ALAC は対応します。
+- **Render 書き出し:** WAV、FLAC、ALAC、WavPack。
 
 ---
 
-## 技術スタックとビルド要件
+## クイックスタート
 
-- **開発言語:** C++20
-- **GUIフレームワーク:** Qt 6（≥ 6.8、`Core` / `Gui` / `Qml` / `Quick` / `QuickControls2` / `LinguistTools` / `Sql`、テスト用に `Test`）
-- **メタデータライブラリ:** TagLib（≥ 2.0、CMake の `pkg-config` で構成時に下限検証）
-- **音声バックエンド・DSP:** PipeWire（`libpipewire-0.3`）/ JACK（`jack`）/ ALSA（`alsa-lib`）/ libsoxr（`soxr`）/ FFmpeg（`libavcodec`, `libavformat`, `libavutil`, `libswresample`）
-- **ストレージ・描画:** SQLite 3、Vulkan（headers + ICD loader）、OpenGL フォールバック
-- **ビルドシステム:** CMake (≥ 3.22) & Ninja
-- **対象プラットフォーム:** Linux デスクトップ (X11 / Wayland)
+Desk32 はソースコードのみで配布されます。まずソースを取得します：
+
+```bash
+git clone https://github.com/wammed/Desk32.git
+cd Desk32
+```
+
+そこから先は、インストールスクリプトが最短の導入方法です：
+
+| ディストリビューション | コマンド |
+|---|---|
+| CachyOS + COSMIC | `./scripts/install-cachyos-cosmic.sh` |
+| Arch Linux | `./scripts/install-arch.sh` |
+| Ubuntu 26.04+ | `./scripts/install-ubuntu.sh` |
+| Fedora 44+ | `./scripts/install-fedora.sh` |
+
+各スクリプトは、ディストリビューションのパッケージマネージャで依存関係の確認と導入を行うため、**root 権限（sudo）の入力が必要**です。その後 CMake + Ninja（Release）でビルドし、`~/.local`（バイナリ、デスクトップランチャー、アイコン）へインストールします。インストール後は、アプリケーションランチャーまたは `desk32` コマンドで起動できます。
+
+便利なオプション（全スクリプト共通）：`--system` は `~/.local` の代わりに `/usr/local` へ**システム全体にインストール**します。`--skip-deps` は依存関係の導入をスキップ、`--with-tests` はビルド後にテストスイートを実行、`--uninstall` はスクリプトが入れたものをすべて削除します。
+
+CachyOS スクリプトは基準環境で検証済みです（下記）。Ubuntu／Fedora スクリプトはベストエフォートです。
+
+### 手動ビルド
+
+要件：**Qt ≥ 6.8**、**TagLib ≥ 2.0**（CMake の構成時に強制）、**CMake ≥ 3.22**、Ninja、および「技術スタック」に挙げたライブラリ。
+
+#### 前提パッケージの導入（Arch Linux / CachyOS）
+
+```bash
+sudo pacman -S --needed base-devel cmake ninja pkgconf qt6-base qt6-declarative qt6-tools qt6-shadertools \
+    pipewire jack2 alsa-lib sqlite flac libvorbis opus ffmpeg libsoxr taglib vulkan-headers vulkan-icd-loader
+```
+
+#### 前提パッケージ（Ubuntu 26.04+ / Fedora 44+）
+
+- **Ubuntu（26.04 以降 / TagLib ≥ 2.0）:** `build-essential cmake ninja-build pkg-config qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools qt6-shader-baker qt6-shadertools-dev libgl1-mesa-dev libasound2-dev pipewire libpipewire-0.3-dev libjack-jackd2-dev libsoxr-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libtag1-dev ffmpeg`
+- **Fedora（44 以降 / TagLib ≥ 2.0）:** `gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qttools-devel qt6-qtshadertools-devel mesa-libGL-devel alsa-lib-devel pipewire pipewire-devel pipewire-jack-audio-connection-kit-devel soxr-devel sqlite-devel ffmpeg-free ffmpeg-free-devel taglib-devel vulkan-headers vulkan-loader-devel`
+
+> **補足:** メタデータの読み書き・検証には **TagLib 2.0 以上** と `pkgconf` / `pkg-config`（CMake 構成時の `taglib` 検出に必須）が必要です。TagLib 1.x 系では CMake の configure 段階でエラーになります。
+
+```bash
+cmake --preset default
+cmake --build --preset default
+ctest --preset default
+```
+
+Clang でビルドする場合：
+
+```bash
+cmake --preset clang-debug
+cmake --build --preset clang-debug
+ctest --preset clang-debug
+```
+
+---
+
+## 技術スタック
+
+- **言語／UI:** C++20、Qt 6（≥ 6.8、Core、Gui、Qml、Quick、QuickControls2、Sql）、Vulkan レンダリング（OpenGL フォールバックあり）
+- **音声:** PipeWire（`libpipewire-0.3`）。JACK は PipeWire-JACK 互換レイヤー経由（ALSA ネイティブバックエンドは未実装・将来拡張）
+- **デコード／変換:** FFmpeg（`libavcodec`、`libavformat`、`libavutil`、`libswresample`）。リサンプリングは libsoxr
+- **メタデータ:** TagLib（≥ 2.0）
+- **保存:** SQLite 3（操作ログ、Qt Sql 経由）
+- **ビルド:** CMake（≥ 3.22）& Ninja
 
 ---
 
@@ -46,115 +114,55 @@
   - **Arch Linux（`archlinux:latest` コンテナ）** — Release ビルド＋CTest
   *（各環境の具体的な OS・Qt・TagLib・FFmpeg バージョンは GitHub Actions CI のジョブログに出力されます。）*
 - **他環境における検証範囲の明記:**
-  - 上記の実機検証環境以外の環境（CI 検証環境およびその他の Linux 環境）については、**ビルドおよび単体テスト（CTest）の通過までが検証範囲**であり、**音声経路（PipeWire 実グラフ・実機 DAC 出力・192 kHz 実駆動等）は未検証**です。
+  - 上記の実機検証環境以外の環境（CI 検証環境およびその他の Linux 環境）については、**ビルドおよび単体テスト（CTest）の通過までが検証範囲**であり、**音声経路（PipeWire 実グラフ・実機 DAC 出力・サンプルレート切り替え等）は未検証**です。
 
 ---
 
-## ソースコードからのビルド
+### 注意：PipeWire のサンプルレートと量子について
 
-Desk32 はソースコード公開のみで配布されます。依存ライブラリは各自のディストリビューションのパッケージマネージャから導入してください（**Qt 6.8 以上**・**TagLib 2.0 以上**・**CMake 3.22 以上**が必須です）。
+Desk32 は、再生および External Insert のストリームを設定したサンプルレート（最大 192 kHz）で開き、オーディオグラフがそれに追従することを想定しています。ただし PipeWire の既定設定では、次の理由で想定どおりにならない環境があります。
 
-### 前提パッケージの導入 (Arch Linux / CachyOS)
+- PipeWire の既定ではグラフのレートが 48 kHz に制限されています（`default.clock.allowed-rates = [ 48000 ]`）。この場合、192 kHz のストリームは PipeWire 内部で 4:1 リサンプリングされ、ハードウェアは 48 kHz のまま動作します（Direct Mode が実態どおりになりません）。
+- 他のクライアントがグラフの量子（周期サイズ）を引き上げることもあります。大きなレイテンシを要求するブラウザや、`node.lock-quantum = true` で動作する JACK ホストは、グラフを大きな量子に固定し、Desk32 側からは下げられません。
 
-```bash
-sudo pacman -S --needed base-devel cmake ninja pkgconf qt6-base qt6-declarative qt6-tools qt6-shadertools \
-    pipewire jack2 alsa-lib sqlite flac libvorbis opus ffmpeg libsoxr taglib vulkan-headers vulkan-icd-loader
+DAC がハイレート対応でネイティブ駆動したい場合は、`~/.config/pipewire/pipewire.conf.d/10-desk32-192k.conf` のようなドロップインを置いて許可レートを広げてください：
+
+```
+context.properties = {
+    default.clock.rate          = 192000
+    default.clock.allowed-rates = [ 44100 48000 88200 96000 176400 192000 ]
+    default.clock.quantum       = 1024
+    default.clock.max-quantum   = 2048
+}
 ```
 
-### 参考パッケージ構成 (Ubuntu 26.04+ / Fedora 44+)
+反映にはユーザーサービスの再起動（`systemctl --user restart pipewire pipewire-pulse wireplumber`）が必要で、実レートと量子は `pw-top` で確認できます。
 
-- **Ubuntu（26.04 以降 / TagLib ≥ 2.0）:** `build-essential cmake ninja-build pkg-config qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools qt6-shader-baker qt6-shadertools-dev libgl1-mesa-dev libasound2-dev pipewire libpipewire-0.3-dev libjack-jackd2-dev libsoxr-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libtag1-dev ffmpeg`
-- **Fedora（44 以降 / TagLib ≥ 2.0）:** `gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qttools-devel qt6-qtshadertools-devel mesa-libGL-devel alsa-lib-devel pipewire pipewire-devel pipewire-jack-audio-connection-kit-devel soxr-devel sqlite-devel ffmpeg-free ffmpeg-free-devel taglib-devel vulkan-headers vulkan-loader-devel`
-
-> **補足:** メタデータの読み書き・検証には **TagLib 2.0 以上** と `pkgconf` / `pkg-config`（CMake 構成時の `taglib` 検出に必須）が必要です。TagLib 1.x 系では CMake の configure 段階でエラーになります。
-
-### ビルドとテストの実行
-
-```bash
-# CMake Preset を使用した構成 (GCC & Ninja デバッグ)
-cmake --preset default
-
-# ビルド実行
-cmake --build --preset default
-
-# 単体テストの自動実行
-ctest --preset default
-```
-
-Clang コンパイラでビルドする場合:
-
-```bash
-cmake --preset clang-debug
-cmake --build --preset clang-debug
-ctest --preset clang-debug
-```
+- `allowed-rates` は許可リストであり強制ではありません。対応しないレートにデバイスが切り替わることはなく、デバイスごとにクロックは独立しているため、他の出力（HDMI、Bluetooth 等）には影響しません。
+- ネイティブ駆動でも量子が大きな値に固定されることはあります。Desk32 の Insert 経路は大きな量子でも動作しますが、External Insert の挙動がおかしい場合は、まず `pw-top` で実レートと量子を確認してください。
 
 ---
 
 ## 既知の問題
 
-### ウィンドウを表示したまま再生を続けるとメモリ使用量が増え続けます
+- **OpenGL フォールバック経路でのメモリ増加（Wayland）:** Wayland で OpenGL レンダリングバックエンドにフォールバックした場合、ウィンドウを表示したまま再生を続けるとメモリ使用量（RSS）がほぼ線形に増加します（基準環境の実測で +54.8 MB/h）。原因は Qt Wayland の EGL 統合側にあり、Desk32 のコードにはなく、再生自体への影響はありません。既定の Vulkan バックエンドでは発生しません。詳細・調査記録・回避策：[docs/KNOWN_ISSUES.ja.md](docs/KNOWN_ISSUES.ja.md)
 
-Desk32 を Wayland 環境で使い、ウィンドウを表示したまま再生を続けると、
-プロセスのメモリ使用量（RSS）が時間に対してほぼ線形に増加します。
-開発環境での実測では、12時間の連続再生で **+54.8 MB/h**（335.9 MB → 974.3 MB）
-でした。プロセス自体は安定して動作し続け、再生や音声への影響（XRUN）は
-同条件で確認されていません。ウィンドウを最小化すると増加は止まります。
+---
 
-#### 原因
+## ドキュメント
 
-Desk32 本体のコードではなく、描画プラットフォーム側の不具合です。
-調査の結果、増加分の主因（約 +49.3 MB/h）は、画面のフレーム描画のたびに
-Qt Wayland の EGL 統合が発行する `wl_display.sync` の応答イベントが、
-libwayland-client の内部で1件あたり216バイトのまま滞留し続けることでした
-（フレームレート約63.4回/秒 × 216バイト）。このイベントキューの処理は
-アプリケーション側からは操作できず、Desk32 のコードでは根本的に
-修正できません。対象キューのハンドルがアプリに公開されていないためです。
+- [サードパーティライセンス](THIRD-PARTY-LICENSES.ja.md) — 全依存ライブラリと同梱素材のライセンス台帳
+- [IP コンプライアンス](docs/IP_COMPLIANCE.ja.md) — ロゴ・アイコン素材の出所と条件
+- [既知の問題 — 詳細](docs/KNOWN_ISSUES.ja.md) — 上記の要約のもとになった調査記録
 
-#### 調査の経緯（要約）
+---
 
-1. 9.8時間および12時間の長時間再生テストで、約 +54〜55 MB/h の線形増加を再現。
-   増加は曲の切り替えとは無相関で、スレッド数・ファイルディスクリプタ数は安定。
-2. 短時間の条件切り分けで、最小化したアイドル状態では増加しないこと、
-   DSP チェーンを全バイパスしても増加が変わらないことを確認し、
-   原因を「表示を伴う描画」側に絞り込み。
-3. heaptrack によるヒープ計測で、増加の94%が libwayland-client の
-   `wl_display_read_events` 内部の単一の確保サイト（216バイト、フレームと
-   同じ頻度で確保され、終了時まで解放されない）であることを特定。
-   Desk32 自身のコードはこの経路に現れないことを、スタックトレースでも確認。
-4. `WAYLAND_DEBUG=client` のプロトコルログで、フレームあたりのイベントを
-   実数で数え、上記の sync コールバックが 63.42回/秒で届くこと、その量が
-   メモリ増加量と一致することを確認。
+## 開発について
 
-#### 影響と回避策
-
-- 影響は「表示したまま再生を続けた時間」に比例します（実測環境で約 +49 MB/h が
-  本件分）。長時間再生しない使い方や、最小化して聴く使い方では問題になりません。
-- XWayland（`QT_QPA_PLATFORM=xcb`）での起動では発生しません
-  （2026-11-14 実測：30分再生でメモリ増加はほぼゼロ。Wayland 経路が
-  発生の必要条件であることを確認しました）。
-- 描画バックエンドを Vulkan に切り替えた場合も発生しません
-  （2026-11-14 実測：同条件でほぼゼロ。問題が EGL の描画経路にあることの
-  裏付けです）。
-- **現在の構成（2026-11-16 決定、2026-11-17 実装）**：Desk32 の既定バックエンドは Vulkan です
-  （この問題は発生しません）。Vulkan が使えない環境では OpenGL に
-  フォールバックしますが、その場合は特に NVIDIA＋Wayland の組み合わせで
-  本件が発生しうるため、長時間再生ではご注意ください。OpenGL での利用時は
-  上記の xcb 起動も回避策になります。
-- Qt またはグラフィックスドライバ（EGL）側の修正で解消する可能性があり、
-  依存ライブラリの更新時には再確認します。
-
-#### 確認した環境
-
-- OS：CachyOS、デスクトップ環境：COSMIC（Wayland）、GPU：NVIDIA（EGL）
-- Desk32 ビルド：コミット `94960aa`（2026-11-12）
-- 他の環境（異なるコンポジタ、GPU、Qt の版）では、発生の有無や増加量が
-  異なる可能性があります。
+Desk32 は、AI（Google Gemini、Meta Muse、OpenAI ChatGPT）と相談しながら設計・実装・検証を重ねた、いわゆる "vibe coding" による個人の趣味プロジェクトです。仕様の検討、コードの作成とレビュー、テスト結果の分析を AI と共同で進め、最終的な決定と実機での検証は作者自身が行っています。
 
 ---
 
 ## ライセンス
 
-- Desk32 の自作コードは [MIT License](LICENSE) のもとで公開されています。
-- 第三者ライブラリのライセンスおよび配布条件の詳細は [THIRD-PARTY-LICENSES.ja.md](THIRD-PARTY-LICENSES.ja.md) を参照してください。
-
+Desk32 自体のコードは [MIT ライセンス](LICENSE.ja.md) で公開されています。サードパーティライブラリと同梱素材のライセンスは [THIRD-PARTY-LICENSES.ja.md](THIRD-PARTY-LICENSES.ja.md) に記載しています。Desk32 はサードパーティライブラリを動的リンクし、そのソースコードは同梱していません。
