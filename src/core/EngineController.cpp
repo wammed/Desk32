@@ -6962,9 +6962,9 @@ bool EngineController::configureExternalInsertWithMetadata(
     finishHardwareCalibration(false, true);
   }
 
-  double sRate = (sampleRate > 0.0)
-                     ? sampleRate
-                     : (m_pipeline ? m_pipeline->graphSampleRate() : 48000.0);
+  const double engineRate =
+      m_pipeline ? m_pipeline->graphSampleRate() : 48000.0;
+  double sRate = (sampleRate > 0.0) ? sampleRate : engineRate;
   size_t activeQuantum = 256;
   if (m_audioOutput) {
     const auto diag = m_audioOutput->diagnostics();
@@ -6974,8 +6974,9 @@ bool EngineController::configureExternalInsertWithMetadata(
       activeQuantum = diag.bufferFrames;
     }
   }
+  const size_t engineQuantum = activeQuantum;
   size_t bSize =
-      (bufferSize > 0) ? static_cast<size_t>(bufferSize) : activeQuantum;
+      (bufferSize > 0) ? static_cast<size_t>(bufferSize) : engineQuantum;
 
   engine::insert::ExternalPortInfo info{
       clientName.toStdString(),
@@ -6991,7 +6992,7 @@ bool EngineController::configureExternalInsertWithMetadata(
       pluginUri.toStdString(),
       hostPresetReference.toStdString()};
 
-  bool ok = m_insertNode->bridge().configure(info, sRate, bSize);
+  bool ok = m_insertNode->bridge().configure(info, engineRate, engineQuantum);
   m_lastObservedTransportXRuns = 0;
   m_lastObservedReturnOverflows = 0;
   m_lastObservedInsertSendBlocks = 0;
@@ -7047,6 +7048,11 @@ bool EngineController::configureExternalInsertWithMetadata(
     det.insert(QStringLiteral("stage"), QStringLiteral("bridge_configure"));
     det.insert(QStringLiteral("error_detail"),
                QString::fromStdString(m_insertNode->bridge().lastError()));
+    det.insert(QStringLiteral("host_sample_rate_hz"), sRate);
+    det.insert(QStringLiteral("graph_sample_rate_hz"), engineRate);
+    det.insert(QStringLiteral("host_buffer_size"), static_cast<qint64>(bSize));
+    det.insert(QStringLiteral("graph_buffer_size"),
+               static_cast<qint64>(engineQuantum));
     log::LogService::instance().log(
         "ExternalInsert", "Configure", "Failed",
         QString("Failed to configure external insert host '%1': %2")
@@ -7581,22 +7587,13 @@ bool EngineController::reconnectExternalInsert() {
   if (cfg.clientName.empty()) {
     return false;
   }
-  const double sr = m_pipeline ? m_pipeline->graphSampleRate() : cfg.sampleRate;
-  int bs = static_cast<int>(cfg.bufferSize);
-  if (m_audioOutput) {
-    const auto diag = m_audioOutput->diagnostics();
-    if (diag.negotiatedQuantum > 0) {
-      bs = static_cast<int>(diag.negotiatedQuantum);
-    } else if (diag.bufferFrames > 0) {
-      bs = static_cast<int>(diag.bufferFrames);
-    }
-  }
   return configureExternalInsertWithMetadata(
       QString::fromStdString(cfg.clientName),
       QString::fromStdString(cfg.sendPortL),
       QString::fromStdString(cfg.sendPortR),
       QString::fromStdString(cfg.returnPortL),
-      QString::fromStdString(cfg.returnPortR), sr, bs,
+      QString::fromStdString(cfg.returnPortR), cfg.sampleRate,
+      static_cast<int>(cfg.bufferSize),
       static_cast<int>(cfg.reportedLatencyFrames), cfg.latencyReported,
       QString::fromStdString(cfg.pluginName),
       QString::fromStdString(cfg.pluginUri),

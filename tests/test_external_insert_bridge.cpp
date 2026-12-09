@@ -13,6 +13,7 @@ private slots:
     void testItem7StateTransitionsAndDisconnectRecovery();
     void testItem10ReportedVsMeasuredLatency();
     void testItem18KillGateK1FormalEvaluation();
+    void testConfigureRejectsRateAndBufferMismatch();
 };
 
 void TestExternalInsertBridge::testItem7FeedbackLoopDetection()
@@ -160,6 +161,35 @@ void TestExternalInsertBridge::testItem18KillGateK1FormalEvaluation()
     QVERIFY(bridge.measuredLatencyMs() > 0.0);
 
     qDebug() << "Kill Gate K1 Formal Evaluation: PASS (All criteria satisfied).";
+}
+
+void TestExternalInsertBridge::testConfigureRejectsRateAndBufferMismatch()
+{
+    ExternalInsertBridge bridge;
+
+    // 1. Host sample rate != engine sample rate -> false + RateMismatch + bypassed
+    ExternalPortInfo rateMismatchCfg{
+        "Carla",
+        "carla:audio_in_1", "carla:audio_in_2",
+        "carla:audio_out_1", "carla:audio_out_2",
+        44100.0, 256, 0
+    };
+    QVERIFY(!bridge.configure(rateMismatchCfg, 192000.0, 256));
+    QCOMPARE(bridge.state(), InsertState::RateMismatch);
+    QVERIFY(bridge.isBypassed());
+    QVERIFY(!bridge.lastError().empty());
+
+    // 2. Host buffer size != engine buffer size -> false + BufferMismatch + bypassed
+    ExternalPortInfo bufMismatchCfg{
+        "Carla",
+        "carla:audio_in_1", "carla:audio_in_2",
+        "carla:audio_out_1", "carla:audio_out_2",
+        48000.0, 512, 0
+    };
+    QVERIFY(!bridge.configure(bufMismatchCfg, 48000.0, 256));
+    QCOMPARE(bridge.state(), InsertState::BufferMismatch);
+    QVERIFY(bridge.isBypassed());
+    QVERIFY(!bridge.lastError().empty());
 }
 
 QTEST_MAIN(TestExternalInsertBridge)

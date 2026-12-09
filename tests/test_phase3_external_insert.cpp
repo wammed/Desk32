@@ -154,6 +154,10 @@ private slots:
   // severity rather than remaining green ACTIVE
   void testInsertStatusReflectsBypassAndAnomalies();
 
+  // 22. Configure & reconnect enforce real engine graph rate / quantum mismatch
+  // rejection and log both host & graph parameters on failure
+  void testConfigureAndReconnectRejectRateAndBufferMismatch();
+
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
 };
@@ -2156,6 +2160,73 @@ void TestPhase3ExternalInsert::testInsertStatusReflectsBypassAndAnomalies() {
   const QVariantMap statusMap = ctrl.getExternalInsertStatus();
   QCOMPARE(statusMap["displayStatus"].toString(), QString("DISCONNECTED"));
   QCOMPARE(statusMap["statusSeverity"].toInt(), 4);
+}
+
+void TestPhase3ExternalInsert::
+    testConfigureAndReconnectRejectRateAndBufferMismatch() {
+  EngineController &ctrl = EngineController::instance();
+  QVERIFY(ctrl.initialize(true));
+  ctrl.setDirectModeEnabled(false);
+  ctrl.setFixedGraphSampleRate(192000.0);
+
+  // 1. Connecting a 44.1 kHz host to a 192 kHz graph must be rejected with RateMismatch
+  const bool connectMismatchOk = ctrl.configureExternalInsert(
+      "LspFlanger", "lsp:in_1", "lsp:in_2", "lsp:out_1", "lsp:out_2",
+      44100.0, 256, 0);
+  QVERIFY(!connectMismatchOk);
+  QCOMPARE(ctrl.externalInsertStateText(), QString("Rate Mismatch"));
+  QCOMPARE(ctrl.externalInsertDisplayStatus(), QString("RATE MISMATCH"));
+  QVERIFY(ctrl.isExternalInsertBypassed());
+
+  // 2. Reconnect must NOT overwrite saved host rate with graph rate; still rejected
+  QVERIFY(!ctrl.reconnectExternalInsert());
+  QCOMPARE(ctrl.externalInsertStateText(), QString("Rate Mismatch"));
+  QVERIFY(ctrl.isExternalInsertBypassed());
+
+  // 3. Configure/Failed (3002) log records both host and graph rate & buffer size
+  desk32::core::log::LogService::instance().flush();
+  desk32::core::log::LogFilter lf;
+  lf.category = "ExternalInsert";
+  lf.target = "LspFlanger";
+  const auto logs = desk32::core::log::LogService::instance().queryLogs(lf);
+  bool foundMismatchLog = false;
+  for (const auto &ev : logs) {
+    if (ev.operation == "Configure" && ev.status == "Failed") {
+      foundMismatchLog = true;
+      QCOMPARE(ev.errorCode, 3002);
+      const QJsonObject d =
+          QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson))
+              .object();
+      QCOMPARE(d.value("host_sample_rate_hz").toDouble(), 44100.0);
+      QCOMPARE(d.value("graph_sample_rate_hz").toDouble(), 192000.0);
+      QCOMPARE(d.value("host_buffer_size").toInteger(), qint64(256));
+      QCOMPARE(d.value("graph_buffer_size").toInteger(), qint64(256));
+      break;
+    }
+  }
+  QVERIFY(foundMismatchLog);
+
+  // 4. Buffer size mismatch at matching sample rate -> rejected with Buffer Mismatch
+  ctrl.setFixedGraphSampleRate(48000.0);
+  QVERIFY(!ctrl.configureExternalInsert(
+      "LspFlanger", "lsp:in_1", "lsp:in_2", "lsp:out_1", "lsp:out_2",
+      48000.0, 1024, 0));
+  QCOMPARE(ctrl.externalInsertStateText(), QString("Buffer Mismatch"));
+  QVERIFY(ctrl.isExternalInsertBypassed());
+
+  // 5. Connect at matching rate (48k/256), switch graph to 192k -> reconnect rejects,
+  //    switch graph back to 48k -> reconnect succeeds
+  QVERIFY(ctrl.configureExternalInsert(
+      "LspFlanger", "lsp:in_1", "lsp:in_2", "lsp:out_1", "lsp:out_2",
+      48000.0, 256, 0));
+  QCOMPARE(ctrl.externalInsertStateText(), QString("Connected"));
+  ctrl.setFixedGraphSampleRate(192000.0);
+  QCOMPARE(ctrl.externalInsertStateText(), QString("Rate Mismatch"));
+  QVERIFY(!ctrl.reconnectExternalInsert());
+  QCOMPARE(ctrl.externalInsertStateText(), QString("Rate Mismatch"));
+  ctrl.setFixedGraphSampleRate(48000.0);
+  QVERIFY(ctrl.reconnectExternalInsert());
+  QCOMPARE(ctrl.externalInsertStateText(), QString("Connected"));
 }
 
 QTEST_GUILESS_MAIN(TestPhase3ExternalInsert)
