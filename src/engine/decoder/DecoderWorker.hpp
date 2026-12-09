@@ -250,6 +250,19 @@ public:
     /// Strictly RT-Safe: Zero dynamic allocation, zero locks, zero blocking, zero FFmpeg calls.
     size_t readAudioBlock(double* outLeft, double* outRight, size_t frames) noexcept;
 
+    /// Audio Thread API: Read remaining buffered PCM frames for deck-switch fade-out
+    /// after pause has been requested, without recording underruns or emitting EOF.
+    /// When hasExpectedSeq is true and m_stateTransitionSeq != expectedSeq (e.g. a concurrent
+    /// Seek or ConfigureRate replaced the ring buffer), returns 0 so the caller can decay smoothly
+    /// from its last output sample instead of introducing a phase jump.
+    /// Strictly RT-Safe: Zero dynamic allocation, zero locks, zero blocking, zero FFmpeg calls.
+    size_t readFadeOutBlock(double* outLeft, double* outRight, size_t frames,
+                            uint64_t expectedSeq = 0, bool hasExpectedSeq = false) noexcept;
+
+    [[nodiscard]] uint64_t stateTransitionSeq() const noexcept {
+        return m_stateTransitionSeq.load(std::memory_order_acquire);
+    }
+
     /// Direct access to lock-free PCM ring buffer (e.g. for offline testing / inspection)
     [[nodiscard]] buffer::PcmRingBuffer& ringBuffer() noexcept { return m_ringBuffer; }
     [[nodiscard]] const buffer::PcmRingBuffer& ringBuffer() const noexcept { return m_ringBuffer; }

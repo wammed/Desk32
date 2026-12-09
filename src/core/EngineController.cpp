@@ -2219,6 +2219,7 @@ void EngineController::followActiveDeckSampleRateIfDirectMode() {
                                    ? static_cast<double>(postDiag.sampleRate)
                                    : targetRateD;
     m_deckManager->setGraphRate(actualRateD);
+    m_deckManager->armDeclickFadeInIfIdle();
     if (m_pipeline) {
       m_pipeline->setGraphSampleRate(actualRateD);
     }
@@ -3934,13 +3935,42 @@ void EngineController::switchDeck(const QString &targetDeckId, int mode) {
     emit deckStateChanged("C");
     emit deckStateChanged("D");
     emit diagnosticsChanged();
+    const QString modeStr = (mode == 1) ? QStringLiteral("Comparative")
+                                        : QStringLiteral("Normal");
+    QJsonObject det;
+    det.insert(QStringLiteral("source_deck"), QString(res.sourceDeck));
+    det.insert(QStringLiteral("target_deck"), QString(res.targetDeck));
+    det.insert(QStringLiteral("mode"), modeStr);
+    det.insert(QStringLiteral("graph_rate_hz"), m_deckManager->graphRate());
+    det.insert(QStringLiteral("ramp_frames"),
+               static_cast<qint64>(res.rampFrames));
+    det.insert(QStringLiteral("fade_out_frames"),
+               static_cast<qint64>(res.plannedFadeOutFrames));
+    det.insert(QStringLiteral("zero_frames"),
+               static_cast<qint64>(res.plannedZeroFrames));
+    det.insert(QStringLiteral("fade_in_frames"),
+               static_cast<qint64>(res.plannedFadeInFrames));
+    det.insert(QStringLiteral("audio_transition_ms"), res.muteTimeMs);
+    det.insert(QStringLiteral("call_duration_ms"), res.callDurationMs);
+    if (res.hasLastMeasuredTransition) {
+      det.insert(QStringLiteral("prev_measured_fade_out_frames"),
+                 static_cast<qint64>(res.lastMeasuredFadeOutFrames));
+      det.insert(QStringLiteral("prev_measured_zero_frames"),
+                 static_cast<qint64>(res.lastMeasuredZeroFrames));
+      det.insert(QStringLiteral("prev_measured_fade_in_frames"),
+                 static_cast<qint64>(res.lastMeasuredFadeInFrames));
+      det.insert(QStringLiteral("prev_measured_transition_ms"),
+                 res.lastMeasuredTransitionMs);
+    }
     log::LogService::instance().log(
         "Deck", "SwitchDeck", "Success",
-        QString("Switched active deck to %1 (%2 mode, mute time: %3 ms)")
+        QString("Switched active deck to %1 (%2 mode, audio transition: %3 ms)")
             .arg(targetDeckId)
-            .arg(mode == 1 ? "Comparative" : "Normal")
+            .arg(modeStr)
             .arg(res.muteTimeMs, 0, 'f', 2),
-        "Deck", targetDeckId);
+        "Deck", targetDeckId,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
+        QString(), QString(), 0, res.callDurationMs);
     if (res.hadSeek) {
       const auto *tgtDeck = m_deckManager->deck(res.targetDeck);
       const std::string tgtPath =

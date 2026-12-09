@@ -711,6 +711,54 @@ size_t DecoderWorker::readAudioBlock(double *outLeft, double *outRight,
   return read;
 }
 
+size_t DecoderWorker::readFadeOutBlock(double *outLeft, double *outRight,
+                                       size_t frames, uint64_t expectedSeq,
+                                       bool hasExpectedSeq) noexcept {
+  const uint64_t transSeqEntry =
+      m_stateTransitionSeq.load(std::memory_order_acquire);
+  const bool openAtEntry = m_isOpen.load(std::memory_order_acquire);
+  if ((transSeqEntry & 1ULL) != 0ULL ||
+      (hasExpectedSeq && transSeqEntry != expectedSeq) || !openAtEntry ||
+      m_hasDecodeError.load(std::memory_order_acquire)) {
+    std::fill_n(outLeft, frames, 0.0);
+    std::fill_n(outRight, frames, 0.0);
+    return 0;
+  }
+
+  const size_t avail = m_ringBuffer.availableRead();
+  const size_t toRead = std::min(frames, avail);
+  const size_t read =
+      (toRead > 0) ? m_ringBuffer.readPlanar(outLeft, outRight, toRead) : 0;
+  if (read < frames) {
+    std::fill_n(outLeft + read, frames - read, 0.0);
+    std::fill_n(outRight + read, frames - read, 0.0);
+  }
+
+  if (read > 0 &&
+      m_stateTransitionSeq.load(std::memory_order_acquire) == transSeqEntry) {
+    const uint64_t consumed =
+        m_graphFramesConsumed.fetch_add(static_cast<uint64_t>(read),
+                                        std::memory_order_relaxed) +
+        static_cast<uint64_t>(read);
+    const double srcSr = m_sourceSampleRate.load(std::memory_order_relaxed);
+    const double graphSr = m_activeGraphRate.load(std::memory_order_relaxed);
+    const int64_t anchor =
+        m_playheadAnchorFrame.load(std::memory_order_relaxed);
+    int64_t sourceAdvance = static_cast<int64_t>(consumed);
+    if (srcSr > 0.0 && graphSr > 0.0 && std::abs(srcSr - graphSr) > 0.5) {
+      sourceAdvance = static_cast<int64_t>(
+          std::llround(static_cast<double>(consumed) * (srcSr / graphSr)));
+    }
+    int64_t nextPlayhead = anchor + sourceAdvance;
+    const int64_t totalF = m_sourceTotalFrames.load(std::memory_order_relaxed);
+    if (totalF > 0 && nextPlayhead > totalF) {
+      nextPlayhead = totalF;
+    }
+    m_playhead.store(nextPlayhead, std::memory_order_release);
+  }
+  return read;
+}
+
 void DecoderWorker::workerLoop() {
   auto exitSync = m_exitSync;
   const std::atomic<uint32_t> *delayPtr = &m_testStopDelayMs;

@@ -1296,6 +1296,20 @@ public:
         return read;
     }
 
+    /// Render buffered audio tail during symmetric switch fade-out even after pause()
+    /// has transitioned transport state to Paused. Strictly RT-safe; does not log
+    /// underruns or emit EOF notifications.
+    size_t renderFadeOutBlock(double* outLeft, double* outRight, size_t frames,
+                              uint64_t expectedSeq = 0, bool hasExpectedSeq = false) noexcept {
+        if (m_state.load(std::memory_order_acquire) == TransportState::Stopped ||
+            m_worker.hasDecodeError()) {
+            std::fill_n(outLeft, frames, 0.0);
+            std::fill_n(outRight, frames, 0.0);
+            return 0;
+        }
+        return m_worker.readFadeOutBlock(outLeft, outRight, frames, expectedSeq, hasExpectedSeq);
+    }
+
     /// Backward-compatible interleaved rendering for Phase 0 benchmarks
     size_t renderBlock(double* outInterleaved, size_t frames) noexcept {
         if (frames > RT_BUFFER_CAPACITY) frames = RT_BUFFER_CAPACITY;

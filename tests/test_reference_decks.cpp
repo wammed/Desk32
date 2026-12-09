@@ -155,6 +155,8 @@ private slots:
     void testPlayheadAdvancesInSourceFramesUnderResampling();
     void testSeekWhileWorkerAtEofWaitsForCompletion();
     void testComparativeSwitchOggSampleAccurateSeek();
+    void testSymmetricSwitchRampStepRatioAndFlipTiming();
+    void testRapidSwitchingGainContinuityAndDirectModeRamp();
     void cleanupTestCase();
 
 private:
@@ -2812,6 +2814,230 @@ void TestReferenceDecks::testComparativeSwitchOggSampleAccurateSeek()
         QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 1024), size_t(1024));
     }
     QCOMPARE(manager.deck('C')->worker().underrunCount(), uint64_t(0));
+}
+
+void TestReferenceDecks::testSymmetricSwitchRampStepRatioAndFlipTiming()
+{
+    const QString wavA = createSyntheticWav("sym_a_48k.wav", 48000.0, 48000);
+    const QString wavB = createSyntheticWav("sym_b_48k.wav", 48000.0, 48000);
+    QVERIFY(!wavA.isEmpty());
+    QVERIFY(!wavB.isEmpty());
+
+    constexpr double kGraphRate = 48000.0;
+    constexpr size_t kRampFrames = 240; // 5 ms at 48 kHz
+    constexpr double kMaxTheoryStep = 0.3 * 2.0 * M_PI * 440.0 / kGraphRate;
+
+    DeckManager manager(kGraphRate);
+    QVERIFY(manager.deck('A')->loadTrack(wavA.toStdString(), kGraphRate));
+    QVERIFY(manager.deck('B')->loadTrack(wavB.toStdString(), kGraphRate));
+    manager.deck('A')->play();
+
+    std::vector<double> outL(1024, 0.0), outR(1024, 0.0);
+    // Render 2 blocks so Deck A is mid-waveform at full gain
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 512), size_t(512));
+    double prevSample = outL[511];
+
+    // 1. Comparative switch A -> B: check flip timing (stays A during FadeOut, flips to B after kRampFrames)
+    const auto swComp = manager.switchDeck('B', SwitchingMode::Comparative);
+    QVERIFY(swComp.success);
+    QCOMPARE(manager.activeDeckId(), 'B');
+    QCOMPARE(manager.audibleDeckId(), 'A');
+    QCOMPARE(swComp.rampFrames, kRampFrames);
+    QCOMPARE(swComp.plannedFadeOutFrames, kRampFrames);
+    QCOMPARE(swComp.plannedFadeInFrames, kRampFrames);
+    QVERIFY(std::abs(swComp.muteTimeMs - 10.0) < 0.01);
+
+    // Render 120 frames (halfway through FadeOut): audible deck must still be 'A'
+    s_allocationCount.store(0, std::memory_order_release);
+    s_trackAllocations.store(true, std::memory_order_release);
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 120), size_t(120));
+    s_trackAllocations.store(false, std::memory_order_release);
+    QCOMPARE(s_allocationCount.load(std::memory_order_acquire), size_t(0));
+    QCOMPARE(manager.audibleDeckId(), 'A');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::FadeOut);
+    QVERIFY(std::abs(manager.currentTransitionGain() - 0.5) < 1e-6);
+
+    double maxStep = 0.0;
+    for (size_t i = 0; i < 120; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+    }
+
+    // Render remaining 120 frames of FadeOut + 240 frames of FadeIn + 544 frames of Idle (1024 frames total)
+    s_allocationCount.store(0, std::memory_order_release);
+    s_trackAllocations.store(true, std::memory_order_release);
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 1024), size_t(1024));
+    s_trackAllocations.store(false, std::memory_order_release);
+    QCOMPARE(s_allocationCount.load(std::memory_order_acquire), size_t(0));
+
+    QCOMPARE(manager.audibleDeckId(), 'B');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    QVERIFY(std::abs(manager.currentTransitionGain() - 1.0) < 1e-9);
+    // Frame 119 of this block is the exact 0.0 flip boundary
+    QCOMPARE(outL[119], 0.0);
+
+    for (size_t i = 0; i < 1024; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+    }
+    const double stepRatioComp = maxStep / kMaxTheoryStep;
+    QVERIFY2(stepRatioComp <= 3.0, qPrintable(QString("Comparative step_ratio=%1").arg(stepRatioComp)));
+
+    const auto metricsComp = manager.lastTransitionMetrics();
+    QVERIFY(metricsComp.seq > 0);
+    QCOMPARE(metricsComp.fadeOutFrames, kRampFrames);
+    QCOMPARE(metricsComp.zeroFrames, size_t(0));
+    QCOMPARE(metricsComp.fadeInFrames, kRampFrames);
+    QVERIFY(metricsComp.totalMs <= 20.0);
+
+    // 2. Normal mode switch B -> A where target play() is delayed by 1 quantum after switchDeck()
+    //    Verifies FadeOut -> clean zero wait -> smooth FadeIn upon play() with no hard-start pop.
+    const auto swNorm = manager.switchDeck('A', SwitchingMode::Normal);
+    QVERIFY(swNorm.success);
+    QCOMPARE(manager.deck('B')->state(), TransportState::Paused);
+    QCOMPARE(manager.deck('A')->state(), TransportState::Paused);
+
+    // Render 512 frames while A is still Paused (240 FadeOut + 272 zero wait)
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 512), size_t(240));
+    QCOMPARE(manager.audibleDeckId(), 'A');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::FadeIn);
+    QCOMPARE(manager.currentTransitionGain(), 0.0);
+
+    maxStep = 0.0;
+    for (size_t i = 0; i < 512; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+        if (i >= 240) {
+            QCOMPARE(outL[i], 0.0);
+        }
+    }
+
+    // Now delayed play() arrives on A: must fade in smoothly from 0.0
+    manager.deck('A')->play();
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 512), size_t(512));
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    for (size_t i = 0; i < 512; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+    }
+    const double stepRatioNorm = maxStep / kMaxTheoryStep;
+    QVERIFY2(stepRatioNorm <= 3.0, qPrintable(QString("Normal delayed-play step_ratio=%1").arg(stepRatioNorm)));
+
+    const auto metricsNorm = manager.lastTransitionMetrics();
+    QCOMPARE(metricsNorm.fadeOutFrames, kRampFrames);
+    QCOMPARE(metricsNorm.zeroFrames, size_t(272));
+    QCOMPARE(metricsNorm.fadeInFrames, kRampFrames);
+}
+
+void TestReferenceDecks::testRapidSwitchingGainContinuityAndDirectModeRamp()
+{
+    const QString wavA = createSyntheticWav("rapid_a_48k.wav", 48000.0, 96000);
+    const QString wavB = createSyntheticWav("rapid_b_96k.wav", 96000.0, 192000);
+    QVERIFY(!wavA.isEmpty());
+    QVERIFY(!wavB.isEmpty());
+
+    constexpr double kGraphRate = 192000.0;
+    constexpr size_t kRampFrames192k = 960; // 5 ms at 192 kHz
+    constexpr double kMaxTheoryStep192k = 0.3 * 2.0 * M_PI * 440.0 / kGraphRate;
+
+    DeckManager manager(kGraphRate);
+    QVERIFY(manager.deck('A')->loadTrack(wavA.toStdString(), kGraphRate));
+    QVERIFY(manager.deck('B')->loadTrack(wavB.toStdString(), kGraphRate));
+    manager.deck('A')->play();
+
+    std::vector<double> outL(2048, 0.0), outR(2048, 0.0);
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 1024), size_t(1024));
+    double prevSample = outL[1023];
+
+    // 1. Interrupt mid-FadeOut: A -> B, render 480 frames (gain = 0.5), then immediately B -> A
+    QVERIFY(manager.switchDeck('B', SwitchingMode::Comparative).success);
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 480), size_t(480));
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::FadeOut);
+    const double gainMidFadeOut = manager.currentTransitionGain();
+    QVERIFY(std::abs(gainMidFadeOut - 0.5) < 1e-6);
+
+    double maxStep = 0.0;
+    for (size_t i = 0; i < 480; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+    }
+
+    // Rapid switch back to A while A is still fading out (seeks A, must NOT jump gain!)
+    QVERIFY(manager.switchDeck('A', SwitchingMode::Comparative).success);
+    s_allocationCount.store(0, std::memory_order_release);
+    s_trackAllocations.store(true, std::memory_order_release);
+    for (int b = 0; b < 3; ++b) {
+        manager.renderActiveBlock(outL.data(), outR.data(), 1024);
+        for (size_t i = 0; i < 1024; ++i) {
+            maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+            prevSample = outL[i];
+        }
+    }
+    s_trackAllocations.store(false, std::memory_order_release);
+    QCOMPARE(s_allocationCount.load(std::memory_order_acquire), size_t(0));
+    QCOMPARE(manager.audibleDeckId(), 'A');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    const double stepRatioFadeOutInterrupt = maxStep / kMaxTheoryStep192k;
+    QVERIFY2(stepRatioFadeOutInterrupt <= 3.0,
+             qPrintable(QString("FadeOut interrupt step_ratio=%1").arg(stepRatioFadeOutInterrupt)));
+
+    // 2. Interrupt mid-FadeIn: A -> B, render 960 + 240 = 1200 frames (gain ≈ 0.25), then B -> A
+    QVERIFY(manager.switchDeck('B', SwitchingMode::Comparative).success);
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 1200), size_t(1200));
+    QCOMPARE(manager.audibleDeckId(), 'B');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::FadeIn);
+    QVERIFY(std::abs(manager.currentTransitionGain() - 0.25) < 1e-6);
+    maxStep = 0.0;
+    for (size_t i = 0; i < 1200; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+    }
+
+    QVERIFY(manager.switchDeck('A', SwitchingMode::Comparative).success);
+    s_allocationCount.store(0, std::memory_order_release);
+    s_trackAllocations.store(true, std::memory_order_release);
+    for (int b = 0; b < 3; ++b) {
+        manager.renderActiveBlock(outL.data(), outR.data(), 1024);
+        for (size_t i = 0; i < 1024; ++i) {
+            maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+            prevSample = outL[i];
+        }
+    }
+    s_trackAllocations.store(false, std::memory_order_release);
+    QCOMPARE(s_allocationCount.load(std::memory_order_acquire), size_t(0));
+    QCOMPARE(manager.audibleDeckId(), 'A');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    const double stepRatioFadeInInterrupt = maxStep / kMaxTheoryStep192k;
+    QVERIFY2(stepRatioFadeInInterrupt <= 3.0,
+             qPrintable(QString("FadeIn interrupt step_ratio=%1").arg(stepRatioFadeInInterrupt)));
+    Q_UNUSED(kRampFrames192k);
+
+    // 3. Direct Mode switch A (48k) -> B (96k): must apply symmetric ramp with zero allocations
+    const auto dmRes = manager.directModeSwitch('B');
+    QVERIFY(dmRes.success);
+    QCOMPARE(manager.graphRate(), 96000.0);
+    QVERIFY(dmRes.muteTimeMs > 0.0 && dmRes.muteTimeMs <= 20.0);
+    // Allow async ConfigureRate command on DecoderWorker to complete (in live backend, stream renegotiation takes tens of ms)
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+    constexpr double kMaxTheoryStep96k = 0.3 * 2.0 * M_PI * 440.0 / 96000.0;
+    maxStep = 0.0;
+    s_allocationCount.store(0, std::memory_order_release);
+    s_trackAllocations.store(true, std::memory_order_release);
+    for (int b = 0; b < 4; ++b) {
+        manager.renderActiveBlock(outL.data(), outR.data(), 1024);
+        for (size_t i = 0; i < 1024; ++i) {
+            maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+            prevSample = outL[i];
+        }
+    }
+    s_trackAllocations.store(false, std::memory_order_release);
+    QCOMPARE(s_allocationCount.load(std::memory_order_acquire), size_t(0));
+    QCOMPARE(manager.audibleDeckId(), 'B');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    const double stepRatioDirect = maxStep / kMaxTheoryStep96k;
+    QVERIFY2(stepRatioDirect <= 3.0,
+             qPrintable(QString("DirectMode switch step_ratio=%1").arg(stepRatioDirect)));
 }
 
 void TestReferenceDecks::cleanupTestCase()

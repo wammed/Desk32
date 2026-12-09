@@ -262,6 +262,7 @@ private slots:
   void testReverbGainStagingCombCountAndStability();
   void testDspInputOutputTrimsPresetRulesAndPreamp();
   void testBitPerfectReportJsonExport();
+  void testSwitchDeckAudioTransitionLogging();
   void cleanupTestCase();
 
 private:
@@ -4902,6 +4903,88 @@ void TestPhase2Dsp::testBitPerfectReportJsonExport() {
   QCOMPARE(QString::fromStdString(logs.front().operation),
            QStringLiteral("ExportBitPerfectReport"));
   QCOMPARE(QString::fromStdString(logs.front().status), QStringLiteral("Success"));
+}
+
+void TestPhase2Dsp::testSwitchDeckAudioTransitionLogging() {
+  auto &ctrl = desk32::core::EngineController::instance();
+  if (!ctrl.deckManager()) {
+    QVERIFY(ctrl.initialize(true));
+  }
+  ctrl.setDeckLocked("A", false);
+  ctrl.setDeckLocked("B", false);
+
+  const QString wavA = m_tempDir->path() + "/sw_log_a.wav";
+  const QString wavB = m_tempDir->path() + "/sw_log_b.wav";
+  auto writeWav = [](const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+      return false;
+    const uint32_t sr = 48000;
+    const uint16_t ch = 2;
+    const uint16_t bits = 16;
+    const uint32_t frames = 4800;
+    const uint32_t dataSize = frames * ch * (bits / 8);
+    const uint32_t riffSize = 36 + dataSize;
+    QByteArray hdr;
+    hdr.append("RIFF", 4);
+    hdr.append(reinterpret_cast<const char *>(&riffSize), 4);
+    hdr.append("WAVEfmt ", 8);
+    const uint32_t fmtSize = 16;
+    const uint16_t pcmFmt = 1;
+    const uint32_t byteRate = sr * ch * (bits / 8);
+    const uint16_t blockAlign = ch * (bits / 8);
+    hdr.append(reinterpret_cast<const char *>(&fmtSize), 4);
+    hdr.append(reinterpret_cast<const char *>(&pcmFmt), 2);
+    hdr.append(reinterpret_cast<const char *>(&ch), 2);
+    hdr.append(reinterpret_cast<const char *>(&sr), 4);
+    hdr.append(reinterpret_cast<const char *>(&byteRate), 4);
+    hdr.append(reinterpret_cast<const char *>(&blockAlign), 2);
+    hdr.append(reinterpret_cast<const char *>(&bits), 2);
+    hdr.append("data", 4);
+    hdr.append(reinterpret_cast<const char *>(&dataSize), 4);
+    f.write(hdr);
+    f.write(QByteArray(static_cast<int>(dataSize), '\0'));
+    f.close();
+    return true;
+  };
+  QVERIFY(writeWav(wavA));
+  QVERIFY(writeWav(wavB));
+  QVERIFY(ctrl.loadTrack("A", wavA));
+  QVERIFY(ctrl.loadTrack("B", wavB));
+
+  ctrl.switchDeck("A", 0);
+  ctrl.play("A");
+  ctrl.switchDeck("B", 1);
+
+  desk32::core::log::LogService::instance().flush();
+  desk32::core::log::LogFilter lf;
+  lf.category = "Deck";
+  const auto logs = desk32::core::log::LogService::instance().queryLogs(lf);
+
+  bool foundSwitchToB = false;
+  for (const auto &ev : logs) {
+    if (ev.operation == "SwitchDeck" && ev.target == "B") {
+      foundSwitchToB = true;
+      const QString msg = QString::fromStdString(ev.message);
+      QVERIFY(msg.contains(QStringLiteral("audio transition:")));
+      QVERIFY(!msg.contains(QStringLiteral("mute time:")));
+      const QJsonObject det =
+          QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson))
+              .object();
+      QCOMPARE(det.value("source_deck").toString(), QStringLiteral("A"));
+      QCOMPARE(det.value("target_deck").toString(), QStringLiteral("B"));
+      QCOMPARE(det.value("mode").toString(), QStringLiteral("Comparative"));
+      QVERIFY(det.value("fade_out_frames").toInteger() > 0);
+      QVERIFY(det.value("fade_in_frames").toInteger() > 0);
+      QVERIFY(det.value("audio_transition_ms").toDouble() >= 5.0);
+      QVERIFY(det.contains("call_duration_ms"));
+      break;
+    }
+  }
+  QVERIFY(foundSwitchToB);
+
+  ctrl.stop("A");
+  ctrl.stop("B");
 }
 
 QTEST_GUILESS_MAIN(TestPhase2Dsp)
