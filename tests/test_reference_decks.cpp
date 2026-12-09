@@ -157,6 +157,7 @@ private slots:
     void testComparativeSwitchOggSampleAccurateSeek();
     void testSymmetricSwitchRampStepRatioAndFlipTiming();
     void testRapidSwitchingGainContinuityAndDirectModeRamp();
+    void testHoldAtZeroForRateChangeAndAutoRelease();
     void cleanupTestCase();
 
 private:
@@ -3038,6 +3039,196 @@ void TestReferenceDecks::testRapidSwitchingGainContinuityAndDirectModeRamp()
     const double stepRatioDirect = maxStep / kMaxTheoryStep96k;
     QVERIFY2(stepRatioDirect <= 3.0,
              qPrintable(QString("DirectMode switch step_ratio=%1").arg(stepRatioDirect)));
+}
+
+void TestReferenceDecks::testHoldAtZeroForRateChangeAndAutoRelease()
+{
+    const QString wavA = createSyntheticWav("hold_a_48k.wav", 48000.0, 48000);
+    const QString wavB = createSyntheticWav("hold_b_96k.wav", 96000.0, 96000);
+    const QString wavC = createSyntheticWav("hold_c_48k.wav", 48000.0, 48000);
+    QVERIFY(!wavA.isEmpty());
+    QVERIFY(!wavB.isEmpty());
+    QVERIFY(!wavC.isEmpty());
+
+    constexpr double kMaxTheoryStep48k = 0.3 * 2.0 * M_PI * 440.0 / 48000.0;
+    constexpr double kMaxTheoryStep96k = 0.3 * 2.0 * M_PI * 440.0 / 96000.0;
+
+    DeckManager manager(48000.0);
+    QVERIFY(manager.deck('A')->loadTrack(wavA.toStdString(), 48000.0));
+    QVERIFY(manager.deck('B')->loadTrack(wavB.toStdString(), 48000.0));
+    QVERIFY(manager.deck('C')->loadTrack(wavC.toStdString(), 48000.0));
+    manager.deck('A')->play();
+
+    std::vector<double> outL(2048, 0.0), outR(2048, 0.0);
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 512), size_t(512));
+    double prevSample = outL[511];
+
+    // 1. Switch A -> B with holdAtFlip = true: must fade out A, flip to B, and hold at gain 0.0
+    const auto swHold = manager.switchDeck('B', SwitchingMode::Comparative, true);
+    QVERIFY(swHold.success);
+    QVERIFY(swHold.holdSeq != 0);
+    QCOMPARE(manager.activeHoldSeq(), swHold.holdSeq);
+    QVERIFY(!manager.isHoldReady(swHold.holdSeq));
+
+    double maxStep = 0.0;
+    // Render 240 frames (FadeOut) + 128 frames (already in Hold)
+    manager.renderActiveBlock(outL.data(), outR.data(), 368);
+    for (size_t i = 0; i < 368; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+        if (i >= 240) {
+            QCOMPARE(outL[i], 0.0);
+        }
+    }
+    QCOMPARE(manager.audibleDeckId(), 'B');
+    QVERIFY(manager.isHoldingAtZero());
+    QVERIFY(manager.isHoldReady(swHold.holdSeq));
+    QCOMPARE(manager.currentTransitionGain(), 0.0);
+
+    // Hold must keep outputting exact 0.0 without advancing target B or allocating heap memory
+    const int64_t bPlayheadBeforeHold = manager.deck('B')->playhead();
+    s_allocationCount.store(0, std::memory_order_release);
+    s_trackAllocations.store(true, std::memory_order_release);
+    QCOMPARE(manager.renderActiveBlock(outL.data(), outR.data(), 512), size_t(0));
+    s_trackAllocations.store(false, std::memory_order_release);
+    QCOMPARE(s_allocationCount.load(std::memory_order_acquire), size_t(0));
+    for (size_t i = 0; i < 512; ++i) {
+        QCOMPARE(outL[i], 0.0);
+        QCOMPARE(outR[i], 0.0);
+    }
+    QCOMPARE(manager.deck('B')->playhead(), bPlayheadBeforeHold);
+    QVERIFY(manager.isHoldingAtZero());
+    prevSample = 0.0;
+
+    // Simulate renegotiation completion -> setGraphRate(96000) + releaseRateChangeHold()
+    manager.setGraphRate(96000.0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    manager.releaseRateChangeHold(swHold.holdSeq);
+    QCOMPARE(manager.activeHoldSeq(), uint32_t(0));
+
+    s_allocationCount.store(0, std::memory_order_release);
+    s_trackAllocations.store(true, std::memory_order_release);
+    for (int b = 0; b < 2; ++b) {
+        manager.renderActiveBlock(outL.data(), outR.data(), 1024);
+        for (size_t i = 0; i < 1024; ++i) {
+            maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+            prevSample = outL[i];
+        }
+    }
+    s_trackAllocations.store(false, std::memory_order_release);
+    QCOMPARE(s_allocationCount.load(std::memory_order_acquire), size_t(0));
+    QVERIFY(!manager.isHoldingAtZero());
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    QCOMPARE(manager.currentTransitionGain(), 1.0);
+    QVERIFY2((maxStep / kMaxTheoryStep96k) <= 3.0,
+             qPrintable(QString("Hold->Release FadeIn step_ratio=%1").arg(maxStep / kMaxTheoryStep96k)));
+
+    // 2. Auto-release when a subsequent non-hold switch arrives while holding
+    manager.setGraphRate(48000.0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const auto swHold2 = manager.switchDeck('A', SwitchingMode::Comparative, true);
+    QVERIFY(swHold2.holdSeq != 0);
+    manager.renderActiveBlock(outL.data(), outR.data(), 1024);
+    QVERIFY(manager.isHoldingAtZero());
+    QVERIFY(manager.isHoldReady(swHold2.holdSeq));
+    prevSample = outL[1023];
+
+    // Next switch without calling releaseRateChangeHold -> must auto-release and fade into C cleanly
+    const auto swNext = manager.switchDeck('C', SwitchingMode::Comparative, false);
+    QVERIFY(swNext.success);
+    QCOMPARE(manager.activeHoldSeq(), uint32_t(0));
+    maxStep = 0.0;
+    for (int b = 0; b < 2; ++b) {
+        manager.renderActiveBlock(outL.data(), outR.data(), 1024);
+        for (size_t i = 0; i < 1024; ++i) {
+            maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+            prevSample = outL[i];
+        }
+    }
+    QVERIFY(!manager.isHoldingAtZero());
+    QCOMPARE(manager.audibleDeckId(), 'C');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    QVERIFY2((maxStep / kMaxTheoryStep48k) <= 3.0,
+             qPrintable(QString("Auto-release on next switch step_ratio=%1").arg(maxStep / kMaxTheoryStep48k)));
+
+    // 3. Auto-release on 500 ms hold timeout (24000 frames at 48 kHz)
+    const auto swHoldTimeout = manager.switchDeck('A', SwitchingMode::Comparative, true);
+    QVERIFY(swHoldTimeout.holdSeq != 0);
+    manager.renderActiveBlock(outL.data(), outR.data(), 512);
+    QVERIFY(manager.isHoldingAtZero());
+    prevSample = outL[511];
+
+    maxStep = 0.0;
+    for (int b = 0; b < 28; ++b) {
+        manager.renderActiveBlock(outL.data(), outR.data(), 1024);
+        for (size_t i = 0; i < 1024; ++i) {
+            maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+            prevSample = outL[i];
+        }
+    }
+    QVERIFY(!manager.isHoldingAtZero());
+    QCOMPARE(manager.audibleDeckId(), 'A');
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    QCOMPARE(manager.currentTransitionGain(), 1.0);
+    QVERIFY2((maxStep / kMaxTheoryStep48k) <= 3.0,
+             qPrintable(QString("500ms timeout auto-release step_ratio=%1").arg(maxStep / kMaxTheoryStep48k)));
+
+    // 4. Rapid switching while FadeOut + while holding: gain stays continuous and never jumps
+    const auto swRapid1 = manager.switchDeck('B', SwitchingMode::Comparative, true);
+    QVERIFY(swRapid1.holdSeq != 0);
+    manager.renderActiveBlock(outL.data(), outR.data(), 120); // halfway through FadeOut (gain ~0.5)
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::FadeOut);
+    maxStep = 0.0;
+    for (size_t i = 0; i < 120; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+    }
+
+    const auto swRapid2 = manager.switchDeck('C', SwitchingMode::Comparative, true);
+    QVERIFY(swRapid2.holdSeq != 0);
+    manager.renderActiveBlock(outL.data(), outR.data(), 512); // finishes FadeOut -> holds at 0 on C
+    QVERIFY(manager.isHoldingAtZero());
+    QVERIFY(manager.isHoldReady(swRapid2.holdSeq));
+    for (size_t i = 0; i < 512; ++i) {
+        maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+        prevSample = outL[i];
+    }
+
+    // Switch again while holding on C -> flips immediately to A and holds for swRapid3
+    const auto swRapid3 = manager.switchDeck('A', SwitchingMode::Comparative, true);
+    QVERIFY(swRapid3.holdSeq != 0);
+    manager.renderActiveBlock(outL.data(), outR.data(), 256);
+    QVERIFY(manager.isHoldingAtZero());
+    QVERIFY(manager.isHoldReady(swRapid3.holdSeq));
+    QCOMPARE(manager.audibleDeckId(), 'A');
+    for (size_t i = 0; i < 256; ++i) {
+        QCOMPARE(outL[i], 0.0);
+        prevSample = outL[i];
+    }
+
+    manager.releaseRateChangeHold(swRapid3.holdSeq);
+    for (int b = 0; b < 2; ++b) {
+        manager.renderActiveBlock(outL.data(), outR.data(), 1024);
+        for (size_t i = 0; i < 1024; ++i) {
+            maxStep = std::max(maxStep, std::abs(outL[i] - prevSample));
+            prevSample = outL[i];
+        }
+    }
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
+    QVERIFY2((maxStep / kMaxTheoryStep48k) <= 3.0,
+             qPrintable(QString("Rapid hold switching step_ratio=%1").arg(maxStep / kMaxTheoryStep48k)));
+
+    // 5. Non-switch requestHoldAtZero() while Idle & playing
+    QVERIFY(manager.needsFadeOutOrWaitBeforeRateChange());
+    const uint32_t nonSwitchHold = manager.requestHoldAtZero();
+    QVERIFY(nonSwitchHold != 0);
+    manager.renderActiveBlock(outL.data(), outR.data(), 512);
+    QVERIFY(manager.isHoldReady(nonSwitchHold));
+    QVERIFY(manager.isHoldingAtZero());
+    manager.releaseRateChangeHold(nonSwitchHold);
+    manager.renderActiveBlock(outL.data(), outR.data(), 512);
+    QVERIFY(!manager.isHoldingAtZero());
+    QCOMPARE(manager.transitionPhase(), DeckManager::TransitionPhase::Idle);
 }
 
 void TestReferenceDecks::cleanupTestCase()

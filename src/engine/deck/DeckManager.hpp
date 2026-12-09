@@ -52,6 +52,7 @@ struct SwitchResult {
     size_t lastMeasuredZeroFrames = 0;
     size_t lastMeasuredFadeInFrames = 0;
     double lastMeasuredTransitionMs = 0.0;
+    uint32_t holdSeq = 0;
 };
 
 /// 4-Deck Reference System Manager (Decks A, B, C, D)
@@ -85,6 +86,33 @@ public:
     }
     [[nodiscard]] double currentTransitionGain() const noexcept {
         return m_rtGainMirror.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool isHoldingAtZero() const noexcept {
+        return m_rtHoldingMirror.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] uint32_t activeHoldSeq() const noexcept {
+        return m_activeHoldSeq.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool isHoldReady(uint32_t holdSeq) const noexcept {
+        return holdSeq != 0 && m_rtHoldReadySeq.load(std::memory_order_acquire) == holdSeq;
+    }
+    [[nodiscard]] bool hasPendingSwitch() const noexcept {
+        const uint64_t req = m_switchRequest.load(std::memory_order_acquire);
+        return unpackSeq(req) != m_rtAckedSeq.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool needsFadeOutOrWaitBeforeRateChange() const noexcept {
+        if (hasPendingSwitch() || isHoldingAtZero()) {
+            return true;
+        }
+        const auto phase = transitionPhase();
+        if (phase == TransitionPhase::FadeOut) {
+            return true;
+        }
+        if (phase == TransitionPhase::FadeIn) {
+            return currentTransitionGain() > 1e-9;
+        }
+        const ReferenceDeck* active = activeDeck();
+        return active && active->isPlaying();
     }
 
     [[nodiscard]] TransitionMetrics lastTransitionMetrics() const noexcept {
@@ -123,8 +151,11 @@ public:
         return deck(m_activeDeckId.load(std::memory_order_relaxed));
     }
 
-    /// Perform deck switching with mode selection (Section 2.3)
-    SwitchResult switchDeck(char targetId, SwitchingMode mode) {
+    /// Perform deck switching with mode selection (Section 2.3).
+    /// When holdAtFlip is true (Direct Mode sample-rate change), the Audio Thread holds
+    /// at gain 0.0 after flipping to target until releaseRateChangeHold() is called
+    /// (with auto-release on 500 ms timeout or a subsequent switch request).
+    SwitchResult switchDeck(char targetId, SwitchingMode mode, bool holdAtFlip = false) {
         char sourceId = m_activeDeckId.load(std::memory_order_relaxed);
         if (sourceId == targetId) {
             return {sourceId, targetId, mode, 0.0, true};
@@ -188,8 +219,12 @@ public:
         size_t plannedFadeOut = 0;
         size_t plannedFadeIn = 0;
         double audioTransitionMs = 0.0;
-        armSwitchTransition(targetId, rate, srcWasPlaying,
-                            rampFrames, plannedFadeOut, plannedFadeIn, audioTransitionMs);
+        uint32_t holdSeq = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_switchControlMutex);
+            holdSeq = armSwitchTransitionLocked(targetId, rate, srcWasPlaying, holdAtFlip,
+                                                rampFrames, plannedFadeOut, plannedFadeIn, audioTransitionMs);
+        }
 
         const TransitionMetrics prevMetrics = lastTransitionMetrics();
 
@@ -203,6 +238,7 @@ public:
         res.plannedFadeOutFrames = plannedFadeOut;
         res.plannedZeroFrames = 0;
         res.plannedFadeInFrames = plannedFadeIn;
+        res.holdSeq = holdSeq;
         if (prevMetrics.seq > 0) {
             res.hasLastMeasuredTransition = true;
             res.lastMeasuredFadeOutFrames = prevMetrics.fadeOutFrames;
@@ -242,8 +278,11 @@ public:
         size_t plannedFadeOut = 0;
         size_t plannedFadeIn = 0;
         double audioTransitionMs = 0.0;
-        armSwitchTransition(targetId, rate, srcWasPlaying,
-                            rampFrames, plannedFadeOut, plannedFadeIn, audioTransitionMs);
+        {
+            std::lock_guard<std::mutex> lock(m_switchControlMutex);
+            (void)armSwitchTransitionLocked(targetId, rate, srcWasPlaying, false,
+                                            rampFrames, plannedFadeOut, plannedFadeIn, audioTransitionMs);
+        }
 
         const TransitionMetrics prevMetrics = lastTransitionMetrics();
 
@@ -278,18 +317,57 @@ public:
         }
         const char activeId = m_activeDeckId.load(std::memory_order_relaxed);
         const double rate = m_graphRate.load(std::memory_order_relaxed);
-        const size_t rampFrames = computeRampFrames(rate);
-        uint32_t nextSeq = prevSeq + 1;
-        if (nextSeq == 0) nextSeq = 1;
-        m_switchRequest.store(
-            packSwitchRequest(nextSeq, activeId, static_cast<uint16_t>(rampFrames), false),
-            std::memory_order_release);
+        size_t rampFrames = 0, plannedOut = 0, plannedIn = 0;
+        double transitionMs = 0.0;
+        (void)armSwitchTransitionLocked(activeId, rate, false, false,
+                                        rampFrames, plannedOut, plannedIn, transitionMs);
+    }
+
+    /// Arm fade-out -> hold-at-zero on the currently active deck for non-switch rate changes
+    /// (e.g. Direct Mode toggle or track load/advance while playing or mid-transition).
+    uint32_t requestHoldAtZero() {
+        std::lock_guard<std::mutex> lock(m_switchControlMutex);
+        const uint32_t existingHold = m_activeHoldSeq.load(std::memory_order_relaxed);
+        if (existingHold != 0 &&
+            m_holdReleaseSeq.load(std::memory_order_acquire) != existingHold) {
+            return existingHold;
+        }
+        const char activeId = m_activeDeckId.load(std::memory_order_relaxed);
+        const double rate = m_graphRate.load(std::memory_order_relaxed);
+        const auto* active = deck(activeId);
+        const auto phase = transitionPhase();
+        const bool srcActive = (active && active->isPlaying()) ||
+                               (phase == TransitionPhase::FadeOut) ||
+                               (phase == TransitionPhase::FadeIn && currentTransitionGain() > 1e-9);
+        size_t rampFrames = 0, plannedOut = 0, plannedIn = 0;
+        double transitionMs = 0.0;
+        return armSwitchTransitionLocked(activeId, rate, srcActive, true,
+                                         rampFrames, plannedOut, plannedIn, transitionMs);
+    }
+
+    void releaseRateChangeHold(uint32_t holdSeq) {
+        std::lock_guard<std::mutex> lock(m_switchControlMutex);
+        if (holdSeq != 0) {
+            m_holdReleaseSeq.store(holdSeq, std::memory_order_release);
+            if (m_activeHoldSeq.load(std::memory_order_relaxed) == holdSeq) {
+                m_activeHoldSeq.store(0, std::memory_order_release);
+            }
+        }
+    }
+
+    void releaseActiveHoldIfAny() {
+        std::lock_guard<std::mutex> lock(m_switchControlMutex);
+        const uint32_t seq = m_activeHoldSeq.load(std::memory_order_relaxed);
+        if (seq != 0) {
+            m_holdReleaseSeq.store(seq, std::memory_order_release);
+            m_activeHoldSeq.store(0, std::memory_order_release);
+        }
     }
 
     /// Quick toggle between Deck A and Deck B
-    SwitchResult quickSwitchAB(SwitchingMode mode = SwitchingMode::Comparative) {
+    SwitchResult quickSwitchAB(SwitchingMode mode = SwitchingMode::Comparative, bool holdAtFlip = false) {
         char target = (m_activeDeckId.load(std::memory_order_relaxed) == 'A') ? 'B' : 'A';
-        return switchDeck(target, mode);
+        return switchDeck(target, mode, holdAtFlip);
     }
 
     /// Render planar audio block from the currently audible deck through the symmetric transition state machine.
@@ -310,8 +388,26 @@ public:
             const char newTarget = unpackTarget(req);
             const size_t rampFrames = std::max<size_t>(1, unpackRampFrames(req));
             const bool srcActive = unpackSourceActive(req);
+            const bool holdAtZero = unpackHoldAtZero(req);
             m_rtRampStep = 1.0 / static_cast<double>(rampFrames);
             m_rtTargetDeckId = newTarget;
+
+            if (holdAtZero) {
+                m_rtHoldArmed = true;
+                m_rtHoldForSeq = reqSeq;
+                m_rtHoldingAtZero = false;
+                m_rtHoldStartNs = 0;
+                m_rtHoldFrames = 0;
+                const double gr = m_graphRate.load(std::memory_order_relaxed);
+                m_rtHoldSampleRate = (gr > 0.0) ? gr : 48000.0;
+            } else {
+                // Next switch without hold automatically releases any prior hold
+                m_rtHoldArmed = false;
+                m_rtHoldingAtZero = false;
+                m_rtHoldForSeq = 0;
+                m_rtHoldStartNs = 0;
+                m_rtHoldFrames = 0;
+            }
 
             if (m_rtPhase == TransitionPhase::Idle) {
                 if (srcActive && m_rtGain > 1e-9) {
@@ -416,6 +512,44 @@ public:
                     m_rtPhase = TransitionPhase::FadeIn;
                 }
             } else if (m_rtPhase == TransitionPhase::FadeIn) {
+                if (m_rtHoldArmed) {
+                    if (m_holdReleaseSeq.load(std::memory_order_acquire) == m_rtHoldForSeq) {
+                        m_rtHoldArmed = false;
+                        m_rtHoldingAtZero = false;
+                    } else {
+                        if (!m_rtHoldingAtZero) {
+                            m_rtHoldingAtZero = true;
+                            m_rtHoldStartNs = steadyNowNs();
+                            m_rtHoldFrames = 0;
+                            m_rtGain = 0.0;
+                            m_rtPhaseMirror.store(static_cast<uint8_t>(m_rtPhase), std::memory_order_release);
+                            m_rtGainMirror.store(0.0, std::memory_order_release);
+                            m_rtHoldingMirror.store(true, std::memory_order_release);
+                            m_rtHoldReadySeq.store(m_rtHoldForSeq, std::memory_order_release);
+                        }
+                        const int64_t elapsedNs = steadyNowNs() - m_rtHoldStartNs;
+                        const size_t maxHoldFrames = std::max<size_t>(
+                            1, static_cast<size_t>(std::llround(m_rtHoldSampleRate * 0.5)));
+                        if (elapsedNs >= 500'000'000LL || m_rtHoldFrames >= maxHoldFrames) {
+                            m_rtHoldArmed = false;
+                            m_rtHoldingAtZero = false;
+                        } else {
+                            std::fill_n(dstL, rem, 0.0);
+                            std::fill_n(dstR, rem, 0.0);
+                            m_rtGain = 0.0;
+                            m_rtLastSampleL = 0.0;
+                            m_rtLastSampleR = 0.0;
+                            advanceBackgroundDecks(audible, rem);
+                            if (m_rtMeasuringTransition) {
+                                m_rtMeasZeroFrames += rem;
+                            }
+                            m_rtHoldFrames += rem;
+                            pos += rem;
+                            continue;
+                        }
+                    }
+                }
+
                 if (!audible || !audible->isPlaying()) {
                     std::fill_n(dstL, rem, 0.0);
                     std::fill_n(dstR, rem, 0.0);
@@ -492,6 +626,7 @@ public:
 
         m_rtPhaseMirror.store(static_cast<uint8_t>(m_rtPhase), std::memory_order_release);
         m_rtGainMirror.store(m_rtGain, std::memory_order_release);
+        m_rtHoldingMirror.store(m_rtHoldingAtZero, std::memory_order_release);
         return totalRendered;
     }
 
@@ -527,6 +662,12 @@ public:
     }
 
 private:
+    static int64_t steadyNowNs() noexcept {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
     static size_t computeRampFrames(double rate) noexcept {
         if (rate <= 0.0) {
             rate = 48000.0;
@@ -534,11 +675,13 @@ private:
         return static_cast<size_t>(std::clamp(std::llround(rate * 0.005), 32LL, 1024LL));
     }
 
-    static uint64_t packSwitchRequest(uint32_t seq, char targetId, uint16_t rampFrames, bool sourceActive) noexcept {
+    static uint64_t packSwitchRequest(uint32_t seq, char targetId, uint16_t rampFrames,
+                                      bool sourceActive, bool holdAtZero) noexcept {
         return static_cast<uint64_t>(seq) |
                (static_cast<uint64_t>(static_cast<uint8_t>(targetId)) << 32) |
                (static_cast<uint64_t>(rampFrames) << 40) |
-               (sourceActive ? (1ULL << 56) : 0ULL);
+               (sourceActive ? (1ULL << 56) : 0ULL) |
+               (holdAtZero ? (1ULL << 57) : 0ULL);
     }
 
     static uint32_t unpackSeq(uint64_t req) noexcept {
@@ -557,10 +700,13 @@ private:
         return ((req >> 56) & 1ULL) != 0ULL;
     }
 
-    void armSwitchTransition(char targetId, double rate, bool srcWasPlaying,
-                             size_t& outRampFrames, size_t& outPlannedFadeOut,
-                             size_t& outPlannedFadeIn, double& outTransitionMs) {
-        std::lock_guard<std::mutex> lock(m_switchControlMutex);
+    static bool unpackHoldAtZero(uint64_t req) noexcept {
+        return ((req >> 57) & 1ULL) != 0ULL;
+    }
+
+    uint32_t armSwitchTransitionLocked(char targetId, double rate, bool srcWasPlaying, bool holdAtZero,
+                                       size_t& outRampFrames, size_t& outPlannedFadeOut,
+                                       size_t& outPlannedFadeIn, double& outTransitionMs) {
         const size_t rampFrames = computeRampFrames(rate);
         const uint64_t prevReq = m_switchRequest.load(std::memory_order_relaxed);
         const uint32_t prevSeq = unpackSeq(prevReq);
@@ -572,8 +718,13 @@ private:
         if (nextSeq == 0) {
             nextSeq = 1;
         }
+        if (holdAtZero) {
+            m_activeHoldSeq.store(nextSeq, std::memory_order_release);
+        } else {
+            m_activeHoldSeq.store(0, std::memory_order_release);
+        }
         m_switchRequest.store(
-            packSwitchRequest(nextSeq, targetId, static_cast<uint16_t>(rampFrames), effectiveSourceActive),
+            packSwitchRequest(nextSeq, targetId, static_cast<uint16_t>(rampFrames), effectiveSourceActive, holdAtZero),
             std::memory_order_release);
 
         outRampFrames = rampFrames;
@@ -581,6 +732,7 @@ private:
         outPlannedFadeIn = rampFrames;
         const double effectiveRate = (rate > 0.0) ? rate : 48000.0;
         outTransitionMs = static_cast<double>(outPlannedFadeOut + outPlannedFadeIn) * 1000.0 / effectiveRate;
+        return holdAtZero ? nextSeq : 0;
     }
 
     void beginRtMeasurement() noexcept {
@@ -648,6 +800,10 @@ private:
     std::atomic<uint32_t> m_rtAckedSeq{0};
     std::atomic<uint8_t> m_rtPhaseMirror{static_cast<uint8_t>(TransitionPhase::Idle)};
     std::atomic<double> m_rtGainMirror{1.0};
+    std::atomic<bool> m_rtHoldingMirror{false};
+    std::atomic<uint32_t> m_activeHoldSeq{0};
+    std::atomic<uint32_t> m_holdReleaseSeq{0};
+    std::atomic<uint32_t> m_rtHoldReadySeq{0};
     std::atomic<double> m_lastMeasuredGraphRate{48000.0};
     std::atomic<uint64_t> m_lastCompletedTransitionPacked{0};
 
@@ -662,6 +818,12 @@ private:
     double m_rtLastSampleR{0.0};
     uint64_t m_rtAudibleWorkerSeq{0};
     bool m_rtHasAudibleWorkerSeq{false};
+    bool m_rtHoldArmed{false};
+    bool m_rtHoldingAtZero{false};
+    uint32_t m_rtHoldForSeq{0};
+    int64_t m_rtHoldStartNs{0};
+    size_t m_rtHoldFrames{0};
+    double m_rtHoldSampleRate{48000.0};
     bool m_rtMeasuringTransition{false};
     size_t m_rtMeasFadeOutFrames{0};
     size_t m_rtMeasZeroFrames{0};

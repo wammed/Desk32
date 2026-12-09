@@ -4983,6 +4983,25 @@ void TestPhase2Dsp::testSwitchDeckAudioTransitionLogging() {
   }
   QVERIFY(foundSwitchToB);
 
+  // Verify DirectModeSampleRateFollow logs deferred/wait_ms fields cleanly
+  ctrl.setDirectModeEnabled(true);
+  ctrl.switchDeck("A", 0);
+  desk32::core::log::LogService::instance().flush();
+  desk32::core::log::LogFilter df;
+  df.category = "AudioEngine";
+  const auto aeLogs = desk32::core::log::LogService::instance().queryLogs(df);
+  for (const auto &ev : aeLogs) {
+    if (ev.operation == "DirectModeSampleRateFollow") {
+      const QJsonObject d =
+          QJsonDocument::fromJson(QByteArray::fromStdString(ev.detailsJson))
+              .object();
+      QVERIFY(d.contains("deferred"));
+      QVERIFY(d.contains("wait_ms"));
+      break;
+    }
+  }
+  ctrl.setDirectModeEnabled(false);
+
   ctrl.stop("A");
   ctrl.stop("B");
 }

@@ -2187,6 +2187,28 @@ double EngineController::lastRenegotiationSilenceMs() const noexcept {
   return m_audioOutput ? m_audioOutput->lastRenegotiationSilenceMs() : 0.0;
 }
 
+bool EngineController::shouldHoldForDirectRateChange(char targetDeckId) const {
+  if (!m_deckManager || !m_audioOutput || !isAudioOutputRunningLive()) {
+    return false;
+  }
+  if (!m_directModeEnabled.load(std::memory_order_acquire)) {
+    return false;
+  }
+  const auto *tgt = m_deckManager->deck(targetDeckId);
+  if (!tgt || !tgt->isOpen()) {
+    return false;
+  }
+  const double targetRateD = tgt->trackInfo().sampleRate;
+  if (targetRateD <= 0.0) {
+    return false;
+  }
+  const uint32_t targetRate = static_cast<uint32_t>(std::llround(targetRateD));
+  const uint32_t currentRequested =
+      m_audioOutput->diagnostics().requestedSampleRate;
+  return (targetRate != currentRequested) ||
+         (std::abs(m_deckManager->graphRate() - targetRateD) > 0.5);
+}
+
 void EngineController::followActiveDeckSampleRateIfDirectMode() {
   if (!m_deckManager || !m_audioOutput)
     return;
@@ -2197,6 +2219,7 @@ void EngineController::followActiveDeckSampleRateIfDirectMode() {
   if (directOn) {
     auto *active = m_deckManager->activeDeck();
     if (!active || !active->isOpen() || active->trackInfo().sampleRate <= 0.0) {
+      m_deckManager->releaseActiveHoldIfAny();
       return;
     }
     targetRateD = active->trackInfo().sampleRate;
@@ -2208,6 +2231,41 @@ void EngineController::followActiveDeckSampleRateIfDirectMode() {
   if (targetRate > 0 &&
       (targetRate != currentRequested ||
        std::abs(m_deckManager->graphRate() - targetRateD) > 0.5)) {
+    bool deferred = false;
+    bool deferTimeout = false;
+    double waitMs = 0.0;
+    uint32_t holdSeq = 0;
+
+    if (isAudioOutputRunningLive()) {
+      holdSeq = m_deckManager->activeHoldSeq();
+      if (holdSeq == 0 && m_deckManager->needsFadeOutOrWaitBeforeRateChange()) {
+        holdSeq = m_deckManager->requestHoldAtZero();
+      }
+      if (holdSeq != 0) {
+        const auto waitStart = std::chrono::steady_clock::now();
+        while (!m_deckManager->isHoldReady(holdSeq)) {
+          const double elapsed =
+              std::chrono::duration<double, std::milli>(
+                  std::chrono::steady_clock::now() - waitStart)
+                  .count();
+          if (elapsed >= 100.0) {
+            deferTimeout = true;
+            waitMs = elapsed;
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        if (!deferTimeout) {
+          waitMs = std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - waitStart)
+                       .count();
+          deferred = true;
+        }
+      }
+    } else {
+      m_deckManager->releaseActiveHoldIfAny();
+    }
+
     double silenceMs = 0.0;
     const bool ok =
         m_audioControlManager
@@ -2219,7 +2277,11 @@ void EngineController::followActiveDeckSampleRateIfDirectMode() {
                                    ? static_cast<double>(postDiag.sampleRate)
                                    : targetRateD;
     m_deckManager->setGraphRate(actualRateD);
-    m_deckManager->armDeclickFadeInIfIdle();
+    if (holdSeq != 0) {
+      m_deckManager->releaseRateChangeHold(holdSeq);
+    } else {
+      m_deckManager->armDeclickFadeInIfIdle();
+    }
     if (m_pipeline) {
       m_pipeline->setGraphSampleRate(actualRateD);
     }
@@ -2241,24 +2303,49 @@ void EngineController::followActiveDeckSampleRateIfDirectMode() {
     emit graphSampleRateChanged(actualRateD);
     emit diagnosticsChanged();
     const bool followed = (std::abs(actualRateD - targetRateD) <= 0.5);
+    QJsonObject det;
+    det.insert(QStringLiteral("backend"), m_activeAudioBackend);
+    det.insert(QStringLiteral("target_rate"), static_cast<qint64>(targetRate));
+    det.insert(QStringLiteral("actual_rate"),
+               static_cast<qint64>(std::llround(actualRateD)));
+    det.insert(QStringLiteral("silence_ms"), silenceMs);
+    det.insert(QStringLiteral("direct_mode"), directOn);
+    det.insert(QStringLiteral("deferred"), deferred);
+    det.insert(QStringLiteral("wait_ms"), waitMs);
+    if (deferTimeout) {
+      det.insert(QStringLiteral("defer_timeout"), true);
+    }
+    QString msg;
+    if (deferTimeout) {
+      msg = QString("Direct Mode rate switch request %1 Hz -> active %2 Hz "
+                    "(silence: %3 ms, defer timeout after %4 ms)")
+                .arg(targetRate)
+                .arg(static_cast<uint32_t>(std::llround(actualRateD)))
+                .arg(silenceMs, 0, 'f', 2)
+                .arg(waitMs, 0, 'f', 2);
+    } else if (deferred) {
+      msg = QString("Direct Mode rate switch request %1 Hz -> active %2 Hz "
+                    "(silence: %3 ms, deferred wait: %4 ms)")
+                .arg(targetRate)
+                .arg(static_cast<uint32_t>(std::llround(actualRateD)))
+                .arg(silenceMs, 0, 'f', 2)
+                .arg(waitMs, 0, 'f', 2);
+    } else {
+      msg = QString("Direct Mode rate switch request %1 Hz -> active %2 Hz "
+                    "(silence: %3 ms)")
+                .arg(targetRate)
+                .arg(static_cast<uint32_t>(std::llround(actualRateD)))
+                .arg(silenceMs, 0, 'f', 2);
+    }
     log::LogService::instance().log(
         QStringLiteral("AudioEngine"),
         QStringLiteral("DirectModeSampleRateFollow"),
-        (ok && followed) ? QStringLiteral("Success")
-                         : QStringLiteral("Warning"),
-        QString("Direct Mode rate switch request %1 Hz -> active %2 Hz "
-                "(silence: %3 ms)")
-            .arg(targetRate)
-            .arg(static_cast<uint32_t>(std::llround(actualRateD)))
-            .arg(silenceMs, 0, 'f', 2),
-        QStringLiteral("Backend"), m_activeAudioBackend,
-        QString("{\"backend\":\"%1\",\"target_rate\":%2,\"actual_rate\":%3,"
-                "\"silence_ms\":%4,\"direct_mode\":%5}")
-            .arg(m_activeAudioBackend)
-            .arg(targetRate)
-            .arg(static_cast<uint32_t>(std::llround(actualRateD)))
-            .arg(silenceMs, 0, 'f', 3)
-            .arg(directOn ? QStringLiteral("true") : QStringLiteral("false")));
+        (ok && followed && !deferTimeout) ? QStringLiteral("Success")
+                                          : QStringLiteral("Warning"),
+        msg, QStringLiteral("Backend"), m_activeAudioBackend,
+        QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)));
+  } else {
+    m_deckManager->releaseActiveHoldIfAny();
   }
 }
 
@@ -3914,7 +4001,8 @@ void EngineController::switchDeck(const QString &targetDeckId, int mode) {
   char id = targetDeckId.toUpper().at(0).toLatin1();
   auto smode = (mode == 1) ? engine::deck::SwitchingMode::Comparative
                            : engine::deck::SwitchingMode::Normal;
-  auto res = m_deckManager->switchDeck(id, smode);
+  const bool holdForRateChange = shouldHoldForDirectRateChange(id);
+  auto res = m_deckManager->switchDeck(id, smode, holdForRateChange);
   if (res.success) {
     followActiveDeckSampleRateIfDirectMode();
     updateSourceBitDepthFromActiveDeck();
@@ -3987,7 +4075,10 @@ void EngineController::quickSwitchAB() {
     return;
   auto smode = (m_switchingMode == 1) ? engine::deck::SwitchingMode::Comparative
                                       : engine::deck::SwitchingMode::Normal;
-  auto res = m_deckManager->quickSwitchAB(smode);
+  const char curActive = m_deckManager->activeDeckId();
+  const char targetChar = (curActive == 'A') ? 'B' : 'A';
+  const bool holdForRateChange = shouldHoldForDirectRateChange(targetChar);
+  auto res = m_deckManager->quickSwitchAB(smode, holdForRateChange);
   if (res.success) {
     followActiveDeckSampleRateIfDirectMode();
     updateSourceBitDepthFromActiveDeck();
