@@ -2778,7 +2778,7 @@ Item {
                                     ConsoleButton {
                                         implicitWidth: 56
                                         implicitHeight: 24
-                                        text: EngineController.geqGlobalBypass ? qsTr("BYPASSED") : qsTr("BYPASS")
+                                        text: EngineController.geqGlobalBypass ? qsTr("BYP ON") : qsTr("BYP")
                                         fontSize: 8
                                         accentColor: "#F5B841"
                                         highlighted: EngineController.geqGlobalBypass
