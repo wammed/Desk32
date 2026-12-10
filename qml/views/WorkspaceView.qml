@@ -326,7 +326,7 @@ Item {
         function onCreateSaveAsyncFinished(sid, err) {
             if (sid && sid.length > 0) {
                 checkpointNameField.text = ""
-                wsRoot.setNotice(qsTr("Created checkpoint %1").arg(sid), "success")
+                wsRoot.setNotice(qsTr("Created save %1").arg(sid), "success")
             } else {
                 wsRoot.setNotice(err && err.length > 0 ? err : WorkspaceManager.lastError(), "error")
             }
@@ -470,7 +470,7 @@ Item {
                                   ? WorkspaceManager.openWorkspacePath
                                   : (WorkspaceManager.selectionFinalized
                                      ? qsTr("Session workspace selection finalized — restart Desk32 to open or switch workspaces")
-                                     : qsTr("Register or open 1 workspace during this session to enable COW import, tagging & checkpoints"))
+                                     : qsTr("Register or open 1 workspace during this session to enable COW import, tagging & saves"))
                             font.family: "Monospace"; font.pixelSize: 10
                             color: "#AFC0D0"
                             elide: Text.ElideMiddle
@@ -1121,8 +1121,8 @@ Item {
                         Repeater {
                             model: [
                                 qsTr("PROVENANCE & TAGLIB (COW)"),
-                                qsTr("CHECKPOINTS, DIFF & ROLLBACK"),
-                                qsTr("WORKSPACES REGISTRY")
+                                qsTr("SAVES, DIFF & ROLLBACK"),
+                                qsTr("REGISTERED WORKSPACES")
                             ]
                             ConsoleButton {
                                 Layout.fillWidth: true
@@ -1375,14 +1375,14 @@ Item {
                                 DarkField {
                                     id: checkpointNameField
                                     Layout.fillWidth: true
-                                    placeholderText: qsTr("Checkpoint description (e.g., Pre-Mastering Baseline)...")
+                                    placeholderText: qsTr("Save description (e.g., Pre-Mastering Baseline)...")
                                 }
                                 ConsoleButton {
-                                    text: qsTr("CREATE CHECKPOINT")
+                                    text: qsTr("CREATE SAVE")
                                     implicitWidth: 156; implicitHeight: 32; fontSize: 10; accentColor: "#00E676"
                                     enabled: WorkspaceManager.hasOpenWorkspace && !WorkspaceManager.atomicOperationInProgress
                                     onClicked: {
-                                        wsRoot.setNotice(qsTr("Creating checkpoint..."), "info")
+                                        wsRoot.setNotice(qsTr("Creating save..."), "info")
                                         WorkspaceManager.startCreateSaveAsync(checkpointNameField.text.trim())
                                     }
                                 }
@@ -1450,7 +1450,7 @@ Item {
                                                 text: qsTr("AUDITION")
                                                 implicitWidth: 74; implicitHeight: 28; fontSize: 9; accentColor: "#33E3FF"
                                                 enabled: wsRoot.selectedFileRel.length > 0
-                                                toolTipText: qsTr("Audition checkpoint snapshot on Deck %1").arg(wsRoot.targetDeckId)
+                                                toolTipText: qsTr("Audition save snapshot on Deck %1").arg(wsRoot.targetDeckId)
                                                 onClicked: {
                                                     var p = WorkspaceManager.prepareSavedTrackForAuditionFromUi(modelData.saveId, wsRoot.selectedFileRel)
                                                     if (p.length > 0) {
@@ -1475,7 +1475,7 @@ Item {
                                     Label {
                                         anchors.centerIn: parent
                                         visible: wsRoot.savesList.length === 0
-                                        text: qsTr("No checkpoints saved yet. Create a checkpoint above to enable diff & rollback.")
+                                        text: qsTr("No saves yet. Create a save above to enable diff & rollback.")
                                         font.family: "Monospace"; font.pixelSize: 11; color: "#5C6B7C"
                                     }
                                 }
@@ -1502,7 +1502,7 @@ Item {
                                             onClicked: {
                                                 var d = WorkspaceManager.compareSavesFromUi(wsRoot.diffFromId.trim(), wsRoot.diffToId.trim())
                                                 if (!d.valid) {
-                                                    wsRoot.diffSummaryText = d.errorMessage || qsTr("Select valid From/To checkpoints")
+                                                    wsRoot.diffSummaryText = d.errorMessage || qsTr("Select valid From/To saves")
                                                 } else {
                                                     var lines = [qsTr("Added: %1  |  Removed: %2  |  Modified: %3  |  Unchanged: %4")
                                                                  .arg(d.addedCount).arg(d.removedCount).arg(d.modifiedCount).arg(d.unchangedCount)]
@@ -1526,7 +1526,7 @@ Item {
                                         TextArea {
                                             readOnly: true
                                             wrapMode: TextEdit.Wrap
-                                            text: wsRoot.diffSummaryText.length > 0 ? wsRoot.diffSummaryText : qsTr("Click DIFF A and DIFF B on two checkpoints above, then click COMPARE SAVES.")
+                                            text: wsRoot.diffSummaryText.length > 0 ? wsRoot.diffSummaryText : qsTr("Click DIFF A and DIFF B on two saves above, then click COMPARE SAVES.")
                                             font.family: "Monospace"; font.pixelSize: 10
                                             color: wsRoot.diffSummaryText.length > 0 ? "#8FE8F5" : "#5D6E7F"
                                             background: Rectangle { color: "transparent" }

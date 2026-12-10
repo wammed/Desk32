@@ -562,7 +562,7 @@ Rectangle {
             Layout.fillWidth: true
             TabButton { text: qsTr("1. Workspaces") }
             TabButton { text: qsTr("2. Tracks & Tags") }
-            TabButton { text: qsTr("3. Saves & Rollback") }
+            TabButton { text: qsTr("3. Saves, Diff & Rollback") }
         }
 
         StackLayout {
@@ -807,7 +807,7 @@ Rectangle {
                 spacing: 6
                 RowLayout {
                     Layout.fillWidth: true
-                    TextField { id: newSaveNameField; Layout.fillWidth: true; placeholderText: qsTr("Checkpoint name…"); font.pixelSize: 10 }
+                    TextField { id: newSaveNameField; Layout.fillWidth: true; placeholderText: qsTr("Save name…"); font.pixelSize: 10 }
                     Button {
                         text: qsTr("Create Save")
                         font.pixelSize: 10; highlighted: true
