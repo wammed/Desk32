@@ -335,7 +335,7 @@ Rectangle {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                Label { text: qsTr("Cutoff:"); font.pixelSize: 10; color: "#A0AAB2" }
+                                Label { text: qsTr("HPF Freq:"); font.pixelSize: 10; color: "#A0AAB2" }
                                 Slider {
                                     id: hpfFreqSlider
                                     Layout.fillWidth: true
@@ -440,7 +440,7 @@ Rectangle {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                Label { text: qsTr("Cutoff:"); font.pixelSize: 10; color: "#A0AAB2" }
+                                Label { text: qsTr("LPF Freq:"); font.pixelSize: 10; color: "#A0AAB2" }
                                 Slider {
                                     id: lpfFreqSlider
                                     Layout.fillWidth: true
@@ -687,7 +687,7 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Input Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("IN:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: compInTrimSlider
                             Layout.fillWidth: true
@@ -703,7 +703,7 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Output Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("OUT:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: compOutTrimSlider
                             Layout.fillWidth: true
@@ -735,7 +735,7 @@ Rectangle {
                         radius: 3
                         Label {
                             anchors.centerIn: parent
-                            text: qsTr("SAMPLE PEAK LIMITER (NON-TRUE-PEAK, §5.5)")
+                            text: qsTr("SAMPLE PEAK LIMITER (NON-TRUE-PEAK)")
                             font.pixelSize: 9
                             font.bold: true
                             color: "#FF8A80"
@@ -831,7 +831,7 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Input Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("IN:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: limInTrimSlider
                             Layout.fillWidth: true
@@ -847,7 +847,7 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Output Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("OUT:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: limOutTrimSlider
                             Layout.fillWidth: true
@@ -891,7 +891,7 @@ Rectangle {
                     // Room Size
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Room Size:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("Size:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: revRoomSizeSlider
                             Layout.fillWidth: true
@@ -935,7 +935,7 @@ Rectangle {
                     // Wet Level
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Wet Level:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("Wet/Dry:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: revWetSlider
                             Layout.fillWidth: true
@@ -957,7 +957,7 @@ Rectangle {
                     // Pre-delay
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Pre-delay:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("Pre-Delay:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: revPredelaySlider
                             Layout.fillWidth: true
@@ -980,7 +980,7 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Input Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("IN:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: revInTrimSlider
                             Layout.fillWidth: true
@@ -996,7 +996,7 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: qsTr("Output Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                        Label { text: qsTr("OUT:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                         Slider {
                             id: revOutTrimSlider
                             Layout.fillWidth: true
@@ -1037,7 +1037,7 @@ Rectangle {
                             spacing: 6
                             RowLayout {
                                 Layout.fillWidth: true
-                                Label { text: qsTr("Input Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                                Label { text: qsTr("IN:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                                 Slider {
                                     id: peqInTrimSlider
                                     Layout.fillWidth: true
@@ -1052,7 +1052,7 @@ Rectangle {
                             }
                             RowLayout {
                                 Layout.fillWidth: true
-                                Label { text: qsTr("Output Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                                Label { text: qsTr("OUT:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                                 Slider {
                                     id: peqOutTrimSlider
                                     Layout.fillWidth: true
@@ -1088,7 +1088,7 @@ Rectangle {
                             spacing: 6
                             RowLayout {
                                 Layout.fillWidth: true
-                                Label { text: qsTr("Input Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                                Label { text: qsTr("IN:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                                 Slider {
                                     id: geqInTrimSlider
                                     Layout.fillWidth: true
@@ -1103,7 +1103,7 @@ Rectangle {
                             }
                             RowLayout {
                                 Layout.fillWidth: true
-                                Label { text: qsTr("Output Trim:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
+                                Label { text: qsTr("OUT:"); font.pixelSize: 10; color: "#A0AAB2"; Layout.preferredWidth: 70 }
                                 Slider {
                                     id: geqOutTrimSlider
                                     Layout.fillWidth: true

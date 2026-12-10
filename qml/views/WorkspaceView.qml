@@ -498,7 +498,7 @@ Item {
                         }
                         Label {
                             text: WorkspaceManager.externalModificationCount > 0
-                                  ? qsTr("EXTERNAL DISK EDITS DETECTED: %1").arg(WorkspaceManager.externalModificationCount)
+                                  ? qsTr("EXTERNAL MODIFICATIONS DETECTED: %1").arg(WorkspaceManager.externalModificationCount)
                                   : qsTr("INTEGRITY WATCHER: CLEAN")
                             font.family: "Monospace"; font.pixelSize: 9; font.bold: true
                             color: WorkspaceManager.externalModificationCount > 0 ? "#FF6B74" : "#00E676"
@@ -520,7 +520,7 @@ Item {
 
                 ConsoleButton {
                     visible: WorkspaceManager.hasOpenWorkspace
-                    text: qsTr("VERIFY DISK")
+                    text: qsTr("VERIFY INTEGRITY")
                     implicitWidth: 98; implicitHeight: 34; fontSize: 10; accentColor: "#00E5FF"
                     onClicked: {
                         var ch = WorkspaceManager.checkExternalChangesFromUi() || []
@@ -1340,7 +1340,7 @@ Item {
                                         }
 
                                         ConsoleButton {
-                                            text: wsRoot.deleteFileConfirmArmed ? qsTr("CONFIRM DEL") : qsTr("DELETE")
+                                            text: wsRoot.deleteFileConfirmArmed ? qsTr("CONFIRM DELETE") : qsTr("DELETE")
                                             implicitWidth: 102; implicitHeight: 34; fontSize: 10
                                             accentColor: "#FF5252"
                                             anodizedFill: wsRoot.deleteFileConfirmArmed

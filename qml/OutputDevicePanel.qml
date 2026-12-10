@@ -187,7 +187,7 @@ Rectangle {
             Item { Layout.fillWidth: true }
 
             Button {
-                text: qsTr("Scan")
+                text: qsTr("RESCAN")
                 font.pixelSize: 10
                 font.bold: true
                 Layout.preferredHeight: 24
@@ -696,7 +696,7 @@ Rectangle {
                     columnSpacing: 8
                     rowSpacing: 6
 
-                    Label { text: qsTr("PCM Format:"); font.pixelSize: 10; color: "#A0AAB2" }
+                    Label { text: qsTr("Output PCM Quantization:"); font.pixelSize: 10; color: "#A0AAB2" }
                     ComboBox {
                         id: pcmFormatCombo
                         Layout.fillWidth: true
@@ -712,7 +712,7 @@ Rectangle {
                         }
                     }
 
-                    Label { text: qsTr("Buffer (Quantum):"); font.pixelSize: 10; color: "#A0AAB2" }
+                    Label { text: qsTr("Buffer Quantum (Frames):"); font.pixelSize: 10; color: "#A0AAB2" }
                     ComboBox {
                         id: bufferFramesCombo
                         Layout.fillWidth: true
@@ -730,7 +730,7 @@ Rectangle {
                         }
                     }
 
-                    Label { text: qsTr("Fixed Sample Rate:"); font.pixelSize: 10; color: "#A0AAB2" }
+                    Label { text: qsTr("Fixed Graph Sample Rate:"); font.pixelSize: 10; color: "#A0AAB2" }
                     ComboBox {
                         id: sampleRateCombo
                         Layout.fillWidth: true
@@ -791,7 +791,7 @@ Rectangle {
                 spacing: 4
 
                 Label {
-                    text: qsTr("BACKEND CAPABILITIES (SECTION 8.2)")
+                    text: qsTr("BACKEND CAPABILITIES")
                     font.bold: true
                     font.pixelSize: 9
                     font.family: "Monospace"
@@ -804,7 +804,7 @@ Rectangle {
                     columnSpacing: 6
                     rowSpacing: 3
 
-                    Label { text: qsTr("Device Switch:"); font.pixelSize: 9; color: "#78909C" }
+                    Label { text: qsTr("Device Switching:"); font.pixelSize: 9; color: "#78909C" }
                     Label {
                         text: outputDeviceRoot.audioCaps.deviceSwitching || "Unknown"
                         font.pixelSize: 9; font.family: "Monospace"; font.bold: true
@@ -817,7 +817,7 @@ Rectangle {
                         color: outputDeviceRoot.capColor(outputDeviceRoot.audioCaps.directMode)
                     }
 
-                    Label { text: qsTr("Rate Follow:"); font.pixelSize: 9; color: "#78909C" }
+                    Label { text: qsTr("Sample-Rate Follow:"); font.pixelSize: 9; color: "#78909C" }
                     Label {
                         text: outputDeviceRoot.audioCaps.sampleRateFollowing || "Unknown"
                         font.pixelSize: 9; font.family: "Monospace"; font.bold: true
@@ -830,13 +830,13 @@ Rectangle {
                         color: outputDeviceRoot.capColor(outputDeviceRoot.audioCaps.exclusiveAccess)
                     }
 
-                    Label { text: qsTr("PCM Format:"); font.pixelSize: 9; color: "#78909C" }
+                    Label { text: qsTr("Output PCM Quantization:"); font.pixelSize: 9; color: "#78909C" }
                     Label {
                         text: outputDeviceRoot.audioCaps.formatSelection || "Unknown"
                         font.pixelSize: 9; font.family: "Monospace"; font.bold: true
                         color: outputDeviceRoot.capColor(outputDeviceRoot.audioCaps.formatSelection)
                     }
-                    Label { text: qsTr("Latency Ctrl:"); font.pixelSize: 9; color: "#78909C" }
+                    Label { text: qsTr("Latency Quantum:"); font.pixelSize: 9; color: "#78909C" }
                     Label {
                         text: outputDeviceRoot.audioCaps.latencyControl || "Unknown"
                         font.pixelSize: 9; font.family: "Monospace"; font.bold: true
@@ -850,7 +850,7 @@ Rectangle {
                     readonly property string noteText: {
                         var parts = [];
                         if (outputDeviceRoot.audioCaps.sampleRateFollowing !== "Supported" && r.sampleRateFollowing)
-                            parts.push("Rate Follow: " + r.sampleRateFollowing);
+                            parts.push("Sample-Rate Follow: " + r.sampleRateFollowing);
                         else if (outputDeviceRoot.audioCaps.directMode !== "Supported" && r.directMode)
                             parts.push("Direct Mode: " + r.directMode);
                         if (outputDeviceRoot.audioCaps.latencyControl !== "Supported" && r.latencyControl)

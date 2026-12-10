@@ -420,7 +420,7 @@ Rectangle {
                 font.pixelSize: 10
                 font.bold: true
                 color: "#FFB300"
-                text: qsTr("Warning: This workspace is currently open. Unregistering will stop playback from it and switch this session to Read-Only mode.")
+                text: qsTr("Warning: This workspace is currently open. Unregistering will stop playback from it, switch this session to Read-Only mode, and require restarting Desk32 to open another workspace.")
             }
         }
 
@@ -505,7 +505,7 @@ Rectangle {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     font.pixelSize: 9; color: "#B0BEC5"
-                    text: qsTr("Ext Mods: %1 | Save Store: %2 KB")
+                    text: qsTr("External Modifications: %1 | Save Store: %2 KB")
                           .arg(WorkspaceManager.externalModificationCount)
                           .arg(Math.round(WorkspaceManager.saveStoreTotalBytes / 1024))
                 }
@@ -706,7 +706,7 @@ Rectangle {
                                 Label {
                                     Layout.fillWidth: true; elide: Text.ElideMiddle
                                     font.pixelSize: 10; font.bold: true; color: "#E0E6ED"
-                                    text: modelData.relativePath + (modelData.externallyModified ? " [!EXT]" : "")
+                                    text: modelData.relativePath + (modelData.externallyModified ? " [EXT MOD]" : "")
                                 }
                                 Label {
                                     Layout.fillWidth: true; elide: Text.ElideRight
@@ -718,7 +718,7 @@ Rectangle {
                                 }
                             }
                             Button {
-                                text: qsTr("->Deck %1").arg(EngineController.activeDeckId)
+                                text: qsTr("Load to Deck %1").arg(EngineController.activeDeckId)
                                 font.pixelSize: 9; Layout.preferredHeight: 24
                                 onClicked: {
                                     if (!EngineController.loadWorkspaceTrack(EngineController.activeDeckId, modelData.relativePath)) {
