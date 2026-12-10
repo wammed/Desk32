@@ -172,7 +172,7 @@ Rectangle {
             Layout.fillWidth: true
             Rectangle { Layout.preferredWidth: 8; Layout.preferredHeight: 8; width: 8; height: 8; radius: 4; color: "#00E5FF" }
             Label {
-                text: qsTr("EXPORT / RENDER")
+                text: qsTr("RENDER")
                 font.bold: true
                 font.pixelSize: 12
                 font.family: "Monospace"

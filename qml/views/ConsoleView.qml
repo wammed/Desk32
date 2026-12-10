@@ -612,7 +612,7 @@ Item {
                                 return !!(srcSt && srcSt.folderActive) || !!(tgtSt && tgtSt.folderActive)
                             }
                             toolTipText: compareSwitchWillEndFolder
-                                         ? qsTr("Quick Switch Active Deck between A and B (Comparative switch also ends Folder Session)")
+                                         ? qsTr("Quick Switch Active Deck between A and B (Compare switch also ends Folder Session)")
                                          : qsTr("Quick Switch Active Deck between A and B")
                             onClicked: EngineController.quickSwitchAB()
                         }
@@ -1790,7 +1790,7 @@ Item {
                         ConsoleButton {
                             Layout.fillWidth: true
                             implicitHeight: 44
-                            text: qsTr("Listening")
+                            text: qsTr("Listening Path")
                             fontSize: 14
                             accentColor: "#00E5FF"
                             highlighted: EngineController.outputRoutingMode === 0
@@ -1823,7 +1823,7 @@ Item {
                             Layout.topMargin: 2
                             spacing: 6
                             Label {
-                                text: qsTr("EXPORT PATH")
+                                text: qsTr("RENDER PATH")
                                 font.family: "Monospace"
                                 font.pixelSize: 9
                                 font.bold: true
@@ -1836,7 +1836,7 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: 44
                             text: EngineController.isRendering
-                                  ? qsTr("Render-File (Exporting %1%)").arg(Math.round(EngineController.renderProgress * 100))
+                                  ? qsTr("Render-File (Rendering %1%)").arg(Math.round(EngineController.renderProgress * 100))
                                   : qsTr("Render-File")
                             fontSize: 14
                             accentColor: "#E8BA6B"
@@ -2764,7 +2764,7 @@ Item {
                                     ConsoleButton {
                                         Layout.fillWidth: true
                                         implicitHeight: 24
-                                        text: EngineController.geqBypassed ? qsTr("NODE OFF") : qsTr("NODE ON")
+                                        text: EngineController.geqBypassed ? qsTr("OFF") : qsTr("ON")
                                         fontSize: 9
                                         accentColor: "#32E6FF"
                                         highlighted: !EngineController.geqBypassed
@@ -2778,7 +2778,7 @@ Item {
                                     ConsoleButton {
                                         implicitWidth: 56
                                         implicitHeight: 24
-                                        text: EngineController.geqGlobalBypass ? qsTr("BYP ON") : qsTr("BYP")
+                                        text: EngineController.geqGlobalBypass ? qsTr("BYPASSED") : qsTr("BYPASS")
                                         fontSize: 8
                                         accentColor: "#F5B841"
                                         highlighted: EngineController.geqGlobalBypass
@@ -3424,7 +3424,7 @@ Item {
                                                     }
 
                                                     ConsoleButton {
-                                                        text: EngineController.peqBypassed ? qsTr("EQ OFF") : qsTr("EQ ACTIVE")
+                                                        text: EngineController.peqBypassed ? qsTr("OFF") : qsTr("ON")
                                                         implicitWidth: 112
                                                         implicitHeight: 30
                                                         fontSize: 10
@@ -5451,7 +5451,7 @@ Item {
                             qsTr("32-GEQ"),
                             qsTr("32-PEQ"),
                             qsTr("DSP"),
-                            qsTr("External Host")
+                            qsTr("External Insert")
                         ]
                         ConsoleButton {
                             text: modelData

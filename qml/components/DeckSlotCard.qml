@@ -574,7 +574,7 @@ BrushedMetalPanel {
                                                                        && !cardRoot.isActive
                                                                        && (cardRoot.folderActive || cardRoot.activeDeckFolderActive)
                     toolTipText: compareSwitchWillEndFolder
-                                 ? qsTr("Play Deck %1 (Comparative switch also ends Folder Session)").arg(cardRoot.deckId)
+                                 ? qsTr("Play Deck %1 (Compare switch also ends Folder Session)").arg(cardRoot.deckId)
                                  : qsTr("Play Deck %1").arg(cardRoot.deckId)
                     onClicked: {
                         if (EngineController.activeDeckId !== cardRoot.deckId) {

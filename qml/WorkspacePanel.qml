@@ -251,7 +251,7 @@ Rectangle {
 
     FolderDialog {
         id: registerWsFolderDialog
-        title: qsTr("Register & Open Dedicated Workspace Directory")
+        title: qsTr("Register & Open Dedicated Workspace Folder")
         onAccepted: {
             var p = wsRoot.stripFileScheme(selectedFolder)
             if (WorkspaceManager.registerAndSelectWorkspaceAtStartup(p)) {
@@ -462,7 +462,7 @@ Rectangle {
             Layout.fillWidth: true
             Rectangle { width: 8; height: 8; radius: 4; color: WorkspaceManager.hasOpenWorkspace ? "#00E676" : "#FFB300" }
             Label {
-                text: qsTr("DEDICATED WORKSPACE // v3.8.1")
+                text: qsTr("DEDICATED WORKSPACE")
                 font.bold: true; font.pixelSize: 12; font.family: "Monospace"
                 color: WorkspaceManager.hasOpenWorkspace ? "#00E676" : "#FFB300"
             }
@@ -856,7 +856,7 @@ Rectangle {
                                 Label {
                                     Layout.fillWidth: true; elide: Text.ElideRight
                                     font.pixelSize: 10; font.bold: true; color: "#E0E6ED"
-                                    text: modelData.name + (modelData.isAutoSave ? " [AutoSave]" : "")
+                                    text: modelData.name + (modelData.isAutoSave ? " [Auto-Save]" : "")
                                 }
                                 Label {
                                     Layout.fillWidth: true; elide: Text.ElideRight
@@ -865,12 +865,12 @@ Rectangle {
                                 }
                             }
                             Button {
-                                text: qsTr("Set A")
+                                text: qsTr("Diff A")
                                 font.pixelSize: 9; Layout.preferredHeight: 24
                                 onClicked: fromSaveField.text = modelData.saveId
                             }
                             Button {
-                                text: qsTr("Set B")
+                                text: qsTr("Diff B")
                                 font.pixelSize: 9; Layout.preferredHeight: 24
                                 onClicked: toSaveField.text = modelData.saveId
                             }
@@ -883,7 +883,7 @@ Rectangle {
                                     if (p.length > 0) {
                                         if (!EngineController.loadTrack(EngineController.activeDeckId, p)) {
                                             var audErr = EngineController.lastTrackLoadError()
-                                            wsRoot.setNotice(audErr && audErr.length > 0 ? audErr : qsTr("Failed to load snapshot"), "error")
+                                            wsRoot.setNotice(audErr && audErr.length > 0 ? audErr : qsTr("Failed to load save"), "error")
                                         }
                                     }
                                     else wsRoot.setNotice(WorkspaceManager.lastError(), "error")
@@ -904,10 +904,10 @@ Rectangle {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    TextField { id: fromSaveField; Layout.fillWidth: true; placeholderText: qsTr("From saveId"); font.pixelSize: 9 }
-                    TextField { id: toSaveField; Layout.fillWidth: true; placeholderText: qsTr("To saveId"); font.pixelSize: 9 }
+                    TextField { id: fromSaveField; Layout.fillWidth: true; placeholderText: qsTr("From Save ID"); font.pixelSize: 9 }
+                    TextField { id: toSaveField; Layout.fillWidth: true; placeholderText: qsTr("To Save ID"); font.pixelSize: 9 }
                     Button {
-                        text: qsTr("Diff Saves")
+                        text: qsTr("Compare Saves")
                         font.pixelSize: 9
                         onClicked: {
                             var d = WorkspaceManager.compareSavesFromUi(fromSaveField.text.trim(), toSaveField.text.trim())

@@ -242,7 +242,7 @@ ApplicationWindow {
     // Export Path Render Modal (hosts verified RenderPanel inside ScrollableModalPopup)
     ScrollableModalPopup {
         id: renderPopup
-        titleText: qsTr("OFFLINE EXPORT RENDER ENGINE")
+        titleText: qsTr("OFFLINE RENDER ENGINE")
         preferredWidth: 1600
         preferredHeight: 900
         accentColor: "#F5B841"

@@ -169,7 +169,7 @@ BrushedMetalPanel {
                     }
                     Label {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: "64 bit float"
+                        text: "64-bit float"
                         font.pixelSize: 10
                         color: "#A3B0BE"
                     }

@@ -123,7 +123,7 @@ Item {
                     totalTracks: prevTotal,
                     loadedFile: relPath
                 }
-                setNotice(qsTr("Loaded '%1' into Deck %2 — Active Folder Session (%3/%4) ended & discarded (§2.7.5).")
+                setNotice(qsTr("Loaded '%1' into Deck %2 — Active Folder Session (%3/%4) ended & discarded.")
                           .arg(relPath).arg(id).arg(prevIdx).arg(prevTotal), "warning")
             } else {
                 sessionDiscardedInfo = null
@@ -169,11 +169,11 @@ Item {
                     totalTracks: prevTotal,
                     loadedFile: displayName
                 }
-                setNotice(qsTr("Loaded snapshot '%1' into Deck %2 — Active Folder Session (%3/%4) ended & discarded (§2.7.5).")
+                setNotice(qsTr("Loaded save '%1' into Deck %2 — Active Folder Session (%3/%4) ended & discarded.")
                           .arg(displayName).arg(id).arg(prevIdx).arg(prevTotal), "warning")
             } else {
                 sessionDiscardedInfo = null
-                setNotice(qsTr("Loaded snapshot '%1' into Deck %2").arg(displayName).arg(id), "info")
+                setNotice(qsTr("Loaded save '%1' into Deck %2").arg(displayName).arg(id), "info")
             }
         } else {
             var absLoadErr = EngineController.lastTrackLoadError()
@@ -861,7 +861,7 @@ Item {
                                         text: {
                                             if (targetCtxStrip.hasDiscarded) {
                                                 var d = wsRoot.sessionDiscardedInfo
-                                                return qsTr("Deck %1 Folder Session (%2/%3) ended & discarded (§2.7.5) — Replaced by '%4'")
+                                                return qsTr("Deck %1 Folder Session (%2/%3) ended & discarded — Replaced by '%4'")
                                                        .arg(d.deckId).arg(d.trackIndex).arg(d.totalTracks).arg(d.loadedFile)
                                             }
                                             if (wsRoot.lockRejectedMsg.length > 0) return wsRoot.lockRejectedMsg
@@ -870,7 +870,7 @@ Item {
                                             }
                                             if (targetDeckPanel.tgtFolder) {
                                                 var st = targetDeckPanel.tgtSt
-                                                return qsTr("Deck %1 is running a Folder Session (%2/%3) — Loading here will end & discard that session (§2.7.5).")
+                                                return qsTr("Deck %1 is running a Folder Session (%2/%3) — Loading here will end & discard that session.")
                                                        .arg(wsRoot.targetDeckId).arg((st.folderCurrentIndex || 0) + 1).arg(st.folderTotalTracks || 0)
                                             }
                                             var curP = (targetDeckPanel.tgtSt && targetDeckPanel.tgtSt.path) ? targetDeckPanel.tgtSt.path : ""
@@ -1450,7 +1450,7 @@ Item {
                                                 text: qsTr("AUDITION")
                                                 implicitWidth: 74; implicitHeight: 28; fontSize: 9; accentColor: "#33E3FF"
                                                 enabled: wsRoot.selectedFileRel.length > 0
-                                                toolTipText: qsTr("Audition save snapshot on Deck %1").arg(wsRoot.targetDeckId)
+                                                toolTipText: qsTr("Audition save on Deck %1").arg(wsRoot.targetDeckId)
                                                 onClicked: {
                                                     var p = WorkspaceManager.prepareSavedTrackForAuditionFromUi(modelData.saveId, wsRoot.selectedFileRel)
                                                     if (p.length > 0) {
