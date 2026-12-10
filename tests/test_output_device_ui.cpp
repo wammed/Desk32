@@ -64,6 +64,7 @@ private slots:
   void testDeckLockVisibilityAndOperationRejection();
   void testFolderSessionEndUiAndDeckBorderColors();
   void testLogViewFilteredExportIgnoresDisplayLimit();
+  void testLogViewCurrentSessionFilter();
   void testQtQmlConsoleSuppressionAndLogRouting();
 
 private:
@@ -2938,6 +2939,101 @@ void TestOutputDeviceUi::testQtQmlConsoleSuppressionAndLogRouting() {
   QVERIFY(foundQmlWarn);
   QVERIFY(foundQmlErr);
   QVERIFY(foundPwStreamErr);
+}
+
+void TestOutputDeviceUi::testLogViewCurrentSessionFilter() {
+  auto &logSvc = LogService::instance();
+  const QString priorSessionTag = QStringLiteral("sess-prior-99999999");
+
+  auto priorEv = desk32::core::log::LogEvent::create(
+      desk32::core::log::LogLevel::Info, "Session", "Prior session event",
+      ("{\"v\":1,\"session_id\":\"" + priorSessionTag.toStdString() + "\"}"),
+      "SessionStart", "System", "App");
+  logSvc.postLog(priorEv);
+
+  logSvc.log(QStringLiteral("Deck"), QStringLiteral("LoadTrack"),
+             QStringLiteral("Success"),
+             QStringLiteral("Current session deck log"),
+             QStringLiteral("Deck"), QStringLiteral("A"),
+             QStringLiteral("{}"));
+  auto rtEv = desk32::core::log::LogEvent::create(
+      desk32::core::log::LogLevel::Warning, "AudioBackend",
+      "Current session realtime log", "{}", "PipeWireStream", "Device",
+      "PipeWire", 1002);
+  logSvc.postRealtimeLog(rtEv);
+  logSvc.flush();
+
+  const QUrl logViewUrl = QUrl::fromLocalFile(
+      QStringLiteral(DESK32_SOURCE_DIR "/qml/views/LogView.qml"));
+  QQmlComponent logComp(m_qmlEngine.get(), logViewUrl);
+  QVERIFY2(logComp.status() == QQmlComponent::Ready,
+           qPrintable(logComp.errorString()));
+  std::unique_ptr<QObject> logObj(logComp.create());
+  QVERIFY(logObj != nullptr);
+
+  // Default is off: prior-session event is visible
+  QCOMPARE(logObj->property("currentSessionOnly").toBool(), false);
+  bool sawPriorBeforeFilter = false;
+  for (const QVariant &v : logObj->property("rawLogs").toList()) {
+    if (v.toMap().value("message").toString() ==
+        QStringLiteral("Prior session event")) {
+      sawPriorBeforeFilter = true;
+      break;
+    }
+  }
+  QVERIFY(sawPriorBeforeFilter);
+
+  // Enable currentSessionOnly: only current running session logs are shown and exported
+  logObj->setProperty("currentSessionOnly", true);
+  QVERIFY(QMetaObject::invokeMethod(logObj.get(), "refresh"));
+
+  const qint64 expectedCurrentCount = logSvc.filteredEventCount(QVariantMap{
+      {QStringLiteral("sessionId"), logSvc.sessionId()}});
+  QVERIFY(expectedCurrentCount >= 2);
+  QCOMPARE(logObj->property("totalFilteredCount").toLongLong(),
+           expectedCurrentCount);
+
+  bool sawCurrentDeck = false;
+  bool sawCurrentRt = false;
+  for (const QVariant &v : logObj->property("rawLogs").toList()) {
+    const QVariantMap row = v.toMap();
+    const QString details = row.value("detailsJson").toString();
+    QVERIFY(!details.contains(priorSessionTag));
+    QVERIFY(details.contains(logSvc.sessionId()));
+    if (row.value("message").toString() ==
+        QStringLiteral("Current session deck log")) {
+      sawCurrentDeck = true;
+    } else if (row.value("message").toString() ==
+               QStringLiteral("Current session realtime log")) {
+      sawCurrentRt = true;
+    }
+  }
+  QVERIFY(sawCurrentDeck);
+  QVERIFY(sawCurrentRt);
+
+  QVariant summaryVar;
+  QVERIFY(QMetaObject::invokeMethod(logObj.get(), "activeFilterSummary",
+                                    Q_RETURN_ARG(QVariant, summaryVar)));
+  QVERIFY(summaryVar.toString().contains(QStringLiteral("Current Session")));
+
+  const QString outFile = m_tempDir->path() + "/logview_current_session.jsonl";
+  QVariant okVar;
+  QVERIFY(QMetaObject::invokeMethod(
+      logObj.get(), "performJsonlExport", Q_RETURN_ARG(QVariant, okVar),
+      Q_ARG(QVariant, outFile),
+      Q_ARG(QVariant, QStringLiteral("displayed"))));
+  QCOMPARE(okVar.toBool(), true);
+
+  QFile f(outFile);
+  QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+  QList<QByteArray> lines = f.readAll().split('\n');
+  lines.removeAll(QByteArray());
+  QCOMPARE(lines.size(), static_cast<int>(expectedCurrentCount));
+  for (const QByteArray &line : lines) {
+    const QJsonObject obj = QJsonDocument::fromJson(line).object();
+    QCOMPARE(obj["details"].toObject()["session_id"].toString(),
+             logSvc.sessionId());
+  }
 }
 
 QTEST_MAIN(TestOutputDeviceUi)

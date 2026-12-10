@@ -196,17 +196,25 @@ void LogService::workerLoop() {
 void LogService::processBatch() {
     auto batch = m_queue.drain();
     if (!batch.empty() && m_workerRepo) {
+        for (auto& ev : batch) {
+            if (ev.detailsJson.find("\"session_id\"") == std::string::npos) {
+                ev.detailsJson = enrichDetailsJson(QString::fromStdString(ev.detailsJson), m_sessionId);
+            }
+        }
         m_workerRepo->insertBatch(batch);
     }
 
     // Check if any audio-thread real-time logs were dropped
     size_t dropped = m_queue.resetOverflowCount();
     if (dropped > 0 && m_workerRepo) {
+        const std::string overflowJson = enrichDetailsJson(
+            QStringLiteral("{\"dropped_events\":%1}").arg(dropped),
+            m_sessionId);
         LogEvent overflowEv = LogEvent::create(
             LogLevel::Warning,
             "System",
             "Log queue dropped " + std::to_string(dropped) + " events to preserve Audio Thread real-time safety.",
-            "{\"dropped_events\":" + std::to_string(dropped) + "}",
+            overflowJson,
             "QueueOverflow",
             "Queue",
             "",

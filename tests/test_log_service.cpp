@@ -28,6 +28,7 @@ private slots:
     void testXdgStatePathJsonlFilterParityAndOrphanPurge();
     void testDateTimeFilterAndExportScope();
     void testJsonlExportTimestampLocal();
+    void testSessionIdFilteringAcrossSessionsAndRealtimeLogs();
     void cleanupTestCase();
 
 private:
@@ -871,6 +872,53 @@ void TestLogService::testJsonlExportTimestampLocal()
     QCOMPARE(service.filteredEventCount(filter), qint64(2));
 
     service.stop();
+}
+
+void TestLogService::testSessionIdFilteringAcrossSessionsAndRealtimeLogs()
+{
+    const QString dbPath = m_tempDir.path() + "/test_session_filter.db";
+
+    QString priorSessionId;
+    {
+        LogService priorSession;
+        QVERIFY(priorSession.start(dbPath));
+        priorSessionId = priorSession.sessionId();
+        priorSession.log(QStringLiteral("Session"), QStringLiteral("SessionStart"),
+                         QStringLiteral("Info"), QStringLiteral("Prior session start"),
+                         QStringLiteral("System"), QStringLiteral("App"), QStringLiteral("{}"));
+        priorSession.flush();
+        priorSession.stop();
+    }
+
+    LogService currentSession;
+    QVERIFY(currentSession.start(dbPath));
+    const QString currentSessionId = currentSession.sessionId();
+    QVERIFY(!currentSessionId.isEmpty());
+    QVERIFY(currentSessionId != priorSessionId);
+
+    currentSession.log(QStringLiteral("Session"), QStringLiteral("SessionStart"),
+                       QStringLiteral("Info"), QStringLiteral("Current session start"),
+                       QStringLiteral("System"), QStringLiteral("App"), QStringLiteral("{}"));
+    LogEvent rtEv = LogEvent::create(LogLevel::Warning, "AudioBackend",
+                                     "Current session RT message", "{}",
+                                     "PipeWireStream", "Device", "PipeWire", 1002);
+    currentSession.postRealtimeLog(rtEv);
+    currentSession.flush();
+
+    QCOMPARE(currentSession.totalEventCount(), qint64(3));
+
+    QVariantMap filter;
+    filter["sessionId"] = currentSessionId;
+    const QVariantList filtered = currentSession.fetchLogs(filter);
+    QCOMPARE(filtered.size(), 2);
+    QCOMPARE(currentSession.filteredEventCount(filter), qint64(2));
+    for (const QVariant& v : filtered) {
+        const QVariantMap row = v.toMap();
+        QVERIFY(row["message"].toString().startsWith(QStringLiteral("Current session")));
+        QVERIFY(row["detailsJson"].toString().contains(currentSessionId));
+    }
+
+    currentSession.stop();
 }
 
 void TestLogService::cleanupTestCase()

@@ -17,6 +17,7 @@ Item {
     property var selectedLog: null
     property var relatedLogs: []
     property bool playbackOnlyMode: false
+    property bool currentSessionOnly: false
     property string categoryFilter: "All"
     property string statusFilter: "All"
     property string searchFilter: ""
@@ -201,6 +202,7 @@ Item {
         var parts = []
         parts.push(categoryFilter === "All" ? qsTr("Cat: All") : qsTr("Cat: %1").arg(categoryFilter))
         if (statusFilter !== "All") parts.push(qsTr("Status: %1").arg(statusFilter))
+        if (currentSessionOnly) parts.push(qsTr("Current Session"))
         if (playbackOnlyMode) parts.push(qsTr("Playback"))
         if (activeFromUtc.length > 0 || activeToUtc.length > 0) parts.push(qsTr("Time Filtered"))
         if (searchFilter.trim().length > 0) parts.push(qsTr("Search"))
@@ -326,6 +328,7 @@ Item {
         if (includeLimit === undefined || includeLimit) {
             f.limit = limitCount
         }
+        if (currentSessionOnly) f.sessionId = LogService.sessionId()
         if (playbackOnlyMode) f.playbackHistoryOnly = true
         if (categoryFilter !== "All") f.category = categoryFilter
         if (statusFilter !== "All") f.status = statusFilter
@@ -497,6 +500,18 @@ Item {
                         accentColor: "#33E3FF"
                         onClicked: {
                             logViewRoot.playbackOnlyMode = !logViewRoot.playbackOnlyMode
+                            logViewRoot.refresh()
+                        }
+                    }
+
+                    ConsoleButton {
+                        text: qsTr("CURRENT SESSION")
+                        implicitWidth: 132; implicitHeight: 30; fontSize: 10
+                        highlighted: logViewRoot.currentSessionOnly
+                        accentColor: "#33E3FF"
+                        toolTipText: qsTr("Show only logs from the current running session (%1)").arg(LogService.sessionId())
+                        onClicked: {
+                            logViewRoot.currentSessionOnly = !logViewRoot.currentSessionOnly
                             logViewRoot.refresh()
                         }
                     }
