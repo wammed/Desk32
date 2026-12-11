@@ -20,14 +20,14 @@ Phase 6 is Desk32's quality assurance phase, conducted not as a mere implementat
 | 2026-12-04 | Safe Exit added as item 17 |
 | 2026-12-05 | Concentrated execution day. Items 17, 9, 10, 3, 4, 5, 16, 7, 2 completed. Handled en route: five LC preset bugs (item 3 suspended for fixes `64679f2` / `ad190f6`), seek landing accuracy bug (item 2 suspended for fix `01afc0e`; all 71 seeks at 0.0 ms error on re-verification), Deck Lock visibility (`0506b86`), truncated-input Render handling (fail by design decision, new code 4008, fix `f8f242d`), console noise elimination (`6303246`) |
 | 2026-12-06 | Items 6, 11, 14, 13, 15 completed. In item 15 the license ledger was refreshed to v1.2.0, qsb moved to build-time generation, and Heaptrack data removed (`2654fca`, all 7 CI jobs green). Item 1 R1 (long-duration playback) started that night |
-| 2026-12-07 | R1 finished (18.63 hours) → R2, R3, R4 executed the same day, completing item 1. Item 12 A (on-the-spot checks), B (purge tests), and C (write-failure tests) executed, **completing all Phase 6 items** |
+| 2026-12-07 | R1 finished (18.63 hours session uptime) → R2, R3, R4 executed the same day, completing item 1. Item 12 A (on-the-spot checks), B (purge tests), and C (write-failure tests) executed, **completing all Phase 6 items** |
 | 2026-12-08 | Carryover checklist closed in full (see below) |
 
 ## Results by item
 
 | # | Item | Result and key points |
 |---|---|---|
-| 1 | Long-duration playback, repeated seek, Deck switching, device switching | PASS. R1: 18.63 hours continuous playback, XRUN 0 (both reported and measured values), memory not judged as continuously growing. R2: 42 seeks, all Success. R3: 54 Deck switches, silence p99 1.11 ms (criterion 500 ms). R4: 5 round trips with SB Play! 3, pw-top ERR 0 (a momentary dropout on the first switch only, recorded as an observation) |
+| 1 | Long-duration playback, repeated seek, Deck switching, device switching | PASS. R1: 18.59 hours monitored, 18.63 hours session uptime, XRUN 0 across the entire monitored run (both reported and measured values), memory not judged as continuously growing. R2: 42 seeks, all Success. R3: 54 Deck switches, silence p99 1.11 ms (criterion 500 ms). R4: 5 round trips with SB Play! 3, pw-top ERR 0 (a momentary dropout on the first switch only, recorded as an observation) |
 | 2 | Independent operation of 4 Decks | PASS. Two issues found en route (seek landing accuracy, Deck Lock visibility), fixed and re-verified |
 | 3 | Preventing LC leakage into Render | PASS. Five LC preset bugs fixed first. Render immediately after applying LC matched the dry render exactly by sha256 |
 | 4 | Volume independence | PASS. Render PCM matched the reference exactly by sha256 under all volume/Mute/DIM conditions |
@@ -58,7 +58,7 @@ Phase 6 is Desk32's quality assurance phase, conducted not as a mere implementat
 
 ## Results in numbers
 
-- Long-duration playback 18.63 hours, XRUN 0, 223 AutoAdvance tracks
+- Long-duration playback: 18.59 hours monitored, 18.63 hours session uptime, XRUN 0 across the entire monitored run, 223 AutoAdvance tracks
 - Deck-switch silence p99 1.11 ms (criterion 500 ms)
 - Even with all DSPs in simultaneous use, BUSY p99 was at most 14.66% of the deadline
 - External Insert round-trip latency calibration matched at 2048 frames (10.67 ms @192k) throughout all items

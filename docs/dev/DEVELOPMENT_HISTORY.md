@@ -6,7 +6,7 @@ The development history of Desk32 (a studio-console-style Hi-Fi player for Linux
 
 - The version numbers (0.1.0 and later) are milestone numbers assigned retrospectively for this document; they are not releases or Git tags from the time. Desk32 is distributed as source code only, with no binary distribution.
 - They are a separate axis from the specification versions (v3.7 → v3.8.x → v4.0).
-- Dates are JST. Commit hashes are abbreviated. The current HEAD is `7028fd0` (2026-12-10), with 215 commits in total.
+- Dates are JST. Commit hashes are abbreviated. The HEAD at the final implementation check (2026-12-10) was `7028fd0`, with 215 commits in total at that point. Commits after the addition of these development records are not included in this history.
 - Related documents: [Phase 6 Verification Record](PHASE6_VERIFICATION.md), [Completion Criteria Matrix (35 items)](COMPLETION_CRITERIA.md)
 
 ## 0.1.0 — Conception and core implementation (2026-11-02 – 11-08)

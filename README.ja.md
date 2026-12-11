@@ -151,6 +151,8 @@ context.properties = {
 
 ## ドキュメント
 
+- [機能一覧](docs/FEATURES.ja.md) — 実装済み機能の一覧
+- [操作マニュアル](docs/MANUAL.ja.md) — 主要操作（ワークスペース／Render／プリセット／Safe Exit／Log Tab）の説明
 - [サードパーティライセンス](THIRD-PARTY-LICENSES.ja.md) — 全依存ライブラリと同梱素材のライセンス台帳
 - [IP コンプライアンス](docs/IP_COMPLIANCE.ja.md) — ロゴ・アイコン素材の出所と条件
 - [既知の問題 — 詳細](docs/KNOWN_ISSUES.ja.md) — 上記の要約のもとになった調査記録

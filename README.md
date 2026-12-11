@@ -153,6 +153,8 @@ Notes:
 
 ## Documents
 
+- [Features](docs/FEATURES.md) — list of implemented features
+- [User manual](docs/MANUAL.md) — main operations: workspace, Render, presets, Safe Exit, Log Tab
 - [Third-party licenses](THIRD-PARTY-LICENSES.md) — license ledger for all dependencies and bundled assets
 - [IP compliance notes](docs/IP_COMPLIANCE.md) — provenance and terms for the logo and icon assets
 - [Known issues — details](docs/KNOWN_ISSUES.md) — full investigation notes behind the summaries above
