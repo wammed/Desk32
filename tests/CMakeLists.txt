@@ -584,6 +584,7 @@ qt_add_resources(test_output_device_ui "desk32_ui_resources"
     FILES
         "${CMAKE_SOURCE_DIR}/images/Desk32-Banner.jpeg"
         "${CMAKE_SOURCE_DIR}/images/Desk32-Icon.svg"
+        "${CMAKE_SOURCE_DIR}/images/Desk32-Blur.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/brushed_metal_tile.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/fader_cap_console.png"
         "${CMAKE_SOURCE_DIR}/resources/ui/fader_cap_shadow.png"

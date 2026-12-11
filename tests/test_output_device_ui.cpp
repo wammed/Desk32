@@ -1,4 +1,5 @@
 #include <QColor>
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
@@ -2851,6 +2852,7 @@ void TestOutputDeviceUi::testQtQmlConsoleSuppressionAndLogRouting() {
   if (qEnvironmentVariableIsSet("DESK32_DEBUG_LOG")) {
     QSKIP("DESK32_DEBUG_LOG is set in environment");
   }
+  QVERIFY(m_qmlEngine != nullptr);
 
   int pipeFds[2]{-1, -1};
   QCOMPARE(::pipe(pipeFds), 0);
@@ -2868,8 +2870,7 @@ void TestOutputDeviceUi::testQtQmlConsoleSuppressionAndLogRouting() {
     qInfo("suppressed info chatter %d", 2);
     qWarning("captured qt warning marker 7711");
 
-    QQmlEngine qmlEng;
-    QQmlComponent comp(&qmlEng);
+    QQmlComponent comp(m_qmlEngine.get());
     comp.setData(
         "import QtQuick 2.15\n"
         "QtObject {\n"
@@ -2884,9 +2885,8 @@ void TestOutputDeviceUi::testQtQmlConsoleSuppressionAndLogRouting() {
     std::unique_ptr<QObject> obj(comp.create());
     QVERIFY(obj != nullptr);
 
-    // Also verify PipeWire stream error callback produces zero stderr and routes to LogService
-    EngineController &ctrl = EngineController::instance();
-    ctrl.initialize(true);
+    // Also verify PipeWire stream error callback (installed by initTestCase's EngineController::initialize)
+    // produces zero stderr and routes to LogService without re-spawning worker threads.
     auto tmpPw = std::make_unique<desk32::engine::backend::PipeWireAudioOutput>();
     desk32::engine::backend::PipeWireAudioOutput::onStreamStateChanged(
         tmpPw.get(), 1 /*Connecting*/, -1 /*PW_STREAM_STATE_ERROR*/,
@@ -3180,10 +3180,42 @@ void TestOutputDeviceUi::testDarkPaletteAppliedToQuickDialogs() {
 
   QVERIFY(QMetaObject::invokeMethod(winObj.get(), "closeDialogs"));
 
+  auto hasVisiblePopupWindow = [&]() {
+    for (QWindow *w : qGuiApp->topLevelWindows()) {
+      if (w && w != winObj.get() && w->isVisible()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  QElapsedTimer closeTimer;
+  closeTimer.start();
+  while (hasVisiblePopupWindow() && closeTimer.elapsed() < 2000) {
+    QCoreApplication::processEvents();
+    QTest::qWait(10);
+  }
+  if (hasVisiblePopupWindow()) {
+    qWarning() << "Timed out waiting for FileDialog popup window to hide; topLevelWindows:"
+               << qGuiApp->topLevelWindows().size();
+  }
+
   // Also verify Main.qml compiles cleanly with dark palette properties
   QQmlComponent mainComp(m_qmlEngine.get(),
                          QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml")));
   QVERIFY2(mainComp.isReady(), qPrintable(mainComp.errorString()));
+
+  winObj.reset();
+  QElapsedTimer destroyTimer;
+  destroyTimer.start();
+  while (!qGuiApp->topLevelWindows().isEmpty() && destroyTimer.elapsed() < 2000) {
+    QCoreApplication::processEvents();
+    QTest::qWait(10);
+  }
+  if (!qGuiApp->topLevelWindows().isEmpty()) {
+    qWarning() << "Timed out waiting for test windows to be destroyed; remaining topLevelWindows:"
+               << qGuiApp->topLevelWindows().size();
+  }
+  QCoreApplication::processEvents();
   qGuiApp->setPalette(origPal);
 }
 
