@@ -163,6 +163,8 @@ Notes:
 
 Desk32 is a personal hobby project developed through "vibe coding": the design, implementation, and verification were worked out in ongoing consultation with AI assistants — Google Gemini, Meta Muse, and OpenAI ChatGPT — iterating on code and measurements together. Decisions, final checks, and real-hardware validation are the author's own; the AI tools were the collaborators for drafting specifications, writing and reviewing code, and analyzing test results.
 
+For those interested, the development records — development history, Phase 6 verification record, and completion criteria matrix — are kept in [`docs/dev/`](docs/dev/).
+
 ---
 
 ## License

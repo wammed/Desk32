@@ -161,6 +161,8 @@ context.properties = {
 
 Desk32 は、AI（Google Gemini、Meta Muse、OpenAI ChatGPT）と相談しながら設計・実装・検証を重ねた、いわゆる "vibe coding" による個人の趣味プロジェクトです。仕様の検討、コードの作成とレビュー、テスト結果の分析を AI と共同で進め、最終的な決定と実機での検証は作者自身が行っています。
 
+興味のある方向けに、開発履歴・Phase 6 検証記録・完成条件対応表を [`docs/dev/`](docs/dev/) に置いています。
+
 ---
 
 ## ライセンス
