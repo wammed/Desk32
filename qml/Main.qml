@@ -22,6 +22,28 @@ ApplicationWindow {
     title: qsTr("Desk32 — Mastering & Reference Studio Console")
     color: "#07090c"
 
+    // Dark palette for QtQuick.Dialogs fallback FileDialog/FolderDialog & standard Controls
+    palette.window: "#10141B"
+    palette.windowText: "#DCE6F0"
+    palette.base: "#090C11"
+    palette.alternateBase: "#131820"
+    palette.text: "#DCE6F0"
+    palette.button: "#222A36"
+    palette.buttonText: "#E4EDF5"
+    palette.brightText: "#FFFFFF"
+    palette.light: "#171D26"
+    palette.midlight: "#2A3444"
+    palette.mid: "#323E50"
+    palette.dark: "#586A80"
+    palette.shadow: "#05070B"
+    palette.highlight: "#00B8D4"
+    palette.highlightedText: "#FFFFFF"
+    palette.placeholderText: "#6C7E91"
+    palette.disabled.windowText: "#5E6D7E"
+    palette.disabled.text: "#5E6D7E"
+    palette.disabled.buttonText: "#5E6D7E"
+    palette.disabled.button: "#191F29"
+
     // Active top-level view: "console" | "workspace" | "log" | "settings" (CLI --view= support for verification)
     property string activeViewId: {
         var args = Qt.application.arguments

@@ -1,3 +1,4 @@
+#include "core/ConsoleTheme.hpp"
 #include "core/EngineController.hpp"
 #include "core/LanguageManager.hpp"
 #include "core/SettingsManager.hpp"
@@ -192,6 +193,7 @@ int main(int argc, char *argv[]) {
   }
 
   QQuickStyle::setStyle("Basic");
+  desk32::core::applyDarkConsoleTheme(app);
 
   QQmlApplicationEngine engine;
 

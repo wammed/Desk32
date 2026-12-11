@@ -9,7 +9,9 @@
 #include <QProcess>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -19,6 +21,7 @@
 #include <QVariantMap>
 #include <unistd.h>
 
+#include "core/ConsoleTheme.hpp"
 #include "core/EngineController.hpp"
 #include "core/LanguageManager.hpp"
 #include "core/SettingsManager.hpp"
@@ -65,6 +68,7 @@ private slots:
   void testFolderSessionEndUiAndDeckBorderColors();
   void testLogViewFilteredExportIgnoresDisplayLimit();
   void testLogViewCurrentSessionFilter();
+  void testDarkPaletteAppliedToQuickDialogs();
   void testQtQmlConsoleSuppressionAndLogRouting();
 
 private:
@@ -3034,6 +3038,153 @@ void TestOutputDeviceUi::testLogViewCurrentSessionFilter() {
     QCOMPARE(obj["details"].toObject()["session_id"].toString(),
              logSvc.sessionId());
   }
+}
+
+void TestOutputDeviceUi::testDarkPaletteAppliedToQuickDialogs() {
+  const QPalette origPal = qGuiApp->palette();
+  desk32::core::applyDarkConsoleTheme(*qGuiApp);
+
+  QQmlComponent winComp(m_qmlEngine.get());
+  winComp.setData(
+      "import QtQuick\n"
+      "import QtQuick.Controls\n"
+      "import QtQuick.Dialogs\n"
+      "ApplicationWindow {\n"
+      "  width: 900; height: 700; visible: true\n"
+      "  palette.window: '#10141B'\n"
+      "  palette.windowText: '#DCE6F0'\n"
+      "  palette.base: '#090C11'\n"
+      "  palette.alternateBase: '#131820'\n"
+      "  palette.text: '#DCE6F0'\n"
+      "  palette.button: '#222A36'\n"
+      "  palette.buttonText: '#E4EDF5'\n"
+      "  palette.brightText: '#FFFFFF'\n"
+      "  palette.light: '#171D26'\n"
+      "  palette.midlight: '#2A3444'\n"
+      "  palette.mid: '#323E50'\n"
+      "  palette.dark: '#586A80'\n"
+      "  palette.shadow: '#05070B'\n"
+      "  palette.highlight: '#00B8D4'\n"
+      "  palette.highlightedText: '#FFFFFF'\n"
+      "  palette.placeholderText: '#6C7E91'\n"
+      "  FileDialog { id: fd; popupType: Popup.Item }\n"
+      "  FolderDialog { id: fld; popupType: Popup.Item }\n"
+      "  FileDialog { id: fdDefault }\n"
+      "  function openFileDlg() { fd.open() }\n"
+      "  function openFolderDlg() { fld.open() }\n"
+      "  function openDefaultFileDlg() { fdDefault.open() }\n"
+      "  function closeDialogs() { fd.close(); fld.close(); fdDefault.close() }\n"
+      "  function overlayBgColor(typeName) {\n"
+      "    var overlay = Overlay.overlay\n"
+      "    if (!overlay) return ''\n"
+      "    for (var i = 0; i < overlay.children.length; ++i) {\n"
+      "      var c = overlay.children[i]\n"
+      "      if (c && c.visible && c.background && c.background.color !== undefined) {\n"
+      "        return c.background.color.toString()\n"
+      "      }\n"
+      "    }\n"
+      "    return ''\n"
+      "  }\n"
+      "}\n",
+      QUrl(QStringLiteral("qrc:/test_dark_dialogs.qml")));
+  QVERIFY2(winComp.isReady(), qPrintable(winComp.errorString()));
+  std::unique_ptr<QObject> winObj(winComp.create());
+  QVERIFY(winObj != nullptr);
+
+  QVERIFY(QMetaObject::invokeMethod(winObj.get(), "openFileDlg"));
+  QTest::qWait(50);
+
+  const QColor fileBg = QColor([&]() {
+    QVariant v;
+    QMetaObject::invokeMethod(winObj.get(), "overlayBgColor",
+                              Q_RETURN_ARG(QVariant, v),
+                              Q_ARG(QVariant, QStringLiteral("file")));
+    return v.toString();
+  }());
+  qInfo() << "FileDialog(Popup.Item) background color:" << fileBg.name()
+          << "topLevelWindows:" << qGuiApp->topLevelWindows().size();
+  QVERIFY2(fileBg.isValid(), "No visible FileDialog overlay found");
+  QVERIFY2(fileBg.lightnessF() < 0.25,
+           qPrintable(QString("Expected dark FileDialog bg, got %1").arg(fileBg.name())));
+
+  QVERIFY(QMetaObject::invokeMethod(winObj.get(), "closeDialogs"));
+  QTest::qWait(20);
+
+  QVERIFY(QMetaObject::invokeMethod(winObj.get(), "openFolderDlg"));
+  QTest::qWait(50);
+  const QColor folderBg = QColor([&]() {
+    QVariant v;
+    QMetaObject::invokeMethod(winObj.get(), "overlayBgColor",
+                              Q_RETURN_ARG(QVariant, v),
+                              Q_ARG(QVariant, QStringLiteral("folder")));
+    return v.toString();
+  }());
+  qInfo() << "FolderDialog(Popup.Item) background color:" << folderBg.name();
+  QVERIFY2(folderBg.isValid(), "No visible FolderDialog overlay found");
+  QVERIFY2(folderBg.lightnessF() < 0.25,
+           qPrintable(QString("Expected dark FolderDialog bg, got %1").arg(folderBg.name())));
+
+  QVERIFY(QMetaObject::invokeMethod(winObj.get(), "closeDialogs"));
+  QTest::qWait(20);
+
+  QVERIFY(QMetaObject::invokeMethod(winObj.get(), "openDefaultFileDlg"));
+  QTest::qWait(50);
+  QColor defaultPopupBg;
+  QColor defaultPopupHeaderBg;
+  QColor defaultPopupFooterBg;
+  QColor defaultPopupText;
+  for (QWindow *w : qGuiApp->topLevelWindows()) {
+    if (!w || !w->isVisible() || w == winObj.get()) continue;
+    if (auto *qw = qobject_cast<QQuickWindow *>(w)) {
+      std::function<void(QQuickItem *)> inspectWin = [&](QQuickItem *it) {
+        if (!it) return;
+        if (QObject *bgObj = it->property("background").value<QObject *>()) {
+          const QVariant col = bgObj->property("color");
+          if (col.isValid() && !defaultPopupBg.isValid()) {
+            defaultPopupBg = col.value<QColor>();
+            defaultPopupText = it->property("palette").value<QPalette>().color(QPalette::Text);
+          }
+        }
+        if (QObject *hdrObj = it->property("header").value<QObject *>()) {
+          if (QObject *hbg = hdrObj->property("background").value<QObject *>()) {
+            const QVariant col = hbg->property("color");
+            if (col.isValid()) defaultPopupHeaderBg = col.value<QColor>();
+          } else {
+            const QVariant col = hdrObj->property("color");
+            if (col.isValid()) defaultPopupHeaderBg = col.value<QColor>();
+          }
+        }
+        if (QObject *ftrObj = it->property("footer").value<QObject *>()) {
+          const QVariant col = ftrObj->property("color");
+          if (col.isValid()) defaultPopupFooterBg = col.value<QColor>();
+        }
+        for (QQuickItem *ch : it->childItems()) {
+          inspectWin(ch);
+        }
+      };
+      inspectWin(qw->contentItem());
+    }
+  }
+  qInfo() << "Default FileDialog topLevelWindows:" << qGuiApp->topLevelWindows().size()
+          << "popupBg:" << defaultPopupBg.name()
+          << "headerBg:" << defaultPopupHeaderBg.name()
+          << "footerBg:" << defaultPopupFooterBg.name()
+          << "textFg:" << defaultPopupText.name();
+  QVERIFY2(defaultPopupBg.isValid() && defaultPopupBg.lightnessF() < 0.25,
+           qPrintable(QString("Expected dark popup FileDialog bg, got %1").arg(defaultPopupBg.name())));
+  QVERIFY2(defaultPopupHeaderBg.isValid() && defaultPopupHeaderBg.lightnessF() < 0.25,
+           qPrintable(QString("Expected dark popup FileDialog header, got %1").arg(defaultPopupHeaderBg.name())));
+  QVERIFY2(defaultPopupFooterBg.isValid() && defaultPopupFooterBg.lightnessF() < 0.25,
+           qPrintable(QString("Expected dark popup FileDialog footer, got %1").arg(defaultPopupFooterBg.name())));
+  QVERIFY(defaultPopupText.isValid() && defaultPopupText.lightnessF() > 0.7);
+
+  QVERIFY(QMetaObject::invokeMethod(winObj.get(), "closeDialogs"));
+
+  // Also verify Main.qml compiles cleanly with dark palette properties
+  QQmlComponent mainComp(m_qmlEngine.get(),
+                         QUrl::fromLocalFile(QStringLiteral(DESK32_SOURCE_DIR "/qml/Main.qml")));
+  QVERIFY2(mainComp.isReady(), qPrintable(mainComp.errorString()));
+  qGuiApp->setPalette(origPal);
 }
 
 QTEST_MAIN(TestOutputDeviceUi)
