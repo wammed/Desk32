@@ -151,6 +151,8 @@ context.properties = {
 
 ## ドキュメント
 
+- [機能一覧](docs/FEATURES.ja.md) — 実装済み機能の一覧
+- [操作マニュアル](docs/MANUAL.ja.md) — 主要操作（ワークスペース／Render／プリセット／Safe Exit／Log Tab）の説明
 - [サードパーティライセンス](THIRD-PARTY-LICENSES.ja.md) — 全依存ライブラリと同梱素材のライセンス台帳
 - [IP コンプライアンス](docs/IP_COMPLIANCE.ja.md) — ロゴ・アイコン素材の出所と条件
 - [既知の問題 — 詳細](docs/KNOWN_ISSUES.ja.md) — 上記の要約のもとになった調査記録
@@ -160,6 +162,8 @@ context.properties = {
 ## 開発について
 
 Desk32 は、AI（Google Gemini、Meta Muse、OpenAI ChatGPT）と相談しながら設計・実装・検証を重ねた、いわゆる "vibe coding" による個人の趣味プロジェクトです。仕様の検討、コードの作成とレビュー、テスト結果の分析を AI と共同で進め、最終的な決定と実機での検証は作者自身が行っています。
+
+興味のある方向けに、開発履歴・Phase 6 検証記録・完成条件対応表を [`docs/dev/`](docs/dev/) に置いています。
 
 ---
 

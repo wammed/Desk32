@@ -153,6 +153,8 @@ Notes:
 
 ## Documents
 
+- [Features](docs/FEATURES.md) — list of implemented features
+- [User manual](docs/MANUAL.md) — main operations: workspace, Render, presets, Safe Exit, Log Tab
 - [Third-party licenses](THIRD-PARTY-LICENSES.md) — license ledger for all dependencies and bundled assets
 - [IP compliance notes](docs/IP_COMPLIANCE.md) — provenance and terms for the logo and icon assets
 - [Known issues — details](docs/KNOWN_ISSUES.md) — full investigation notes behind the summaries above
@@ -162,6 +164,8 @@ Notes:
 ## Development
 
 Desk32 is a personal hobby project developed through "vibe coding": the design, implementation, and verification were worked out in ongoing consultation with AI assistants — Google Gemini, Meta Muse, and OpenAI ChatGPT — iterating on code and measurements together. Decisions, final checks, and real-hardware validation are the author's own; the AI tools were the collaborators for drafting specifications, writing and reviewing code, and analyzing test results.
+
+For those interested, the development records — development history, Phase 6 verification record, and completion criteria matrix — are kept in [`docs/dev/`](docs/dev/).
 
 ---
 
