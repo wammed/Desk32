@@ -14,7 +14,8 @@ Desk32 は DJ ツールではありません。ビートシンク、クロスフ
 
 ![Desk32 メインコンソール — PEQ](images/screenshot-peq.png)
 
-デモ動画
+## デモ動画
+
 動画内の音声はすべて FFmpeg で生成した合成デモ音源です
 （docs/gen_5_demos.fish 参照）。第三者の録音物は使っていません。
 Deck切り替えとフォルダセッション — 4つの Reference Deck 間の通常／比較切り替えと、
