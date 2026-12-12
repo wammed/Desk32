@@ -6,7 +6,7 @@ The development history of Desk32 (a studio-console-style Hi-Fi player for Linux
 
 - The version numbers (0.1.0 and later) are milestone numbers assigned retrospectively for this document; they are not releases or Git tags from the time. Desk32 is distributed as source code only, with no binary distribution.
 - They are a separate axis from the specification versions (v3.7 → v3.8.x → v4.0).
-- Dates are JST. Commit hashes are abbreviated. The HEAD at the final implementation check (2026-12-10) was `7028fd0`, with 215 commits in total at that point. Commits after the addition of these development records are not included in this history.
+- Dates are JST. Commit hashes are abbreviated. The HEAD at the final implementation check (2026-12-12) is `d35d1cd`.
 - Related documents: [Phase 6 Verification Record](PHASE6_VERIFICATION.md), [Completion Criteria Matrix (35 items)](COMPLETION_CRITERIA.md)
 
 ## 0.1.0 — Conception and core implementation (2026-11-02 – 11-08)
@@ -158,7 +158,25 @@ Phase 6 is a 17-item quality assurance phase, conducted not as a mere implementa
 - External Insert checking verified on real hardware: 5 connect/reconnect attempts under mismatch conditions all rejected with no anomaly accumulation; under matched conditions, connection and calibration (2048 frames) were normal.
 - The [Completion Criteria Matrix (35 items)](COMPLETION_CRITERIA.md) was finalized and all unresolved items cleared: #22 verified by the credential audit, #10 closed by decision, #13 not applicable, #35 (save/rollback) re-run with per-item records, all 16 items PASS.
 
-## Current state (as of 2026-12-10)
+## 0.9.0 — Public documentation completed and pop-noise final polish (2026-12-11 to 12-12)
 
-- All unresolved items among the 35 completion criteria are cleared. Phase 6 quality assurance is complete, and the specification and implementation plan are canonical at v4.0.
-- Remaining work is only the README demo video (in preparation) and expansion of public documentation such as FEATURES and the manual (deferred).
+### Implementation and decisions
+
+- The three development-record documents (development history, Phase 6 verification record, completion criteria matrix), EN/JA, were published under `docs/dev/`, with only a discreet link from the README for those interested (`f60a046` / `3589760`). FEATURES and MANUAL (EN/JA) were also published under `docs/` after real-hardware confirmation (including the explicit note that drag & drop onto Decks is not supported) (`02eff27`). Five external-review findings were addressed (stale HEAD notation, distinguishing monitoring time from session uptime in the long-run test, error-code wording, the #35 breakdown, and the #30 evidence), and #30's reservation was cleared by additional real-hardware checks (subfolder exclusion, re-enumeration on restart, stop on next-track move) (`ffd016a`).
+- A dark console theme was applied to file/folder dialogs so they match the main UI (`f477629`).
+- Three demo videos were added to the README (deck switching and Folder Session / External Insert / DSP, presets, and Render). All audio is synthesized demo material, and the videos are embedded as GitHub attachments rather than binaries in the repository.
+
+### Bug fixes
+
+- Fixed the silent exit of `test_output_device_ui` under TSan CI (`d768cb9`). The root cause: starting a new thread inside a stderr-redirection region let glibc reuse a `pthread_t`, TSan aborted with CHECK failed, and the error output was swallowed by an unread pipe, appearing silent. All CI jobs success, TSan 27/27.
+- Pop-noise final polish (`39acf08`): recording-based quantification on real hardware showed the deck-switch artifact was not a hard cut but a roughly 10 ms silence dip, while PEQ/Reverb bypass still had hard cuts. Deck transitions became a 10 ms equal-power overlapping crossfade, DSP bypass was unified to raised-cosine fades with residual-state clearing, and transport actions (Play/Pause/Stop/Seek/track change) gained a 6 ms declick. All items PASS on real-hardware re-measurement.
+- Eliminated residual steps on External Insert bypass and Global DSP Bypass disengage (`421fe07`): 192 kHz reproduction tests identified that the UI thread was rewriting the shared bridge directly, breaking RT block boundaries, and that Send/Return appearance fades were missing. On real-hardware re-measurement, steps on Dry engage and Global Bypass disengage fell to or below material level.
+
+### Verification
+
+- Each fix passed the full Release/TSan CTest suite (27/27) and was numerically confirmed on real hardware by cross-checking pw-record recordings against the Log. Where a criterion was stricter than the material's own variation, control measurements (the same metric at unrelated times) were used to separate the two.
+
+## Current state (as of 2026-12-12)
+
+- All unresolved items among the 35 completion criteria are cleared. Phase 6 quality assurance is complete, and the specification and implementation plan are canonical at v4.0. Public documentation (README, KNOWN_ISSUES, FEATURES, MANUAL, development records, demo videos) is complete.
+- Development is closed for now and the application enters real-world use. Issues found in operation will be addressed as they arise.
