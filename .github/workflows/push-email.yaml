@@ -19,7 +19,7 @@ jobs:
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
 
-          from: "Desk32 GitHub Notification <${{ secrets.MAIL_USERNAME }}>"
+          from: ${{ secrets.MAIL_USERNAME }}
           to: ${{ secrets.MAIL_USERNAME }}
 
           subject: "[${{ github.repository }}] push to ${{ github.ref_name }} by ${{ github.actor }}"
