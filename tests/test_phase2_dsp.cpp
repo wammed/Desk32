@@ -28,6 +28,7 @@
 #include "engine/memory/EpochReclaimer.hpp"
 #include "engine/pipeline/AudioPipeline.hpp"
 #include "engine/pipeline/BuiltInDspNodes.hpp"
+#include "engine/insert/BufferedInsertTransport.hpp"
 
 using namespace desk32::engine::dsp;
 using namespace desk32::engine::pipeline;
@@ -264,6 +265,7 @@ private slots:
   void testBitPerfectReportJsonExport();
   void testSwitchDeckAudioTransitionLogging();
   void testMasterPeQListeningReverbGeqBypassDeclick();
+  void testGlobalBypassDisengage192kNoPop();
   void cleanupTestCase();
 
 private:
@@ -5226,6 +5228,183 @@ void TestPhase2Dsp::testMasterPeQListeningReverbGeqBypassDeclick() {
       QVERIFY2(stepUnbypass <= 0.02,
                qPrintable(QString("Reverb unbypass mode=%1 sr=%2 step=%3").arg(int(mode)).arg(sr).arg(stepUnbypass)));
     }
+  }
+}
+
+void TestPhase2Dsp::testGlobalBypassDisengage192kNoPop() {
+  using namespace desk32::engine::insert;
+
+  class LiveRingLoopbackTransport final : public BufferedInsertTransport {
+  public:
+    LiveRingLoopbackTransport(size_t initialLatencyFrames, double wetGain)
+        : m_initialLatencyFrames(initialLatencyFrames), m_wetGain(wetGain) {}
+
+    bool configureAndConnect(const ExternalPortInfo &target,
+                             double engineSampleRate,
+                             size_t engineBufferSize) override {
+      resetCommonTransportState(target, engineSampleRate, engineBufferSize);
+      m_simulationMode.store(false, std::memory_order_release);
+      m_resolvedTargetPorts.store(4, std::memory_order_release);
+      m_activeLinksCreated.store(4, std::memory_order_release);
+      m_negotiatedSendRate.store(static_cast<uint32_t>(engineSampleRate),
+                                 std::memory_order_release);
+      m_negotiatedReturnRate.store(static_cast<uint32_t>(engineSampleRate),
+                                   std::memory_order_release);
+      m_negotiatedQuantum.store(static_cast<uint32_t>(engineBufferSize),
+                                std::memory_order_release);
+
+      const size_t sendPrime = std::min(engineBufferSize, m_initialLatencyFrames);
+      const size_t retPrime = m_initialLatencyFrames - sendPrime;
+      if (sendPrime > 0) {
+        std::vector<double> zeros(sendPrime, 0.0);
+        m_sendRing.writePlanar(zeros.data(), zeros.data(), sendPrime);
+      }
+      if (retPrime > 0) {
+        std::vector<double> zeros(retPrime, 0.0);
+        m_returnRing.writePlanar(zeros.data(), zeros.data(), retPrime);
+      }
+      m_connected.store(true, std::memory_order_release);
+      return true;
+    }
+
+    void disconnect() override {
+      m_connected.store(false, std::memory_order_release);
+    }
+
+    void runTransportCycle(size_t quantum) {
+      const size_t n = std::min(quantum, m_pwSendTmpL.size());
+      const size_t read =
+          m_sendRing.readPlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), n);
+      if (read < n) {
+        std::fill_n(m_pwSendTmpL.data() + read, n - read, 0.0);
+        std::fill_n(m_pwSendTmpR.data() + read, n - read, 0.0);
+      }
+      for (size_t i = 0; i < n; ++i) {
+        m_pwSendTmpL[i] *= m_wetGain;
+        m_pwSendTmpR[i] *= m_wetGain;
+      }
+      writeReturnBlockFromTransport(m_pwSendTmpL.data(), m_pwSendTmpR.data(), n);
+    }
+
+  private:
+    size_t m_initialLatencyFrames{1024};
+    double m_wetGain{0.5};
+  };
+
+  constexpr double kSr = 192000.0;
+  constexpr size_t kQuantum = 1024;
+  constexpr double kFreq = 200.0;
+  constexpr double kAmp = 0.6;
+
+  for (const size_t pdcDelay : {size_t{0}, size_t{3072}}) {
+    AudioChain chain("FullMasterChain192k", ChainPurpose::MasteringChain);
+
+    auto peq = std::make_shared<ParametricEqNode>("Master PEQ");
+    auto geq = std::make_shared<GraphicEqNode>("Graphic EQ");
+    auto filter = std::make_shared<HighLowPassNode>("HPF / LPF");
+    auto comp = std::make_shared<CompressorNode>("Compressor");
+    auto insert = std::make_shared<ExternalInsertNode>("External Insert");
+    auto rev = std::make_shared<ReverbNode>("Reverb");
+    auto lim = std::make_shared<PeakLimiterNode>("Peak Limiter");
+
+    rev->setBypassBehavior(BypassBehavior::TailPreserving);
+
+    chain.appendNode(peq);
+    chain.appendNode(geq);
+    chain.appendNode(filter);
+    chain.appendNode(comp);
+    chain.appendNode(insert);
+    chain.appendNode(rev);
+    chain.appendNode(lim);
+    chain.configure(kSr);
+
+    // Configure non-trivial DSP settings on all nodes
+    DspParameterMailbox mailbox;
+    mailbox.setSampleRate(kSr);
+    mailbox.setPeqBand(0, 0, 100.0f, 6.0f, 1.414f, 0, true);
+    mailbox.setPeqBand(0, 1, 100.0f, 6.0f, 1.414f, 0, true);
+    std::array<float, 32> geqGains{};
+    geqGains[12] = 6.0f; // 250 Hz
+    mailbox.setAllGeqBandGains(geqGains);
+    mailbox.setFilterParams(80.0f, 12000.0f, 0, 0, true, true);
+    ContinuousDspParameters params{};
+    QVERIFY(mailbox.fetchUpdates(params));
+    peq->applyCoefficients(params.peqLeftCoefficients, params.peqRightCoefficients,
+                           params.peqLeftEnabled, params.peqRightEnabled, 0);
+    geq->applyAllCoefficients(params.geqCoefficients, 0);
+    filter->applyCoefficients(params.filterCoefficients, 0);
+
+    comp->prepareInstance(kSr, -18.0, 4.0, 10.0, 100.0, 4.0, 4.0, true);
+    rev->prepareInstance(kSr, 0.85, 0.25, 0.45, 0.0, true, true, 5.0, 0.0);
+    lim->prepareInstance(kSr, -3.0, 50.0, 1.0, true);
+
+    auto transport = std::make_shared<LiveRingLoopbackTransport>(1024, 0.5);
+    insert->bridge().setTransport(transport);
+    insert->bridge().setRequireLiveTransport(true);
+    ExternalPortInfo portCfg{"Carla192k", "c:in1", "c:in2", "c:out1", "c:out2",
+                             kSr, kQuantum, 0};
+    QVERIFY(insert->bridge().configure(portCfg, kSr, kQuantum));
+    insert->setDelayCompensationFrames(pdcDelay);
+    insert->setBypassed(false);
+
+    std::vector<double> bufL(kQuantum), bufR(kQuantum);
+    size_t sampleIdx = 0;
+    auto genSine = [&]() {
+      for (size_t i = 0; i < kQuantum; ++i) {
+        const double s = kAmp * std::sin(2.0 * M_PI * kFreq * static_cast<double>(sampleIdx + i) / kSr);
+        bufL[i] = s;
+        bufR[i] = s;
+      }
+      sampleIdx += kQuantum;
+    };
+
+    // Warm up full chain past external insert round-trip + PDC + reverb buildup
+    for (int b = 0; b < 16; ++b) {
+      genSine();
+      chain.process(bufL.data(), bufR.data(), kQuantum);
+      transport->runTransportCycle(kQuantum);
+    }
+
+    double prev = bufL.back();
+    double maxEngageStep = 0.0;
+    double maxDisengageStep = 0.0;
+
+    for (int cycle = 0; cycle < 3; ++cycle) {
+      chain.setBypassed(true);
+      for (int b = 0; b < 12; ++b) {
+        genSine();
+        chain.process(bufL.data(), bufR.data(), kQuantum);
+        transport->runTransportCycle(kQuantum);
+        for (double v : bufL) {
+          maxEngageStep = std::max(maxEngageStep, std::abs(v - prev));
+          prev = v;
+        }
+        // Toggle an individual node during cycle 1 while Global Bypass is ON
+        if (cycle == 1 && b == 4) {
+          peq->setBypassed(true);
+        } else if (cycle == 1 && b == 8) {
+          peq->setBypassed(false);
+        }
+      }
+
+      chain.setBypassed(false);
+      for (int b = 0; b < 24; ++b) {
+        genSine();
+        chain.process(bufL.data(), bufR.data(), kQuantum);
+        transport->runTransportCycle(kQuantum);
+        for (double v : bufL) {
+          maxDisengageStep = std::max(maxDisengageStep, std::abs(v - prev));
+          prev = v;
+        }
+      }
+    }
+
+    QVERIFY2(maxEngageStep <= 0.02,
+             qPrintable(QString("192k Global Bypass engage step=%1 pdc=%2")
+                            .arg(maxEngageStep).arg(pdcDelay)));
+    QVERIFY2(maxDisengageStep <= 0.02,
+             qPrintable(QString("192k Global Bypass disengage step=%1 pdc=%2")
+                            .arg(maxDisengageStep).arg(pdcDelay)));
   }
 }
 

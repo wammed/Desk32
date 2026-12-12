@@ -197,6 +197,11 @@ public:
     /// Invoked on RT thread once a ~5 ms bypass fade-out completes so nodes can clear stale filter/tail state.
     virtual void onBypassFadeOutComplete() noexcept {}
 
+    /// Invoked on RT thread once a ~5 ms chain-level (Global Bypass) fade-out completes.
+    virtual void onChainBypassFadeOutComplete() noexcept {
+        onBypassFadeOutComplete();
+    }
+
     /// Non-RT reclamation of retired DSP instances (P0-21)
     virtual void reclaimRetired() noexcept {}
 

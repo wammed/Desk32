@@ -231,6 +231,21 @@ public:
         m_isBypassed.store(bypass, std::memory_order_release);
     }
 
+    void markBypassedAfterFadeOut() noexcept {
+        // PDC DelayCompensationBuffer was reset via resetFast(), so arm return
+        // emergence fade-in in case unbypass occurs before maintainBypassedTransport(),
+        // while keeping m_rtWasBypassedOrSilent/m_rtLastSentL intact so the next
+        // maintainBypassedTransport() cleanly ramps down m_sendRing to 0.0.
+        m_rtSendFadeInRemaining = 0;
+        const double sr = std::max(8000.0, m_engineSampleRate.load(std::memory_order_relaxed));
+        const size_t fadeLen = static_cast<size_t>(std::clamp(sr * 0.005, 16.0, 2048.0));
+        m_rtReturnNeedFadeIn = true;
+        m_rtReturnSeenSignalAfterWake = false;
+        m_rtReturnWaitRemaining = static_cast<size_t>(std::clamp(sr * 0.10, 4096.0, 32768.0));
+        m_rtReturnFadeInTotal = fadeLen;
+        m_rtReturnFadeInRemaining = 0;
+    }
+
     void recordXRun() noexcept {
         m_xrunCount.fetch_add(1, std::memory_order_relaxed);
         m_state.store(InsertState::XRun, std::memory_order_release);
@@ -513,6 +528,7 @@ public:
         m_state.store(InsertState::Connected, std::memory_order_release);
         m_isBypassed.store(false, std::memory_order_release);
         m_xrunCount.store(0, std::memory_order_relaxed);
+        m_rtFadeResetRequest.store(1, std::memory_order_release);
         m_lastError.clear();
         return true;
     }
@@ -696,6 +712,7 @@ public:
         m_state.store(InsertState::Disconnected, std::memory_order_release);
         // Activate hardware bypass (or mute/stop depending on DisconnectPolicy in process())
         m_isBypassed.store(true, std::memory_order_release);
+        m_rtFadeResetRequest.store(2, std::memory_order_release);
     }
 
     /// Transition into RateMismatch / BufferMismatch / Error preserving transport diagnostic message
@@ -712,6 +729,7 @@ public:
         m_rtMismatchNotice.store(false, std::memory_order_release);
         m_state.store(mismatchState, std::memory_order_release);
         m_isBypassed.store(true, std::memory_order_release);
+        m_rtFadeResetRequest.store(2, std::memory_order_release);
     }
 
     [[nodiscard]] bool consumeRtDisconnectNotice() noexcept {
@@ -788,6 +806,10 @@ public:
         if (frames == 0) {
             return;
         }
+        if (const uint8_t resetReq = m_rtFadeResetRequest.exchange(0, std::memory_order_acq_rel);
+            resetReq != 0) {
+            resetRtTransitionFades(resetReq == 2);
+        }
 
         // Activate prepared mock processor at block boundary if present (preserves lock-free lifecycle)
         if (auto* prepared = m_preparedMock.exchange(nullptr, std::memory_order_acq_rel)) {
@@ -835,6 +857,14 @@ public:
         const bool holdMute = m_calibrationHoldMute.load(std::memory_order_acquire);
 
         if ((probeActive || holdMute) && (hasMock || hasLiveTransport)) {
+            m_rtWasBypassedOrSilent = true;
+            m_rtSendFadeInRemaining = 0;
+            m_rtReturnNeedFadeIn = false;
+            m_rtReturnSeenSignalAfterWake = false;
+            m_rtReturnFadeInRemaining = 0;
+            m_rtReturnWaitRemaining = 0;
+            m_rtLastSentL = 0.0;
+            m_rtLastSentR = 0.0;
             // Allow isolated latency calibration probes to run to completion even while
             // Global DSP Bypass or node bypass is active, without touching dry program buffers.
             const uint64_t baseFrame = m_totalFramesProcessed.load(std::memory_order_relaxed);
@@ -864,15 +894,47 @@ public:
             return;
         }
 
+        const bool needSendRampDown = !m_rtWasBypassedOrSilent && hasLiveTransport &&
+                                      (std::abs(m_rtLastSentL) > 1e-7 || std::abs(m_rtLastSentR) > 1e-7);
+        m_rtWasBypassedOrSilent = true;
+        m_rtSendFadeInRemaining = 0;
+        m_rtReturnNeedFadeIn = false;
+        m_rtReturnSeenSignalAfterWake = false;
+        m_rtReturnFadeInRemaining = 0;
+        m_rtReturnWaitRemaining = 0;
+
         if (hasLiveTransport) {
-            (void)tr->exchangeSilence(frames);
+            if (needSendRampDown) {
+                const double sr = std::max(8000.0, m_engineSampleRate.load(std::memory_order_relaxed));
+                const size_t maxRamp = static_cast<size_t>(std::clamp(sr * 0.005, 16.0, 1024.0));
+                const size_t rampLen = std::min(frames, std::min(m_bypassProbeBufL.size(), maxRamp));
+                static constexpr double kPi = 3.14159265358979323846;
+                for (size_t i = 0; i < rampLen; ++i) {
+                    const double progress = static_cast<double>(i + 1) / static_cast<double>(rampLen);
+                    const double gain = 0.5 * (1.0 + std::cos(kPi * progress));
+                    m_bypassProbeBufL[i] = m_rtLastSentL * gain;
+                    m_bypassProbeBufR[i] = m_rtLastSentR * gain;
+                }
+                (void)tr->exchangeBlock(m_bypassProbeBufL.data(), m_bypassProbeBufR.data(), rampLen);
+                if (frames > rampLen) {
+                    (void)tr->exchangeSilence(frames - rampLen);
+                }
+            } else {
+                (void)tr->exchangeSilence(frames);
+            }
         }
+        m_rtLastSentL = 0.0;
+        m_rtLastSentR = 0.0;
     }
 
     /// Audio block processing through insert
     /// If bypassed or disconnected, applies DisconnectPolicy (AutoBypass dry pass-through, MuteOutput silence, StopPlayback flag + silence).
     /// Audio Thread execution: strictly zero dynamic allocations, zero deallocations, zero blocking locks (P0-21/P0-23/P0-27).
     void process(double* inOutLeft, double* inOutRight, size_t frames, bool forceActive = false) noexcept {
+        if (const uint8_t resetReq = m_rtFadeResetRequest.exchange(0, std::memory_order_acq_rel);
+            resetReq != 0) {
+            resetRtTransitionFades(resetReq == 2);
+        }
         // 1. Activate prepared mock processor at block boundary if present
         if (auto* prepared = m_preparedMock.exchange(nullptr, std::memory_order_acq_rel)) {
             if (m_activeMock) {
@@ -951,6 +1013,9 @@ public:
             // Mute probe audio before sending downstream to speakers/headphones
             std::fill_n(inOutLeft, frames, 0.0);
             std::fill_n(inOutRight, frames, 0.0);
+            m_rtWasBypassedOrSilent = true;
+            m_rtLastSentL = 0.0;
+            m_rtLastSentR = 0.0;
         } else if (holdMute && (hasMock || hasLiveTransport)) {
             // Keep flushing silence through external host during inter-probe intervals / pre-settle
             // so no program audio bursts leak into Carla or corrupt subsequent impulse probes.
@@ -963,6 +1028,9 @@ public:
             }
             std::fill_n(inOutLeft, frames, 0.0);
             std::fill_n(inOutRight, frames, 0.0);
+            m_rtWasBypassedOrSilent = true;
+            m_rtLastSentL = 0.0;
+            m_rtLastSentR = 0.0;
         } else {
             if (measuring && (hasMock || hasLiveTransport)) {
                 // Inject impulse before external loopback processor/transport so loopback sees it
@@ -972,6 +1040,50 @@ public:
                         inOutRight[i] += 1.0;
                     }
                 }
+            }
+
+            static constexpr double kPi = 3.14159265358979323846;
+            if (!measuring && (hasMock || hasLiveTransport) && frames > 0) {
+                double wakePeak = 0.0;
+                if (m_rtWasBypassedOrSilent) {
+                    for (size_t i = 0; i < frames; ++i) {
+                        wakePeak = std::max(wakePeak, std::max(std::abs(inOutLeft[i]), std::abs(inOutRight[i])));
+                    }
+                    m_rtWasBypassedOrSilent = false;
+                    const double sr = std::max(8000.0, m_engineSampleRate.load(std::memory_order_relaxed));
+                    const size_t fadeLen = static_cast<size_t>(std::clamp(sr * 0.005, 16.0, 2048.0));
+                    m_rtSendFadeInTotal = fadeLen;
+                    m_rtSendFadeInRemaining = fadeLen;
+                    if (wakePeak > 1e-7) {
+                        m_rtReturnNeedFadeIn = true;
+                        m_rtReturnSeenSignalAfterWake = false;
+                        m_rtReturnWaitRemaining = static_cast<size_t>(std::clamp(sr * 0.10, 4096.0, 32768.0));
+                        m_rtReturnFadeInTotal = fadeLen;
+                        m_rtReturnFadeInRemaining = 0;
+                    } else {
+                        m_rtReturnNeedFadeIn = false;
+                        m_rtReturnSeenSignalAfterWake = false;
+                        m_rtReturnWaitRemaining = 0;
+                        m_rtReturnFadeInRemaining = 0;
+                    }
+                }
+                if (m_rtSendFadeInRemaining > 0 && m_rtSendFadeInTotal > 0) {
+                    const double invTotal = 1.0 / static_cast<double>(m_rtSendFadeInTotal);
+                    for (size_t i = 0; i < frames && m_rtSendFadeInRemaining > 0; ++i) {
+                        const size_t done = m_rtSendFadeInTotal - m_rtSendFadeInRemaining;
+                        const double progress = static_cast<double>(done) * invTotal;
+                        const double gain = 0.5 * (1.0 - std::cos(kPi * progress));
+                        inOutLeft[i] *= gain;
+                        inOutRight[i] *= gain;
+                        --m_rtSendFadeInRemaining;
+                    }
+                }
+                m_rtLastSentL = inOutLeft[frames - 1];
+                m_rtLastSentR = inOutRight[frames - 1];
+            } else if (frames > 0) {
+                m_rtWasBypassedOrSilent = false;
+                m_rtLastSentL = inOutLeft[frames - 1];
+                m_rtLastSentR = inOutRight[frames - 1];
             }
 
             // Measure input peak into External Host Send
@@ -1010,6 +1122,44 @@ public:
                     if (baseFrame + i == targetFrame) {
                         inOutLeft[i] += 1.0;
                         inOutRight[i] += 1.0;
+                    }
+                }
+            }
+
+            if (!measuring && (hasMock || hasLiveTransport) && m_rtReturnNeedFadeIn) {
+                const double invTotal = (m_rtReturnFadeInTotal > 0)
+                                            ? (1.0 / static_cast<double>(m_rtReturnFadeInTotal))
+                                            : 0.0;
+                for (size_t i = 0; i < frames; ++i) {
+                    if (!m_rtReturnSeenSignalAfterWake) {
+                        if (std::abs(inOutLeft[i]) > 1e-7 || std::abs(inOutRight[i]) > 1e-7) {
+                            m_rtReturnSeenSignalAfterWake = true;
+                            m_rtReturnFadeInRemaining = m_rtReturnFadeInTotal;
+                        } else {
+                            if (m_rtReturnWaitRemaining > 0) {
+                                --m_rtReturnWaitRemaining;
+                            }
+                            if (m_rtReturnWaitRemaining == 0) {
+                                m_rtReturnNeedFadeIn = false;
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                    if (m_rtReturnFadeInRemaining > 0 && m_rtReturnFadeInTotal > 0) {
+                        const size_t done = m_rtReturnFadeInTotal - m_rtReturnFadeInRemaining;
+                        const double progress = static_cast<double>(done) * invTotal;
+                        const double gain = 0.5 * (1.0 - std::cos(kPi * progress));
+                        inOutLeft[i] *= gain;
+                        inOutRight[i] *= gain;
+                        --m_rtReturnFadeInRemaining;
+                        if (m_rtReturnFadeInRemaining == 0) {
+                            m_rtReturnNeedFadeIn = false;
+                            break;
+                        }
+                    } else {
+                        m_rtReturnNeedFadeIn = false;
+                        break;
                     }
                 }
             }
@@ -1209,6 +1359,19 @@ private:
                                                         std::memory_order_relaxed));
     }
 
+    void resetRtTransitionFades(bool wasBypassed) noexcept {
+        m_rtWasBypassedOrSilent = wasBypassed;
+        m_rtSendFadeInRemaining = 0;
+        m_rtSendFadeInTotal = 0;
+        m_rtReturnNeedFadeIn = false;
+        m_rtReturnSeenSignalAfterWake = false;
+        m_rtReturnWaitRemaining = 0;
+        m_rtReturnFadeInRemaining = 0;
+        m_rtReturnFadeInTotal = 0;
+        m_rtLastSentL = 0.0;
+        m_rtLastSentR = 0.0;
+    }
+
     std::atomic<InsertState> m_state{InsertState::NotConfigured};
     std::atomic<bool> m_isBypassed{true};
     mutable std::mutex m_configMutex;
@@ -1261,6 +1424,18 @@ private:
     std::atomic<bool> m_rtMismatchIsRate{false};
     std::atomic<int64_t> m_delayCompensationFrames{-1};
     std::atomic<LatencySource> m_latencySource{LatencySource::Uncalibrated};
+    std::atomic<uint8_t> m_rtFadeResetRequest{0}; // 0=none, 1=reset(false), 2=reset(true)
+
+    bool m_rtWasBypassedOrSilent{false};
+    size_t m_rtSendFadeInRemaining{0};
+    size_t m_rtSendFadeInTotal{0};
+    bool m_rtReturnNeedFadeIn{false};
+    bool m_rtReturnSeenSignalAfterWake{false};
+    size_t m_rtReturnWaitRemaining{0};
+    size_t m_rtReturnFadeInRemaining{0};
+    size_t m_rtReturnFadeInTotal{0};
+    double m_rtLastSentL{0.0};
+    double m_rtLastSentR{0.0};
 };
 
 } // namespace desk32::engine::insert

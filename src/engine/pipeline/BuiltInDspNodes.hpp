@@ -133,6 +133,10 @@ public:
         m_geq.setEnabled(true);
     }
 
+    void onBypassFadeOutComplete() noexcept override {
+        m_geq.reset();
+    }
+
     void process(double* left, double* right, size_t frameCount) override {
         if (isEffectivelyBypassed()) return;
         for (size_t i = 0; i < frameCount; ++i) {
@@ -194,6 +198,10 @@ public:
     }
 
     void resetFilterStateOnly() noexcept {
+        m_filter.reset();
+    }
+
+    void onBypassFadeOutComplete() noexcept override {
         m_filter.reset();
     }
 
@@ -324,6 +332,10 @@ public:
 
     void reset() override {
         AudioNode::reset();
+        if (m_active) m_active->reset();
+    }
+
+    void onBypassFadeOutComplete() noexcept override {
         if (m_active) m_active->reset();
     }
 
@@ -501,6 +513,10 @@ public:
     void reset() override {
         AudioNode::reset();
         if (m_active) m_active->reset();
+    }
+
+    void onBypassFadeOutComplete() noexcept override {
+        if (m_active) m_active->resetForBypass();
     }
 
     void process(double* left, double* right, size_t frameCount) override {
@@ -781,24 +797,30 @@ public:
 
     void onBypassFadeOutComplete() noexcept override {
         if (bypassBehavior() != BypassBehavior::TailPreserving) {
-            if (m_active) m_active->reset();
-            for (auto& slot : m_ringoutSlots) {
-                if (slot.reverb) {
-                    slot.reverb->reset();
-                    recordRetireReason(RetireReason::ExplicitCancel);
-                    retireInstance(slot.reverb);
-                    slot = RingoutSlot{};
-                }
-            }
-            m_tailDryInit = false;
-            m_tailDryGain = 1.0;
-            m_tailSendGain = 1.0;
-            m_tailBypassRampRem = 0;
-            m_tailBypassRampTotal = 0;
-            m_timeoutFadeStarted = false;
-            m_timeoutFadeRem = 0;
-            m_timeoutFadeTotal = 0;
+            onChainBypassFadeOutComplete();
         }
+    }
+
+    void onChainBypassFadeOutComplete() noexcept override {
+        if (m_active) m_active->reset();
+        for (auto& slot : m_ringoutSlots) {
+            if (slot.reverb) {
+                slot.reverb->reset();
+                recordRetireReason(RetireReason::ExplicitCancel);
+                retireInstance(slot.reverb);
+                slot = RingoutSlot{};
+            }
+        }
+        m_wasBypassedInProcess = false;
+        m_bypassTailElapsedFrames = 0;
+        m_tailDryInit = false;
+        m_tailDryGain = 1.0;
+        m_tailSendGain = 1.0;
+        m_tailBypassRampRem = 0;
+        m_tailBypassRampTotal = 0;
+        m_timeoutFadeStarted = false;
+        m_timeoutFadeRem = 0;
+        m_timeoutFadeTotal = 0;
     }
 
     [[nodiscard]] RetireReason evaluateRetireCondition(const RingoutSlot& slot, double maxBlockTail) const noexcept {

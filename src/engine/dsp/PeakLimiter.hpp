@@ -133,6 +133,10 @@ public:
         } else {
             m_writePos = 0;
         }
+        m_bypassWakePending = false;
+        m_bypassWakeValidFrames = 0;
+        m_bypassWakeFadeRemaining = 0;
+        m_bypassWakeFadeTotal = 0;
     }
 
     void reset()
@@ -142,6 +146,18 @@ public:
         m_writePos = 0;
         m_currentGain = 1.0;
         m_gainReductionDb.store(0.0, std::memory_order_relaxed);
+        m_bypassWakePending = false;
+        m_bypassWakeValidFrames = 0;
+        m_bypassWakeFadeRemaining = 0;
+        m_bypassWakeFadeTotal = 0;
+    }
+
+    /// RT-safe reset at bypass fade-out completion: clears stale lookahead audio and arms
+    /// post-lookahead fade-in on next unbypass / Global Bypass disengage.
+    void resetForBypass() noexcept
+    {
+        reset();
+        m_bypassWakePending = true;
     }
 
     /// Real-time audio rendering: Lock-free, zero heap allocation, bounded execution time.
@@ -189,6 +205,35 @@ public:
         left = delayedLeft * m_currentGain;
         right = delayedRight * m_currentGain;
 
+        if (m_bypassWakePending) {
+            if (m_bypassWakeValidFrames < lookahead) {
+                ++m_bypassWakeValidFrames;
+                left = 0.0;
+                right = 0.0;
+            } else {
+                if (m_bypassWakeFadeTotal == 0) {
+                    const size_t fadeLen = static_cast<size_t>(
+                        std::clamp(p->sampleRate * 0.005, 16.0, 2048.0));
+                    m_bypassWakeFadeTotal = fadeLen;
+                    m_bypassWakeFadeRemaining = fadeLen;
+                }
+                if (m_bypassWakeFadeRemaining > 0) {
+                    static constexpr double kPi = 3.14159265358979323846;
+                    const size_t done = m_bypassWakeFadeTotal - m_bypassWakeFadeRemaining;
+                    const double progress = static_cast<double>(done) / static_cast<double>(m_bypassWakeFadeTotal);
+                    const double gain = 0.5 * (1.0 - std::cos(kPi * progress));
+                    left *= gain;
+                    right *= gain;
+                    --m_bypassWakeFadeRemaining;
+                    if (m_bypassWakeFadeRemaining == 0) {
+                        m_bypassWakePending = false;
+                    }
+                } else {
+                    m_bypassWakePending = false;
+                }
+            }
+        }
+
         // Final safety ceiling clamp against numerical transients
         if (std::abs(left) > p->ceiling) {
             left = (left > 0.0) ? p->ceiling : -p->ceiling;
@@ -208,6 +253,10 @@ private:
     size_t m_lookaheadSamples = 48;
     size_t m_writePos = 0;
     double m_currentGain = 1.0;
+    bool m_bypassWakePending = false;
+    size_t m_bypassWakeValidFrames = 0;
+    size_t m_bypassWakeFadeRemaining = 0;
+    size_t m_bypassWakeFadeTotal = 0;
 
     std::atomic<bool> m_enabled{false};
     std::atomic<double> m_gainReductionDb{0.0};

@@ -158,6 +158,7 @@ private slots:
   // rejection and log both host & graph parameters on failure
   void testConfigureAndReconnectRejectRateAndBufferMismatch();
   void testBypassFadeOutAndPdcResetNoPop();
+  void testInsertBypass192kQuantum1024DryWetAndCommandSyncNoPop();
 
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -2295,6 +2296,195 @@ void TestPhase3ExternalInsert::testBypassFadeOutAndPdcResetNoPop() {
       }
     }
     QVERIFY2(maxBurst < 1e-9, qPrintable(QString("Stale PDC burst on unbypass: %1").arg(maxBurst)));
+  }
+}
+
+void TestPhase3ExternalInsert::testInsertBypass192kQuantum1024DryWetAndCommandSyncNoPop() {
+  using namespace desk32::engine::insert;
+  using namespace desk32::engine::pipeline;
+  using desk32::core::EngineController;
+
+  // Deterministic live-ring transport modeling real PipeWire / JACK callbacks
+  // at 192 kHz / quantum 1024 (configurable loopback latency & gain, plus send-step tracking).
+  class LiveRing192kTransport final : public BufferedInsertTransport {
+  public:
+    LiveRing192kTransport(size_t initialLatencyFrames, double wetGain)
+        : m_initialLatencyFrames(initialLatencyFrames), m_wetGain(wetGain) {}
+
+    bool configureAndConnect(const ExternalPortInfo &target,
+                             double engineSampleRate,
+                             size_t engineBufferSize) override {
+      resetCommonTransportState(target, engineSampleRate, engineBufferSize);
+      m_simulationMode.store(false, std::memory_order_release);
+      m_resolvedTargetPorts.store(4, std::memory_order_release);
+      m_activeLinksCreated.store(4, std::memory_order_release);
+      m_negotiatedSendRate.store(static_cast<uint32_t>(engineSampleRate),
+                                 std::memory_order_release);
+      m_negotiatedReturnRate.store(static_cast<uint32_t>(engineSampleRate),
+                                   std::memory_order_release);
+      m_negotiatedQuantum.store(static_cast<uint32_t>(engineBufferSize),
+                                std::memory_order_release);
+
+      const size_t sendPrime = std::min(engineBufferSize, m_initialLatencyFrames);
+      const size_t retPrime = m_initialLatencyFrames - sendPrime;
+      if (sendPrime > 0) {
+        std::vector<double> zeros(sendPrime, 0.0);
+        m_sendRing.writePlanar(zeros.data(), zeros.data(), sendPrime);
+      }
+      if (retPrime > 0) {
+        std::vector<double> zeros(retPrime, 0.0);
+        m_returnRing.writePlanar(zeros.data(), zeros.data(), retPrime);
+      }
+      m_prevSendSample = 0.0;
+      m_maxSendStep = 0.0;
+      m_connected.store(true, std::memory_order_release);
+      return true;
+    }
+
+    void disconnect() override {
+      m_connected.store(false, std::memory_order_release);
+    }
+
+    void runTransportCycle(size_t quantum, bool measureSendSteps) {
+      const size_t n = std::min(quantum, m_pwSendTmpL.size());
+      const size_t read =
+          m_sendRing.readPlanar(m_pwSendTmpL.data(), m_pwSendTmpR.data(), n);
+      if (read < n) {
+        std::fill_n(m_pwSendTmpL.data() + read, n - read, 0.0);
+        std::fill_n(m_pwSendTmpR.data() + read, n - read, 0.0);
+      }
+      for (size_t i = 0; i < n; ++i) {
+        if (measureSendSteps) {
+          m_maxSendStep = std::max(m_maxSendStep, std::abs(m_pwSendTmpL[i] - m_prevSendSample));
+        }
+        m_prevSendSample = m_pwSendTmpL[i];
+        m_pwSendTmpL[i] *= m_wetGain;
+        m_pwSendTmpR[i] *= m_wetGain;
+      }
+      writeReturnBlockFromTransport(m_pwSendTmpL.data(), m_pwSendTmpR.data(), n);
+    }
+
+    [[nodiscard]] double maxSendStep() const noexcept { return m_maxSendStep; }
+    void resetSendStepTracking() noexcept { m_maxSendStep = 0.0; }
+
+  private:
+    size_t m_initialLatencyFrames{1024};
+    double m_wetGain{0.5};
+    double m_prevSendSample{0.0};
+    double m_maxSendStep{0.0};
+  };
+
+  constexpr double kSampleRate = 192000.0;
+  constexpr size_t kQuantum = 1024;
+  constexpr double kFreq = 440.0;
+  constexpr double kAmp = 0.5;
+
+  struct CaseSpec {
+    size_t pwLatency;
+    size_t pdcDelay;
+  };
+  const std::vector<CaseSpec> cases = {
+      {1024, 0},
+      {1024, 3072},
+      {3072, 3072},
+  };
+
+  EngineController &ctrl = EngineController::instance();
+  QVERIFY(ctrl.initialize(true));
+  ctrl.setDirectModeEnabled(false);
+  ctrl.setGlobalDspBypass(false);
+  ctrl.setFixedGraphSampleRate(kSampleRate);
+  ctrl.setOutputBufferFrames(static_cast<int>(kQuantum));
+  QVERIFY(std::abs(ctrl.pipeline()->graphSampleRate() - kSampleRate) < 1.0);
+
+  for (const auto &cs : cases) {
+    auto transport = std::make_shared<LiveRing192kTransport>(cs.pwLatency, 0.5);
+    ctrl.insertNode()->bridge().setTransport(transport);
+    ctrl.insertNode()->bridge().setRequireLiveTransport(true);
+    QVERIFY(ctrl.configureExternalInsert("Carla192k", "carla:in1", "carla:in2",
+                                         "carla:out1", "carla:out2", kSampleRate,
+                                         kQuantum, 0));
+    ctrl.setInsertDelayCompensation(static_cast<int>(cs.pdcDelay));
+
+    auto pipeline = ctrl.pipeline();
+    std::vector<double> bufL(kQuantum, 0.0), bufR(kQuantum, 0.0);
+    std::vector<float> pcmOut(kQuantum * 2, 0.0f);
+    size_t sampleIdx = 0;
+
+    auto runBlock = [&](bool measureSend) {
+      for (size_t i = 0; i < kQuantum; ++i) {
+        const double s = kAmp * std::sin(2.0 * M_PI * kFreq * static_cast<double>(sampleIdx + i) / kSampleRate);
+        bufL[i] = s;
+        bufR[i] = s;
+      }
+      sampleIdx += kQuantum;
+      pipeline->process(bufL.data(), bufR.data(), kQuantum, pcmOut.data(),
+                        desk32::engine::format::SampleFormat::Float32, false,
+                        nullptr, nullptr, 1.0, false);
+      transport->runTransportCycle(kQuantum, measureSend);
+    };
+
+    // Warm up past round-trip + PDC latency so wet stream is continuous
+    for (int b = 0; b < 16; ++b) {
+      runBlock(false);
+    }
+    transport->resetSendStepTracking();
+
+    // Verify UI-thread setExternalInsertBypass does NOT flip shared RT bridge before block boundary!
+    QVERIFY(!ctrl.isExternalInsertBypassed());
+    QVERIFY(!ctrl.insertNode()->bridge().isBypassed());
+    ctrl.setExternalInsertBypass(true);
+    QVERIFY(ctrl.isExternalInsertBypassed());
+    QVERIFY2(!ctrl.insertNode()->bridge().isBypassed(),
+             "Shared bridge must not mutate on UI thread prior to RT block boundary");
+    double prev = bufL.back();
+
+    double maxDryStep = 0.0;
+    double maxWetStep = 0.0;
+    for (int cycle = 0; cycle < 5; ++cycle) {
+      if (cycle > 0) {
+        ctrl.setExternalInsertBypass(true);
+      }
+      for (int b = 0; b < 20; ++b) {
+        runBlock(true);
+        for (double v : bufL) {
+          maxDryStep = std::max(maxDryStep, std::abs(v - prev));
+          prev = v;
+        }
+      }
+      QVERIFY(ctrl.insertNode()->bridge().isBypassed());
+
+      // Toggle back to Wet via both APIs across cycles
+      if ((cycle % 2) == 0) {
+        ctrl.setExternalInsertBypass(false);
+      } else {
+        ctrl.setDspNodeBypass("ExternalInsert", false);
+      }
+      QVERIFY(!ctrl.isExternalInsertBypassed());
+      QVERIFY2(ctrl.insertNode()->bridge().isBypassed(),
+               "Unbypass must also apply at RT block boundary");
+
+      for (int b = 0; b < 20; ++b) {
+        runBlock(true);
+        for (double v : bufL) {
+          maxWetStep = std::max(maxWetStep, std::abs(v - prev));
+          prev = v;
+        }
+      }
+      QVERIFY(!ctrl.insertNode()->bridge().isBypassed());
+    }
+
+    QVERIFY2(maxDryStep <= 0.02,
+             qPrintable(QString("192k Insert Dry bypass step=%1 (pw=%2 pdc=%3)")
+                            .arg(maxDryStep).arg(cs.pwLatency).arg(cs.pdcDelay)));
+    QVERIFY2(maxWetStep <= 0.02,
+             qPrintable(QString("192k Insert Wet unbypass step=%1 (pw=%2 pdc=%3)")
+                            .arg(maxWetStep).arg(cs.pwLatency).arg(cs.pdcDelay)));
+    QVERIFY2(transport->maxSendStep() <= 0.02,
+             qPrintable(QString("192k Insert Send step=%1 (pw=%2 pdc=%3)")
+                            .arg(transport->maxSendStep()).arg(cs.pwLatency).arg(cs.pdcDelay)));
+
+    ctrl.disconnectExternalInsert();
   }
 }
 

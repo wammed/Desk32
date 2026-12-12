@@ -78,6 +78,12 @@ public:
         m_bridge->setBypass(bypassed);
     }
 
+    /// Updates only this shadow/UI node's bypass flag without mutating the shared
+    /// bridge bypass state (preserving RT block-boundary transitions via SetNodeBypass).
+    void setLocalBypassOnly(bool bypassed) noexcept {
+        pipeline::AudioNode::setBypassed(bypassed);
+    }
+
     [[nodiscard]] bool isBypassed() const noexcept override {
         return pipeline::AudioNode::isBypassed() || m_bridge->isBypassed();
     }
@@ -118,6 +124,9 @@ public:
     void onBypassFadeOutComplete() noexcept override {
         if (m_delayBuffer) {
             m_delayBuffer->resetFast();
+        }
+        if (m_bridge) {
+            m_bridge->markBypassedAfterFadeOut();
         }
     }
 

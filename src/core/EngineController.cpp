@@ -1304,8 +1304,10 @@ bool EngineController::setupAudioBackend(const QString &backendName,
   updateSourceBitDepthFromActiveDeck();
   const auto diag = m_audioOutput->diagnostics();
   if (diag.sampleRate > 0 && m_deckManager && m_pipeline &&
-      std::abs(m_deckManager->graphRate() -
-               static_cast<double>(diag.sampleRate)) > 0.5) {
+      (std::abs(m_deckManager->graphRate() -
+                static_cast<double>(diag.sampleRate)) > 0.5 ||
+       std::abs(m_pipeline->graphSampleRate() -
+                static_cast<double>(diag.sampleRate)) > 0.5)) {
     const double actualSr = static_cast<double>(diag.sampleRate);
     m_deckManager->setGraphRate(actualSr);
     m_pipeline->setGraphSampleRate(actualSr);
@@ -1589,8 +1591,10 @@ void EngineController::checkAudioHealthAndGraph() {
       m_lastDirectModeStatus = curDirect;
 
       if (diag.sampleRate > 0 && m_deckManager && m_pipeline &&
-          std::abs(m_deckManager->graphRate() -
-                   static_cast<double>(diag.sampleRate)) > 0.5) {
+          (std::abs(m_deckManager->graphRate() -
+                    static_cast<double>(diag.sampleRate)) > 0.5 ||
+           std::abs(m_pipeline->graphSampleRate() -
+                    static_cast<double>(diag.sampleRate)) > 0.5)) {
         const double actualSr = static_cast<double>(diag.sampleRate);
         m_deckManager->setGraphRate(actualSr);
         m_pipeline->setGraphSampleRate(actualSr);
@@ -2732,9 +2736,7 @@ int EngineController::bitPerfectStatus() const {
       const bool filterActive =
           !m_filterBypassed.load(std::memory_order_relaxed) &&
           (m_uiFilter.isHpfEnabled() || m_uiFilter.isLpfEnabled());
-      const bool insertActive =
-          !m_insertBypassed.load(std::memory_order_relaxed) ||
-          (m_insertNode && !m_insertNode->isBypassed());
+      const bool insertActive = !isExternalInsertBypassed();
       if (!m_peqBypassed.load(std::memory_order_relaxed) ||
           !m_geqBypassed.load(std::memory_order_relaxed) || filterActive ||
           !m_compBypassed.load(std::memory_order_relaxed) || insertActive ||
@@ -3239,7 +3241,7 @@ int EngineController::externalInsertStatusSeverity() const {
     }
     if (m_calActive || m_directModeEnabled.load(std::memory_order_acquire) ||
         m_globalDspBypass.load(std::memory_order_relaxed) ||
-        m_insertNode->isBypassed()) {
+        isExternalInsertBypassed()) {
       return 2; // Calibrating or Bypassed (non-active dry)
     }
     return 1; // Live healthy (green)
@@ -3288,7 +3290,7 @@ QString EngineController::externalInsertDisplayStatus() const {
     if (m_globalDspBypass.load(std::memory_order_relaxed)) {
       return QStringLiteral("BYPASSED (GLOBAL)");
     }
-    if (m_insertNode->isBypassed()) {
+    if (isExternalInsertBypassed()) {
       return QStringLiteral("BYPASSED (DRY)");
     }
     return st == engine::insert::InsertState::Active
@@ -3302,7 +3304,11 @@ QString EngineController::externalInsertDisplayStatus() const {
 bool EngineController::isExternalInsertBypassed() const {
   if (!m_insertNode)
     return true;
-  return m_insertNode->isBypassed();
+  if (!engine::insert::ExternalInsertBridge::isOperationalState(
+          m_insertNode->bridge().state())) {
+    return true;
+  }
+  return m_insertBypassed.load(std::memory_order_relaxed);
 }
 
 int EngineController::externalInsertReportedLatency() const {
@@ -6731,7 +6737,11 @@ void EngineController::setDspNodeBypass(const QString &nodeName, bool bypass) {
   } else if (nodeName == "ExternalInsert" || nodeName == "Insert") {
     m_insertBypassed.store(bypass, std::memory_order_relaxed);
     if (m_insertNode) {
-      m_insertNode->setBypassed(bypass);
+      if (m_pipeline) {
+        m_insertNode->setLocalBypassOnly(bypass);
+      } else {
+        m_insertNode->setBypassed(bypass);
+      }
     }
   } else if (nodeName == "Reverb") {
     m_reverbBypassed.store(bypass, std::memory_order_relaxed);
@@ -6953,9 +6963,7 @@ QVariantMap EngineController::getDeckState(const QString &deckId) {
 
 void EngineController::syncExternalInsertBypassToPipeline(bool bypass) {
   m_insertBypassed.store(bypass, std::memory_order_relaxed);
-  if (m_insertNode) {
-    m_insertNode->setBypassed(bypass);
-  }
+  bool queuedToPipeline = false;
   if (m_pipeline) {
     uint8_t chain = 0, idx = 0;
     if (findDspNode(QStringLiteral("ExternalInsert"), chain, idx)) {
@@ -6964,7 +6972,14 @@ void EngineController::syncExternalInsertBypassToPipeline(bool bypass) {
       cmd.subIndex = chain;
       cmd.index = idx;
       cmd.boolFlag1 = bypass ? 1 : 0;
-      m_pipeline->paramQueue().push(cmd);
+      queuedToPipeline = m_pipeline->paramQueue().push(cmd);
+    }
+  }
+  if (m_insertNode) {
+    if (queuedToPipeline) {
+      m_insertNode->setLocalBypassOnly(bypass);
+    } else {
+      m_insertNode->setBypassed(bypass);
     }
   }
 }
@@ -7247,7 +7262,7 @@ void EngineController::calibrateInsertLatency() {
     return;
   }
 
-  m_calRestoreBypass = m_insertNode->isBypassed();
+  m_calRestoreBypass = isExternalInsertBypassed();
   if (m_calRestoreBypass) {
     syncExternalInsertBypassToPipeline(false);
   }
@@ -7589,7 +7604,7 @@ QVariantMap EngineController::getExternalInsertStatus() const {
   map["displayStatus"] = externalInsertDisplayStatus();
   map["statusSeverity"] = externalInsertStatusSeverity();
   map["healthWarning"] = externalInsertHealthWarning();
-  map["isBypassed"] = m_insertNode->isBypassed();
+  map["isBypassed"] = isExternalInsertBypassed();
   map["clientName"] = QString::fromStdString(cfg.clientName);
   map["sendPortL"] = QString::fromStdString(cfg.sendPortL);
   map["sendPortR"] = QString::fromStdString(cfg.sendPortR);
@@ -8862,9 +8877,7 @@ void EngineController::syncMasterDspToRenderEngine() {
   tc.setTrims(inTrims, outTrims);
   tc.peq().setPreampDb(m_uiPeq.preampDb());
 
-  const bool insertActive = m_insertNode &&
-                            !m_insertBypassed.load(std::memory_order_relaxed) &&
-                            !m_insertNode->isBypassed();
+  const bool insertActive = !isExternalInsertBypassed();
   const std::string insertName =
       m_insertNode ? m_insertNode->bridge().config().clientName : std::string{};
   tc.setExternalInsertLiveStatus(insertActive, insertName);

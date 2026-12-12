@@ -261,7 +261,7 @@ public:
                            frameCount, m_chainFadeRemaining, m_chainFadeTotal, m_chainFadeToBypass);
             if (m_chainFadeToBypass && m_chainFadeRemaining == 0) {
                 for (size_t i = 0; i < nNodes; ++i) {
-                    m_nodes[i]->onBypassFadeOutComplete();
+                    m_nodes[i]->onChainBypassFadeOutComplete();
                 }
             }
         }
@@ -271,6 +271,8 @@ private:
     inline void applyAllNodeTrimsWhileBypassed(double* left, double* right, size_t frameCount, size_t nNodes) noexcept {
         for (size_t i = 0; i < nNodes; ++i) {
             auto& node = m_nodes[i];
+            m_prevNodeBypassed[i] = node->isBypassed();
+            m_nodeFadeRemaining[i] = 0;
             node->applyInputTrim(left, right, frameCount);
             node->processBypassedTrimsOnly(left, right, frameCount);
             node->maintainBypassedTransport(frameCount);
