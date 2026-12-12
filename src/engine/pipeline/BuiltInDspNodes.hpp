@@ -39,6 +39,10 @@ public:
         m_eq.setEnabled(true);
     }
 
+    void onBypassFadeOutComplete() noexcept override {
+        m_eq.reset();
+    }
+
     void process(double* left, double* right, size_t frameCount) override {
         if (isEffectivelyBypassed()) return;
         const double targetPreamp = m_eq.preampLinear();
@@ -725,6 +729,9 @@ public:
         if (bypassBehavior() != BypassBehavior::TailPreserving) {
             return false;
         }
+        if (m_tailBypassRampRem > 0 || (m_tailDryInit && std::abs(1.0 - m_tailDryGain) > 1e-9)) {
+            return true;
+        }
         if (m_active && m_active->totalInternalEnergy() > 1e-12) {
             return true;
         }
@@ -761,6 +768,36 @@ public:
                 retireInstance(slot.reverb);
                 slot = RingoutSlot{};
             }
+        }
+        m_tailDryInit = false;
+        m_tailDryGain = 1.0;
+        m_tailSendGain = 1.0;
+        m_tailBypassRampRem = 0;
+        m_tailBypassRampTotal = 0;
+        m_timeoutFadeStarted = false;
+        m_timeoutFadeRem = 0;
+        m_timeoutFadeTotal = 0;
+    }
+
+    void onBypassFadeOutComplete() noexcept override {
+        if (bypassBehavior() != BypassBehavior::TailPreserving) {
+            if (m_active) m_active->reset();
+            for (auto& slot : m_ringoutSlots) {
+                if (slot.reverb) {
+                    slot.reverb->reset();
+                    recordRetireReason(RetireReason::ExplicitCancel);
+                    retireInstance(slot.reverb);
+                    slot = RingoutSlot{};
+                }
+            }
+            m_tailDryInit = false;
+            m_tailDryGain = 1.0;
+            m_tailSendGain = 1.0;
+            m_tailBypassRampRem = 0;
+            m_tailBypassRampTotal = 0;
+            m_timeoutFadeStarted = false;
+            m_timeoutFadeRem = 0;
+            m_timeoutFadeTotal = 0;
         }
     }
 
@@ -842,26 +879,42 @@ public:
         }
 
         // 2. Bypass handling (§5.6 / P0-22):
-        // - Immediate: dry passes through untouched, ringout & active decay silently with 0.0 input.
-        // - TailPreserving: dry passes through untouched AND decaying wet tail is added until natural decay
-        //   or maxTailRetentionSeconds timeout, bounded by optional maxProcessingTimeMs budget.
-        if (isBypassed()) {
+        // - Immediate: dry passes through untouched (AudioChain crossfades ~5 ms then calls onBypassFadeOutComplete()).
+        // - TailPreserving: smooth ~5 ms ramp on send/dry gains + natural wet tail decay or 5 ms fade on timeout.
+        static constexpr double kPi = 3.14159265358979323846;
+        const double sr = std::max(8000.0, m_active ? m_active->sampleRate() : m_sampleRate);
+        const size_t fadeLen = static_cast<size_t>(std::clamp(sr * 0.005, 16.0, 2048.0));
+
+        if (isEffectivelyBypassed()) {
             const bool emitWetTail = (bypassBehavior() == BypassBehavior::TailPreserving);
             const double budgetMs = m_maxProcessingTimeMs.load(std::memory_order_relaxed);
             const bool checkBudget = (budgetMs > 0.0);
             const auto tStart = checkBudget ? std::chrono::steady_clock::now()
                                             : std::chrono::steady_clock::time_point{};
-            const double sr = std::max(8000.0, m_active ? m_active->sampleRate() : m_sampleRate);
             const size_t maxRetentionFrames = static_cast<size_t>(
                 std::clamp(m_maxTailRetentionSeconds.load(std::memory_order_relaxed), 0.1, 30.0) * sr);
 
             if (!m_wasBypassedInProcess) {
                 m_wasBypassedInProcess = true;
                 m_bypassTailElapsedFrames = 0;
+                m_timeoutFadeStarted = false;
+                m_timeoutFadeRem = 0;
+                m_timeoutFadeTotal = 0;
+                if (emitWetTail) {
+                    if (!m_tailDryInit) {
+                        m_tailDryGain = m_active ? m_active->targetDryGain() : 1.0;
+                        m_tailSendGain = 1.0;
+                        m_tailDryInit = true;
+                    }
+                    m_tailDryStart = m_tailDryGain;
+                    m_tailSendStart = m_tailSendGain;
+                    m_tailBypassRampTotal = fadeLen;
+                    m_tailBypassRampRem = fadeLen;
+                }
             }
             m_bypassTailElapsedFrames += frameCount;
 
-            if (emitWetTail && m_bypassTailElapsedFrames > maxRetentionFrames) {
+            auto retireAllTailTimeout = [&]() noexcept {
                 if (m_active && m_active->totalInternalEnergy() > 0.0) {
                     m_active->reset();
                     recordRetireReason(RetireReason::TailRetentionTimeout);
@@ -874,8 +927,40 @@ public:
                         slot = RingoutSlot{};
                     }
                 }
-                return;
+            };
+
+            if (emitWetTail && m_bypassTailElapsedFrames > maxRetentionFrames) {
+                if (!m_timeoutFadeStarted) {
+                    m_timeoutFadeStarted = true;
+                    bool hasEnergy = (m_active && m_active->totalInternalEnergy() > 0.0);
+                    if (!hasEnergy) {
+                        for (const auto& slot : m_ringoutSlots) {
+                            if (slot.reverb) { hasEnergy = true; break; }
+                        }
+                    }
+                    if (hasEnergy) {
+                        m_timeoutFadeTotal = fadeLen;
+                        m_timeoutFadeRem = fadeLen;
+                    } else {
+                        retireAllTailTimeout();
+                        return;
+                    }
+                }
+                if (m_timeoutFadeRem == 0) {
+                    retireAllTailTimeout();
+                    return;
+                }
             }
+
+            const size_t timeoutRemAtBlockStart = m_timeoutFadeRem;
+            const size_t timeoutTotal = m_timeoutFadeTotal;
+            auto wetTimeoutScaleAt = [&](size_t i) noexcept -> double {
+                if (!m_timeoutFadeStarted || timeoutTotal == 0) return 1.0;
+                if (i >= timeoutRemAtBlockStart) return 0.0;
+                const size_t done = timeoutTotal - (timeoutRemAtBlockStart - i);
+                const double progress = static_cast<double>(done) / static_cast<double>(timeoutTotal);
+                return 0.5 * (1.0 + std::cos(kPi * progress));
+            };
 
             bool budgetExceeded = false;
             for (auto& slot : m_ringoutSlots) {
@@ -906,8 +991,9 @@ public:
                         break;
                     }
                     if (emitWetTail) {
-                        left[i] += dummyL;
-                        right[i] += dummyR;
+                        const double wScale = wetTimeoutScaleAt(i);
+                        left[i] += dummyL * wScale;
+                        right[i] += dummyR * wScale;
                     }
                     double absL = std::abs(dummyL);
                     double absR = std::abs(dummyR);
@@ -943,25 +1029,80 @@ public:
                 }
                 if (!budgetExceeded) {
                     for (size_t i = 0; i < frameCount; ++i) {
-                        double dummyL = 0.0, dummyR = 0.0;
-                        m_active->process(dummyL, dummyR);
-                        if (!std::isfinite(dummyL) || !std::isfinite(dummyR)) {
-                            m_active->reset();
-                            break;
-                        }
                         if (emitWetTail) {
-                            left[i] += dummyL;
-                            right[i] += dummyR;
+                            if (m_tailBypassRampRem > 0 && m_tailBypassRampTotal > 0) {
+                                const size_t done = m_tailBypassRampTotal - m_tailBypassRampRem;
+                                const double progress = static_cast<double>(done) / static_cast<double>(m_tailBypassRampTotal);
+                                const double blend = 0.5 * (1.0 - std::cos(kPi * progress));
+                                m_tailDryGain = m_tailDryStart + (1.0 - m_tailDryStart) * blend;
+                                m_tailSendGain = m_tailSendStart + (0.0 - m_tailSendStart) * blend;
+                                --m_tailBypassRampRem;
+                                if (m_tailBypassRampRem == 0) {
+                                    m_tailDryGain = 1.0;
+                                    m_tailSendGain = 0.0;
+                                }
+                            } else {
+                                m_tailDryGain = 1.0;
+                                m_tailSendGain = 0.0;
+                            }
+                            const double dryBackupL = left[i];
+                            const double dryBackupR = right[i];
+                            const double wScale = wetTimeoutScaleAt(i);
+                            m_active->processWithBypassGains(left[i], right[i], m_tailSendGain, m_tailDryGain, wScale);
+                            if (!std::isfinite(left[i]) || !std::isfinite(right[i])) {
+                                m_active->reset();
+                                left[i] = dryBackupL;
+                                right[i] = dryBackupR;
+                                break;
+                            }
+                        } else {
+                            double dummyL = 0.0, dummyR = 0.0;
+                            m_active->process(dummyL, dummyR);
+                            if (!std::isfinite(dummyL) || !std::isfinite(dummyR)) {
+                                m_active->reset();
+                                break;
+                            }
                         }
                     }
                 } else {
                     m_active->reset();
                 }
+            } else if (emitWetTail && m_tailBypassRampRem > 0) {
+                const size_t adv = std::min(m_tailBypassRampRem, frameCount);
+                m_tailBypassRampRem -= adv;
+                if (m_tailBypassRampRem == 0) {
+                    m_tailDryGain = 1.0;
+                    m_tailSendGain = 0.0;
+                }
+            }
+            if (m_timeoutFadeStarted && m_timeoutFadeRem > 0) {
+                const size_t adv = std::min(m_timeoutFadeRem, frameCount);
+                m_timeoutFadeRem -= adv;
+                if (m_timeoutFadeRem == 0) {
+                    retireAllTailTimeout();
+                }
             }
             return;
         }
-        m_wasBypassedInProcess = false;
-        m_bypassTailElapsedFrames = 0;
+        if (m_wasBypassedInProcess) {
+            m_wasBypassedInProcess = false;
+            m_bypassTailElapsedFrames = 0;
+            m_timeoutFadeStarted = false;
+            m_timeoutFadeRem = 0;
+            m_timeoutFadeTotal = 0;
+            if (bypassBehavior() == BypassBehavior::TailPreserving && m_active) {
+                if (!m_tailDryInit) {
+                    m_tailDryGain = 1.0;
+                    m_tailSendGain = 0.0;
+                    m_tailDryInit = true;
+                }
+                m_tailDryStart = m_tailDryGain;
+                m_tailSendStart = m_tailSendGain;
+                m_tailBypassRampTotal = fadeLen;
+                m_tailBypassRampRem = fadeLen;
+            }
+        }
+        m_timeoutFadeStarted = false;
 
         const double budgetMs = m_maxProcessingTimeMs.load(std::memory_order_relaxed);
         const bool checkBudget = (budgetMs > 0.0);
@@ -973,10 +1114,32 @@ public:
             if (m_active->hasInvalidState()) {
                 m_active->reset();
             }
+            const double targetDry = m_active->targetDryGain();
+            if (!m_tailDryInit) {
+                m_tailDryGain = targetDry;
+                m_tailSendGain = 1.0;
+                m_tailDryInit = true;
+            }
             for (size_t i = 0; i < frameCount; ++i) {
                 const double dryL = left[i];
                 const double dryR = right[i];
-                m_active->process(left[i], right[i]);
+                if (m_tailBypassRampRem > 0 && m_tailBypassRampTotal > 0) {
+                    const size_t done = m_tailBypassRampTotal - m_tailBypassRampRem;
+                    const double progress = static_cast<double>(done) / static_cast<double>(m_tailBypassRampTotal);
+                    const double blend = 0.5 * (1.0 - std::cos(kPi * progress));
+                    m_tailDryGain = m_tailDryStart + (targetDry - m_tailDryStart) * blend;
+                    m_tailSendGain = m_tailSendStart + (1.0 - m_tailSendStart) * blend;
+                    --m_tailBypassRampRem;
+                    if (m_tailBypassRampRem == 0) {
+                        m_tailDryGain = targetDry;
+                        m_tailSendGain = 1.0;
+                    }
+                    m_active->processWithBypassGains(left[i], right[i], m_tailSendGain, m_tailDryGain, 1.0);
+                } else {
+                    m_tailDryGain = targetDry;
+                    m_tailSendGain = 1.0;
+                    m_active->process(left[i], right[i]);
+                }
                 if (!std::isfinite(left[i]) || !std::isfinite(right[i])) {
                     m_active->reset();
                     left[i] = dryL;
@@ -1190,6 +1353,16 @@ private:
     std::atomic<double> m_maxProcessingTimeMs{0.0};
     bool m_wasBypassedInProcess{false};
     size_t m_bypassTailElapsedFrames{0};
+    bool m_tailDryInit{false};
+    double m_tailDryGain{1.0};
+    double m_tailSendGain{1.0};
+    double m_tailDryStart{1.0};
+    double m_tailSendStart{1.0};
+    size_t m_tailBypassRampRem{0};
+    size_t m_tailBypassRampTotal{0};
+    bool m_timeoutFadeStarted{false};
+    size_t m_timeoutFadeRem{0};
+    size_t m_timeoutFadeTotal{0};
     std::atomic<RetireReason> m_lastRetireReason{RetireReason::None};
 };
 

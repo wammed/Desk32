@@ -631,6 +631,7 @@ private:
     std::atomic<bool>* renderNodeFlagPtr(const QString& nodeName) noexcept;
     const std::atomic<bool>* renderNodeFlagPtr(const QString& nodeName) const noexcept;
     [[nodiscard]] bool shouldHoldForDirectRateChange(char targetDeckId) const;
+    uint32_t beginTransportFadeOutHold(char deckId, int timeoutMs = 25);
     void followActiveDeckSampleRateIfDirectMode();
     void recordSeekEvent(
         char deckChar,

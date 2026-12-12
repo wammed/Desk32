@@ -263,6 +263,7 @@ private slots:
   void testDspInputOutputTrimsPresetRulesAndPreamp();
   void testBitPerfectReportJsonExport();
   void testSwitchDeckAudioTransitionLogging();
+  void testMasterPeQListeningReverbGeqBypassDeclick();
   void cleanupTestCase();
 
 private:
@@ -5004,6 +5005,228 @@ void TestPhase2Dsp::testSwitchDeckAudioTransitionLogging() {
 
   ctrl.stop("A");
   ctrl.stop("B");
+}
+
+void TestPhase2Dsp::testMasterPeQListeningReverbGeqBypassDeclick() {
+  for (const double sr : {48000.0, 96000.0}) {
+    constexpr double kAmp = 0.15;
+    constexpr double kFreq = 100.0;
+    constexpr size_t kBlock = 128;
+    const size_t smoothSamples = static_cast<size_t>(std::clamp(sr * 0.005, 16.0, 2048.0));
+
+    auto genSine = [&](size_t offset, std::vector<double> &l, std::vector<double> &r) {
+      for (size_t i = 0; i < l.size(); ++i) {
+        const double s = kAmp * std::sin(2.0 * M_PI * kFreq * static_cast<double>(offset + i) / sr);
+        l[i] = s;
+        r[i] = s;
+      }
+    };
+
+    // 1. Master PEQ & Listening Correction bypass + mid-fade reversal + GEQ bypass inside AudioChain
+    {
+      AudioChain chain("MasterAndListeningCheck", ChainPurpose::MasteringChain);
+      auto peq = std::make_shared<ParametricEqNode>("PEQ");
+      auto listen = std::make_shared<ParametricEqNode>("Listening", NodeAffiliation::ListeningCorrection);
+      auto geq = std::make_shared<GraphicEqNode>("GEQ");
+      chain.appendNode(peq);
+      chain.appendNode(listen);
+      chain.appendNode(geq);
+      chain.configure(sr);
+
+      DspParameterMailbox mailbox;
+      mailbox.setSampleRate(sr);
+      mailbox.setPeqBand(0, 0, 100.0f, 12.0f, 1.414f, 0, true);
+      mailbox.setPeqBand(0, 1, 100.0f, 12.0f, 1.414f, 0, true);
+      ParametricEQ::BandConfig lCfg{};
+      lCfg.frequency = 100.0;
+      lCfg.gainDb = 12.0;
+      lCfg.Q = 1.414;
+      lCfg.type = BiquadFilterType::Peak;
+      lCfg.enabled = true;
+      mailbox.setListeningBand(0, lCfg);
+      std::array<float, 32> geqGains{};
+      geqGains[7] = 12.0f; // 100 Hz ISO band
+      mailbox.setAllGeqBandGains(geqGains);
+
+      ContinuousDspParameters p{};
+      QVERIFY(mailbox.fetchUpdates(p));
+      peq->applyCoefficients(p.peqLeftCoefficients, p.peqRightCoefficients,
+                             p.peqLeftEnabled, p.peqRightEnabled, 0);
+      listen->applyCoefficients(p.listeningLeftCoefficients, p.listeningRightCoefficients,
+                                p.listeningLeftEnabled, p.listeningRightEnabled, 0);
+      geq->applyAllCoefficients(p.geqCoefficients, 0);
+
+      std::vector<double> l(kBlock), r(kBlock);
+      size_t sampleIdx = 0;
+      double prev = 0.0;
+      for (int b = 0; b < 8; ++b) {
+        genSine(sampleIdx, l, r);
+        chain.process(l.data(), r.data(), kBlock);
+        sampleIdx += kBlock;
+        prev = l.back();
+      }
+
+      auto checkNodeBypassCycle = [&](const std::shared_ptr<AudioNode> &node, const char *label) {
+        double maxStep = 0.0;
+        node->setBypassed(true);
+        for (int b = 0; b < 6; ++b) {
+          genSine(sampleIdx, l, r);
+          chain.process(l.data(), r.data(), kBlock);
+          for (double v : l) {
+            maxStep = std::max(maxStep, std::abs(v - prev));
+            prev = v;
+          }
+          sampleIdx += kBlock;
+        }
+        node->setBypassed(false);
+        for (int b = 0; b < 6; ++b) {
+          genSine(sampleIdx, l, r);
+          chain.process(l.data(), r.data(), kBlock);
+          for (double v : l) {
+            maxStep = std::max(maxStep, std::abs(v - prev));
+            prev = v;
+          }
+          sampleIdx += kBlock;
+        }
+        QVERIFY2(maxStep <= 0.02,
+                 qPrintable(QString("%1 sr=%2 maxStep=%3").arg(label).arg(sr).arg(maxStep)));
+      };
+
+      checkNodeBypassCycle(peq, "PEQ bypass");
+      checkNodeBypassCycle(listen, "Listening bypass");
+      checkNodeBypassCycle(geq, "GEQ bypass");
+
+      // Rapid mid-fade reversal on PEQ
+      peq->setBypassed(true);
+      genSine(sampleIdx, l, r);
+      chain.process(l.data(), r.data(), kBlock);
+      sampleIdx += kBlock;
+      prev = l.back();
+      peq->setBypassed(false);
+      double revStep = 0.0;
+      genSine(sampleIdx, l, r);
+      chain.process(l.data(), r.data(), kBlock);
+      for (double v : l) {
+        revStep = std::max(revStep, std::abs(v - prev));
+        prev = v;
+      }
+      QVERIFY2(revStep <= 0.02, qPrintable(QString("PEQ reversal step=%1").arg(revStep)));
+    }
+
+    // 2. PEQ Band ON/OFF smoothing via DspParameterMailbox + ParametricEQ (step <= 0.02)
+    {
+      DspParameterMailbox mailbox;
+      mailbox.setSampleRate(sr);
+      mailbox.setPeqBand(0, 0, 100.0f, 12.0f, 1.414f, 0, true);
+      mailbox.setPeqBand(0, 1, 100.0f, 12.0f, 1.414f, 0, true);
+
+      ParametricEQ peq;
+      peq.configure(sr);
+      peq.setEnabled(true);
+      {
+        ContinuousDspParameters p{};
+        QVERIFY(mailbox.fetchUpdates(p));
+        peq.applyCoefficients(p.peqLeftCoefficients, p.peqRightCoefficients,
+                              p.peqLeftEnabled, p.peqRightEnabled, 0);
+      }
+      std::vector<double> l(kBlock), r(kBlock);
+      size_t sampleIdx = 0;
+      double prev = 0.0;
+      for (int b = 0; b < 6; ++b) {
+        genSine(sampleIdx, l, r);
+        for (size_t i = 0; i < kBlock; ++i) peq.process(l[i], r[i]);
+        sampleIdx += kBlock;
+        prev = l.back();
+      }
+      double maxStepOff = 0.0;
+      mailbox.setPeqBandEnabled(0, 0, false);
+      mailbox.setPeqBandEnabled(0, 1, false);
+      {
+        ContinuousDspParameters p{};
+        QVERIFY(mailbox.fetchUpdates(p));
+        peq.applyCoefficients(p.peqLeftCoefficients, p.peqRightCoefficients,
+                              p.peqLeftEnabled, p.peqRightEnabled, smoothSamples);
+      }
+      for (int b = 0; b < 12; ++b) {
+        genSine(sampleIdx, l, r);
+        for (size_t i = 0; i < kBlock; ++i) {
+          peq.process(l[i], r[i]);
+          maxStepOff = std::max(maxStepOff, std::abs(l[i] - prev));
+          prev = l[i];
+        }
+        sampleIdx += kBlock;
+      }
+      QVERIFY2(maxStepOff <= 0.02, qPrintable(QString("PEQ band OFF step=%1").arg(maxStepOff)));
+
+      double maxStepOn = 0.0;
+      mailbox.setPeqBandEnabled(0, 0, true);
+      mailbox.setPeqBandEnabled(0, 1, true);
+      {
+        ContinuousDspParameters p{};
+        QVERIFY(mailbox.fetchUpdates(p));
+        peq.applyCoefficients(p.peqLeftCoefficients, p.peqRightCoefficients,
+                              p.peqLeftEnabled, p.peqRightEnabled, smoothSamples);
+      }
+      for (int b = 0; b < 12; ++b) {
+        genSine(sampleIdx, l, r);
+        for (size_t i = 0; i < kBlock; ++i) {
+          peq.process(l[i], r[i]);
+          maxStepOn = std::max(maxStepOn, std::abs(l[i] - prev));
+          prev = l[i];
+        }
+        sampleIdx += kBlock;
+      }
+      QVERIFY2(maxStepOn <= 0.02, qPrintable(QString("PEQ band ON step=%1").arg(maxStepOn)));
+    }
+
+    // 3. Reverb Immediate bypass + TailPreserving bypass (step <= 0.02 across 0.4 DC excitation)
+    for (const auto mode : {BypassBehavior::Immediate, BypassBehavior::TailPreserving}) {
+      AudioChain chain("ReverbCheck", ChainPurpose::MasteringChain);
+      auto rev = std::make_shared<ReverbNode>("Reverb");
+      rev->setBypassBehavior(mode);
+      chain.appendNode(rev);
+      chain.configure(sr);
+      rev->prepareInstance(sr, 0.85, 0.25, 0.60, 0.0,
+                           (mode == BypassBehavior::TailPreserving), true, 1.5, 0.0);
+
+      // Excite with DC = 0.5 so any dry-gain or tail step shows directly on sample delta
+      std::vector<double> l(kBlock, 0.5), r(kBlock, 0.5);
+      for (int b = 0; b < 8; ++b) {
+        std::fill(l.begin(), l.end(), 0.5);
+        std::fill(r.begin(), r.end(), 0.5);
+        chain.process(l.data(), r.data(), kBlock);
+      }
+      double prev = l.back();
+
+      double stepBypass = 0.0;
+      rev->setBypassed(true);
+      for (int b = 0; b < 12; ++b) {
+        std::fill(l.begin(), l.end(), 0.5);
+        std::fill(r.begin(), r.end(), 0.5);
+        chain.process(l.data(), r.data(), kBlock);
+        for (double v : l) {
+          stepBypass = std::max(stepBypass, std::abs(v - prev));
+          prev = v;
+        }
+      }
+      QVERIFY2(stepBypass <= 0.02,
+               qPrintable(QString("Reverb bypass mode=%1 sr=%2 step=%3").arg(int(mode)).arg(sr).arg(stepBypass)));
+
+      double stepUnbypass = 0.0;
+      rev->setBypassed(false);
+      for (int b = 0; b < 12; ++b) {
+        std::fill(l.begin(), l.end(), 0.5);
+        std::fill(r.begin(), r.end(), 0.5);
+        chain.process(l.data(), r.data(), kBlock);
+        for (double v : l) {
+          stepUnbypass = std::max(stepUnbypass, std::abs(v - prev));
+          prev = v;
+        }
+      }
+      QVERIFY2(stepUnbypass <= 0.02,
+               qPrintable(QString("Reverb unbypass mode=%1 sr=%2 step=%3").arg(int(mode)).arg(sr).arg(stepUnbypass)));
+    }
+  }
 }
 
 QTEST_GUILESS_MAIN(TestPhase2Dsp)

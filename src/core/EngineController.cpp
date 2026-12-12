@@ -773,6 +773,10 @@ bool EngineController::initialize(bool offlineMode) {
 
           if (res.advanced) {
             ++m_advanceSeq;
+            if (m_deckManager && m_deckManager->activeDeckId() == c &&
+                m_deckManager->activeHoldSeq() == 0) {
+              m_deckManager->armTransportFadeIn();
+            }
             QJsonObject det;
             det.insert(QStringLiteral("session_id"),
                        log::LogService::instance().sessionId());
@@ -2207,6 +2211,36 @@ bool EngineController::shouldHoldForDirectRateChange(char targetDeckId) const {
       m_audioOutput->diagnostics().requestedSampleRate;
   return (targetRate != currentRequested) ||
          (std::abs(m_deckManager->graphRate() - targetRateD) > 0.5);
+}
+
+uint32_t EngineController::beginTransportFadeOutHold(char deckId,
+                                                     int timeoutMs) {
+  if (!m_deckManager || m_deckManager->activeDeckId() != deckId) {
+    return 0;
+  }
+  auto *d = m_deckManager->deck(deckId);
+  const auto phase = m_deckManager->transitionPhase();
+  const bool needFade =
+      (d && d->isPlaying()) ||
+      (phase != engine::deck::DeckManager::TransitionPhase::Idle);
+  if (!needFade) {
+    return 0;
+  }
+  const uint32_t seq = m_deckManager->requestTransportFadeOutHold();
+  if (seq != 0 && isAudioOutputRunningLive()) {
+    const auto start = std::chrono::steady_clock::now();
+    while (!m_deckManager->isHoldReady(seq)) {
+      const auto elapsedMs =
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now() - start)
+              .count();
+      if (elapsedMs >= timeoutMs) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  return seq;
 }
 
 void EngineController::followActiveDeckSampleRateIfDirectMode() {
@@ -3823,6 +3857,9 @@ void EngineController::play(const QString &deckId) {
       m_pipeline->setTransportStopped(false);
       m_pipeline->setTransportPaused(false);
     }
+    if (!d->isPlaying()) {
+      m_deckManager->armTransportFadeIn();
+    }
     d->play();
     emit deckStateChanged(deckId);
     const auto info = d->trackInfo();
@@ -3851,7 +3888,11 @@ void EngineController::pause(const QString &deckId) {
   char id = deckId.toUpper().at(0).toLatin1();
   auto *d = m_deckManager->deck(id);
   if (d) {
+    const uint32_t holdSeq = beginTransportFadeOutHold(id);
     d->pause();
+    if (holdSeq != 0 && m_deckManager->activeHoldSeq() == holdSeq) {
+      m_deckManager->releaseRateChangeHold(holdSeq);
+    }
     if (m_pipeline && m_deckManager->activeDeckId() == id) {
       m_pipeline->setTransportPaused(true);
     }
@@ -3889,7 +3930,11 @@ void EngineController::stop(const QString &deckId) {
     const double durMs =
         (sr > 0.0) ? (static_cast<double>(info.totalFrames) * 1000.0 / sr)
                    : 0.0;
+    const uint32_t holdSeq = beginTransportFadeOutHold(id);
     d->stop();
+    if (holdSeq != 0 && m_deckManager->activeHoldSeq() == holdSeq) {
+      m_deckManager->releaseRateChangeHold(holdSeq);
+    }
     if (m_pipeline && m_deckManager->activeDeckId() == id) {
       m_pipeline->setTransportPaused(false);
       m_pipeline->setTransportStopped(true);
@@ -3985,7 +4030,11 @@ void EngineController::seekWithTrigger(const QString &deckId,
     const int64_t beforeFrame = d->playhead();
     const std::string trackPath = d->trackInfo().path;
     const auto start = std::chrono::steady_clock::now();
+    const uint32_t holdSeq = d->isPlaying() ? beginTransportFadeOutHold(id) : 0;
     const auto res = d->seekWithResult(targetFrame);
+    if (holdSeq != 0 && m_deckManager->activeHoldSeq() == holdSeq) {
+      m_deckManager->releaseRateChangeHold(holdSeq);
+    }
     const double durationMs = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - start)
                                   .count();
@@ -4714,6 +4763,7 @@ bool EngineController::loadTrack(const QString &deckId,
   }
 
   const auto start = std::chrono::steady_clock::now();
+  const uint32_t holdSeq = beginTransportFadeOutHold(id);
   bool ok = d->loadTrack(filePath.toStdString(), m_deckManager->graphRate());
   const double loadMs = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - start)
@@ -4868,6 +4918,9 @@ bool EngineController::loadTrack(const QString &deckId,
         QString::fromUtf8(QJsonDocument(det).toJson(QJsonDocument::Compact)),
         QString(), QString(), errCode, loadMs);
     recordTrackLoadFailure(deckId, filePath, errCode, uiMsg);
+  }
+  if (holdSeq != 0 && m_deckManager->activeHoldSeq() == holdSeq) {
+    m_deckManager->releaseRateChangeHold(holdSeq);
   }
   return ok;
 }
@@ -5104,6 +5157,7 @@ bool EngineController::startFolderSession(const QString &deckId,
     logFolderEnumerationExcluded(deckId, folderPath, excludedUnsupported);
   }
 
+  const uint32_t holdSeq = beginTransportFadeOutHold(id);
   bool ok = d->startFolderSession(folderPath.toStdString(), files,
                                   m_deckManager->graphRate());
   if (ok) {
@@ -5286,6 +5340,9 @@ bool EngineController::startFolderSession(const QString &deckId,
         QString(), QString(), errCode, 0.0);
     recordTrackLoadFailure(deckId, folderPath, errCode, uiMsg);
   }
+  if (holdSeq != 0 && m_deckManager->activeHoldSeq() == holdSeq) {
+    m_deckManager->releaseRateChangeHold(holdSeq);
+  }
   return ok;
 }
 
@@ -5312,6 +5369,7 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
   const auto excludedUnsupported = collectExcludedUnsupportedAudio(folderPath);
   logFolderEnumerationExcluded(deckId, folderPath, excludedUnsupported);
 
+  const uint32_t holdSeq = beginTransportFadeOutHold(id);
   bool ok = d->startFolderSessionFromCurrentTrack(m_deckManager->graphRate());
   if (ok) {
     clearTrackLoadFailure();
@@ -5383,6 +5441,9 @@ bool EngineController::startFolderSessionFromDeck(const QString &deckId) {
             .arg(deckId, folderPath)
             .arg(errCode));
   }
+  if (holdSeq != 0 && m_deckManager->activeHoldSeq() == holdSeq) {
+    m_deckManager->releaseRateChangeHold(holdSeq);
+  }
   return ok;
 }
 
@@ -5399,6 +5460,7 @@ bool EngineController::advanceFolderNext(const QString &deckId) {
   const std::string pathFrom =
       fsBefore.currentTrack() ? fsBefore.currentTrack()->path : std::string();
 
+  const uint32_t holdSeq = beginTransportFadeOutHold(id);
   bool ok = d->advanceFolderNext();
   const auto &fsAfter = d->folderSession();
   const int idxTo = static_cast<int>(fsAfter.currentIndex());
@@ -5428,6 +5490,9 @@ bool EngineController::advanceFolderNext(const QString &deckId) {
         }
       }
     }
+  }
+  if (holdSeq != 0 && m_deckManager->activeHoldSeq() == holdSeq) {
+    m_deckManager->releaseRateChangeHold(holdSeq);
   }
 
   QJsonObject det;
@@ -5464,6 +5529,7 @@ bool EngineController::retreatFolderPrevious(const QString &deckId) {
   const std::string pathFrom =
       fsBefore.currentTrack() ? fsBefore.currentTrack()->path : std::string();
 
+  const uint32_t holdSeq = beginTransportFadeOutHold(id);
   bool ok = d->retreatFolderPrevious();
   const auto &fsAfter = d->folderSession();
   const int idxTo = static_cast<int>(fsAfter.currentIndex());
@@ -5493,6 +5559,9 @@ bool EngineController::retreatFolderPrevious(const QString &deckId) {
         }
       }
     }
+  }
+  if (holdSeq != 0 && m_deckManager->activeHoldSeq() == holdSeq) {
+    m_deckManager->releaseRateChangeHold(holdSeq);
   }
 
   QJsonObject det;

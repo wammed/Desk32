@@ -872,7 +872,7 @@ public:
     /// Audio block processing through insert
     /// If bypassed or disconnected, applies DisconnectPolicy (AutoBypass dry pass-through, MuteOutput silence, StopPlayback flag + silence).
     /// Audio Thread execution: strictly zero dynamic allocations, zero deallocations, zero blocking locks (P0-21/P0-23/P0-27).
-    void process(double* inOutLeft, double* inOutRight, size_t frames) noexcept {
+    void process(double* inOutLeft, double* inOutRight, size_t frames, bool forceActive = false) noexcept {
         // 1. Activate prepared mock processor at block boundary if present
         if (auto* prepared = m_preparedMock.exchange(nullptr, std::memory_order_acq_rel)) {
             if (m_activeMock) {
@@ -920,7 +920,7 @@ public:
             return;
         }
 
-        if (m_isBypassed.load(std::memory_order_acquire) ||
+        if ((!forceActive && m_isBypassed.load(std::memory_order_acquire)) ||
             !isOperationalState(curState)) {
             // Passthrough (dry); keep connected live transport rings phase-locked
             // and allow isolated calibration probes to complete while bypassed.

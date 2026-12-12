@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -40,6 +41,7 @@ public:
                 copy->appendNode(node->clone());
             }
         }
+        copy->setSampleRateOnly(m_sampleRate);
         copy->setBypassed(isBypassed());
         return copy;
     }
@@ -98,6 +100,11 @@ public:
         }
     }
 
+    /// Update only the chain's stored sample rate without reconfiguring already-configured nodes.
+    void setSampleRateOnly(double sampleRate) noexcept {
+        m_sampleRate = sampleRate;
+    }
+
     void reset() {
         for (auto& node : m_nodes) {
             node->reset();
@@ -145,7 +152,7 @@ public:
     }
 
     /// Real-time audio processing (zero heap allocations).
-    /// Executes sequentially across active nodes and applies ~5ms linear dry/wet smoothing on bypass transitions (§5.9).
+    /// Executes sequentially across active nodes and applies ~5ms raised-cosine dry/wet smoothing on bypass transitions (§5.9).
     /// Node input/output trims remain in the signal path even when individual nodes or the chain are bypassed.
     inline void process(double* left, double* right, size_t frameCount) {
         const bool curChainBypass = m_bypassed.load(std::memory_order_relaxed);
@@ -175,11 +182,10 @@ public:
             return;
         }
 
-        const size_t fadeLen = static_cast<size_t>(std::clamp(m_sampleRate * 0.005, 16.0, 512.0));
+        const size_t fadeLen = static_cast<size_t>(std::clamp(m_sampleRate * 0.005, 16.0, 2048.0));
         if (curChainBypass != m_prevChainBypassed) {
-            m_chainFadeTotal = fadeLen;
-            m_chainFadeRemaining = fadeLen;
-            m_chainFadeToBypass = curChainBypass;
+            updateBypassFade(m_chainFadeRemaining, m_chainFadeTotal, m_chainFadeToBypass,
+                             curChainBypass, fadeLen);
             m_prevChainBypassed = curChainBypass;
         }
 
@@ -205,9 +211,8 @@ public:
             if (nodeBypass != m_prevNodeBypassed[i]) {
                 m_prevNodeBypassed[i] = nodeBypass;
                 if (!tailBypass && !curChainBypass) {
-                    m_nodeFadeTotal[i] = fadeLen;
-                    m_nodeFadeRemaining[i] = fadeLen;
-                    m_nodeFadeToBypass[i] = nodeBypass;
+                    updateBypassFade(m_nodeFadeRemaining[i], m_nodeFadeTotal[i], m_nodeFadeToBypass[i],
+                                     nodeBypass, fadeLen);
                 } else {
                     m_nodeFadeRemaining[i] = 0;
                 }
@@ -238,6 +243,9 @@ public:
                 node->setRtFadeForceActive(false);
                 applyCrossfade(left, right, m_nodeDryL.data(), m_nodeDryR.data(),
                                frameCount, m_nodeFadeRemaining[i], m_nodeFadeTotal[i], true);
+                if (m_nodeFadeRemaining[i] == 0) {
+                    node->onBypassFadeOutComplete();
+                }
             } else {
                 m_nodeFadeRemaining[i] = 0;
                 node->processBypassedTrimsOnly(left, right, frameCount);
@@ -251,6 +259,11 @@ public:
             applyAllNodeTrimsStatic(m_chainDryL.data(), m_chainDryR.data(), frameCount, nNodes);
             applyCrossfade(left, right, m_chainDryL.data(), m_chainDryR.data(),
                            frameCount, m_chainFadeRemaining, m_chainFadeTotal, m_chainFadeToBypass);
+            if (m_chainFadeToBypass && m_chainFadeRemaining == 0) {
+                for (size_t i = 0; i < nNodes; ++i) {
+                    m_nodes[i]->onBypassFadeOutComplete();
+                }
+            }
         }
     }
 
@@ -273,6 +286,21 @@ private:
             node->applyOutputTrimStatic(left, right, frameCount);
         }
     }
+    static inline void updateBypassFade(size_t& remaining, size_t& total, bool& toBypass,
+                                        bool newBypass, size_t fadeLen) noexcept
+    {
+        if (remaining > 0 && total > 0 && toBypass != newBypass) {
+            const double doneRatio = static_cast<double>(total - remaining) / static_cast<double>(total);
+            total = fadeLen;
+            remaining = std::clamp(static_cast<size_t>(std::llround(doneRatio * static_cast<double>(fadeLen))),
+                                   size_t{1}, fadeLen);
+        } else {
+            total = fadeLen;
+            remaining = fadeLen;
+        }
+        toBypass = newBypass;
+    }
+
     static inline void applyCrossfade(double* wetL, double* wetR,
                                       const double* dryL, const double* dryR,
                                       size_t frameCount,
@@ -283,12 +311,15 @@ private:
             fadeRemaining = 0;
             return;
         }
+        static constexpr double kPi = 3.14159265358979323846;
         const double invTotal = 1.0 / static_cast<double>(fadeTotal);
         for (size_t i = 0; i < frameCount; ++i) {
             if (fadeRemaining > 0) {
                 const size_t done = fadeTotal - fadeRemaining;
                 const double progress = static_cast<double>(done) * invTotal;
-                const double wetWeight = fadeToBypass ? (1.0 - progress) : progress;
+                const double wetWeight = fadeToBypass
+                    ? 0.5 * (1.0 + std::cos(kPi * progress))
+                    : 0.5 * (1.0 - std::cos(kPi * progress));
                 const double dryWeight = 1.0 - wetWeight;
                 wetL[i] = wetL[i] * wetWeight + dryL[i] * dryWeight;
                 wetR[i] = wetR[i] * wetWeight + dryR[i] * dryWeight;

@@ -110,6 +110,15 @@ public:
         if (m_bridge && frameCount > 0) {
             m_bridge->maintainBypassedTransport(frameCount);
         }
+        if (m_delayBuffer) {
+            m_delayBuffer->resetFast();
+        }
+    }
+
+    void onBypassFadeOutComplete() noexcept override {
+        if (m_delayBuffer) {
+            m_delayBuffer->resetFast();
+        }
     }
 
     void process(double* left, double* right, size_t frameCount) override {
@@ -117,13 +126,15 @@ public:
 
         // 1. If bypassed (and not in brief RT fade-out), pass through untouched (dry)
         //    while keeping live transport send/return rings phase-locked with silence.
-        if (m_bridge->isBypassed() || pipeline::AudioNode::isEffectivelyBypassed()) {
+        const bool forceActive = pipeline::AudioNode::isRtFadeForceActive();
+        if (!forceActive && (m_bridge->isBypassed() || pipeline::AudioNode::isEffectivelyBypassed())) {
             m_bridge->maintainBypassedTransport(frameCount);
+            m_delayBuffer->resetFast();
             return;
         }
 
         // 2. Process through External Insert Bridge (send to host / receive from host)
-        m_bridge->process(left, right, frameCount);
+        m_bridge->process(left, right, frameCount, forceActive);
 
         // 3. Apply Plugin Delay Compensation (PDC) alignment if configured
         const int64_t sharedDelay = m_bridge->delayCompensationFrames();

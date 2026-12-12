@@ -62,7 +62,8 @@ public:
     enum class TransitionPhase : uint8_t {
         Idle = 0,
         FadeOut = 1,
-        FadeIn = 2
+        FadeIn = 2,
+        Crossfade = 3
     };
 
     explicit DeckManager(double graphRate = 48000.0);
@@ -182,14 +183,13 @@ public:
             src->terminateFolderSession("comparative_switch");
             tgt->terminateFolderSession("comparative_switch");
 
-            // Calculate equivalent time position from source deck
+            // Prepare target position and playback BEFORE mutating/pausing source deck or arming transition
+            // so audio callback never sees a paused source gap prior to crossfade/fade-out.
             double currentTimeSec = 0.0;
             if (src->trackInfo().sampleRate > 0) {
                 currentTimeSec = static_cast<double>(src->playhead()) / src->trackInfo().sampleRate;
             }
-            src->pause();
 
-            // Align target playhead with offset
             int64_t targetFrame = static_cast<int64_t>(currentTimeSec * tgt->trackInfo().sampleRate) + tgt->offsetFrames();
             if (targetFrame < 0) targetFrame = 0;
             seekBeforeFrame = tgt->playhead();
@@ -197,13 +197,11 @@ public:
             seekResult = tgt->seekWithResult(targetFrame);
             seekDurationMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count();
             hadSeek = true;
-            pauseOtherDecks(tgt, false);
             tgt->play();
         } else {
             // Normal mode (Section 2.3 & §2.7.5):
             // Only the active deck advances playback; any other playing deck pauses and preserves its position.
             // Folder Session decks additionally auto-resume when reselected (§2.7.5).
-            pauseOtherDecks(tgt, true);
             if (tgt->folderSession().isActive() && tgt->wasPausedByNormalSwitch()) {
                 tgt->setPausedByNormalSwitch(false);
                 tgt->play();
@@ -213,7 +211,9 @@ public:
         m_previousDeckId.store(sourceId, std::memory_order_relaxed);
         m_activeDeckId.store(targetId, std::memory_order_relaxed);
 
-        // Arm symmetric 5 ms RT-safe fade-out -> audible flip -> fade-in transition
+        // Arm 10 ms equal-power overlap crossfade for same-rate active switches,
+        // or symmetric serial fade-out (-> hold at zero) -> fade-in for rate changes / paused targets.
+        const bool useOverlapCrossfade = (!holdAtFlip && srcWasPlaying && tgt->isPlaying() && sourceId != targetId);
         const double rate = m_graphRate.load(std::memory_order_relaxed);
         size_t rampFrames = 0;
         size_t plannedFadeOut = 0;
@@ -223,8 +223,11 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_switchControlMutex);
             holdSeq = armSwitchTransitionLocked(targetId, rate, srcWasPlaying, holdAtFlip,
+                                                useOverlapCrossfade, false,
                                                 rampFrames, plannedFadeOut, plannedFadeIn, audioTransitionMs);
         }
+
+        pauseOtherDecks(tgt, mode == SwitchingMode::Normal);
 
         const TransitionMetrics prevMetrics = lastTransitionMetrics();
 
@@ -281,6 +284,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_switchControlMutex);
             (void)armSwitchTransitionLocked(targetId, rate, srcWasPlaying, false,
+                                            false, false,
                                             rampFrames, plannedFadeOut, plannedFadeIn, audioTransitionMs);
         }
 
@@ -319,7 +323,24 @@ public:
         const double rate = m_graphRate.load(std::memory_order_relaxed);
         size_t rampFrames = 0, plannedOut = 0, plannedIn = 0;
         double transitionMs = 0.0;
-        (void)armSwitchTransitionLocked(activeId, rate, false, false,
+        (void)armSwitchTransitionLocked(activeId, rate, false, false, false, false,
+                                        rampFrames, plannedOut, plannedIn, transitionMs);
+    }
+
+    /// Arm a 6 ms raised-cosine declick fade-in on the active deck (Phase B transport Play/Resume/Advance).
+    void armTransportFadeIn() {
+        std::lock_guard<std::mutex> lock(m_switchControlMutex);
+        const uint32_t seq = m_activeHoldSeq.load(std::memory_order_relaxed);
+        if (seq != 0) {
+            m_holdReleaseSeq.store(seq, std::memory_order_release);
+            m_activeHoldSeq.store(0, std::memory_order_release);
+            return;
+        }
+        const char activeId = m_activeDeckId.load(std::memory_order_relaxed);
+        const double rate = m_graphRate.load(std::memory_order_relaxed);
+        size_t rampFrames = 0, plannedOut = 0, plannedIn = 0;
+        double transitionMs = 0.0;
+        (void)armSwitchTransitionLocked(activeId, rate, false, false, false, true,
                                         rampFrames, plannedOut, plannedIn, transitionMs);
     }
 
@@ -338,10 +359,34 @@ public:
         const auto phase = transitionPhase();
         const bool srcActive = (active && active->isPlaying()) ||
                                (phase == TransitionPhase::FadeOut) ||
+                               (phase == TransitionPhase::Crossfade) ||
                                (phase == TransitionPhase::FadeIn && currentTransitionGain() > 1e-9);
         size_t rampFrames = 0, plannedOut = 0, plannedIn = 0;
         double transitionMs = 0.0;
-        return armSwitchTransitionLocked(activeId, rate, srcActive, true,
+        return armSwitchTransitionLocked(activeId, rate, srcActive, true, false, false,
+                                         rampFrames, plannedOut, plannedIn, transitionMs);
+    }
+
+    /// Arm 6 ms raised-cosine fade-out -> hold-at-zero on the active deck for Phase B transport actions
+    /// (Pause, Stop, Seek, Track Load/Switch) without changing active deck ID.
+    uint32_t requestTransportFadeOutHold() {
+        std::lock_guard<std::mutex> lock(m_switchControlMutex);
+        const uint32_t existingHold = m_activeHoldSeq.load(std::memory_order_relaxed);
+        if (existingHold != 0 &&
+            m_holdReleaseSeq.load(std::memory_order_acquire) != existingHold) {
+            return existingHold;
+        }
+        const char activeId = m_activeDeckId.load(std::memory_order_relaxed);
+        const double rate = m_graphRate.load(std::memory_order_relaxed);
+        const auto* active = deck(activeId);
+        const auto phase = transitionPhase();
+        const bool srcActive = (active && active->isPlaying()) ||
+                               (phase == TransitionPhase::FadeOut) ||
+                               (phase == TransitionPhase::Crossfade) ||
+                               (phase == TransitionPhase::FadeIn && currentTransitionGain() > 1e-9);
+        size_t rampFrames = 0, plannedOut = 0, plannedIn = 0;
+        double transitionMs = 0.0;
+        return armSwitchTransitionLocked(activeId, rate, srcActive, true, false, true,
                                          rampFrames, plannedOut, plannedIn, transitionMs);
     }
 
@@ -389,8 +434,12 @@ public:
             const size_t rampFrames = std::max<size_t>(1, unpackRampFrames(req));
             const bool srcActive = unpackSourceActive(req);
             const bool holdAtZero = unpackHoldAtZero(req);
-            m_rtRampStep = 1.0 / static_cast<double>(rampFrames);
+            const bool overlapCrossfade = unpackOverlapCrossfade(req);
+            const bool raisedCosine = unpackRaisedCosine(req);
+            m_rtRampTotalFrames = rampFrames;
+            m_rtRampStep = 1.0 / static_cast<double>(m_rtRampTotalFrames);
             m_rtTargetDeckId = newTarget;
+            m_rtUseRaisedCosine = raisedCosine;
 
             if (holdAtZero) {
                 m_rtHoldArmed = true;
@@ -409,22 +458,83 @@ public:
                 m_rtHoldFrames = 0;
             }
 
-            if (m_rtPhase == TransitionPhase::Idle) {
+            if (overlapCrossfade && !holdAtZero) {
+                if (m_rtPhase == TransitionPhase::Idle) {
+                    m_rtDeckGains.fill(0.0);
+                    m_rtDeckGains[deckIndex(m_rtAudibleDeckId)] = m_rtGain;
+                }
+                const size_t newTgtIdx = deckIndex(newTarget);
+                ReferenceDeck* tgtDeck = m_decks[newTgtIdx].get();
+                const bool tgtAudibleAndSought =
+                    (m_rtDeckGains[newTgtIdx] > 1e-6) && tgtDeck &&
+                    m_rtDeckHasWorkerSeq[newTgtIdx] &&
+                    (tgtDeck->worker().stateTransitionSeq() != m_rtDeckWorkerSeq[newTgtIdx]);
+                if (tgtAudibleAndSought) {
+                    // Target deck was sought while still audible (e.g., rapid Comparative A->B->A).
+                    // Fade out all currently audible decks cleanly to 0.0 before fading in the sought target.
+                    m_rtRampTotalFrames = std::max<size_t>(1, rampFrames / 2);
+                    m_rtRampStep = 1.0 / static_cast<double>(m_rtRampTotalFrames);
+                    m_rtRampStartGains = m_rtDeckGains;
+                    const double peakGain = *std::max_element(m_rtDeckGains.begin(), m_rtDeckGains.end());
+                    m_rtRampStartGain = peakGain;
+                    m_rtRampDoneFrames = 0;
+                    m_rtPhase = TransitionPhase::FadeOut;
+                    beginRtMeasurement();
+                } else {
+                    m_rtRampStartGains = m_rtDeckGains;
+                    m_rtRampDoneFrames = 0;
+                    m_rtPhase = TransitionPhase::Crossfade;
+                    beginRtMeasurement();
+                }
+            } else if (m_rtPhase == TransitionPhase::Idle) {
+                m_rtDeckGains.fill(0.0);
+                m_rtDeckGains[deckIndex(m_rtAudibleDeckId)] = m_rtGain;
                 if (srcActive && m_rtGain > 1e-9) {
+                    m_rtRampStartGains = m_rtDeckGains;
+                    m_rtRampStartGain = m_rtGain;
+                    m_rtRampDoneFrames = 0;
                     m_rtPhase = TransitionPhase::FadeOut;
                     beginRtMeasurement();
                 } else {
                     m_rtAudibleDeckId = newTarget;
                     m_audibleDeckId.store(m_rtAudibleDeckId, std::memory_order_release);
                     m_rtGain = 0.0;
+                    m_rtDeckGains.fill(0.0);
+                    m_rtRampStartGain = 0.0;
+                    m_rtRampDoneFrames = 0;
                     m_rtLastSampleL = 0.0;
                     m_rtLastSampleR = 0.0;
+                    m_rtDeckLastL.fill(0.0);
+                    m_rtDeckLastR.fill(0.0);
                     m_rtHasAudibleWorkerSeq = false;
+                    m_rtDeckHasWorkerSeq[deckIndex(newTarget)] = false;
+                    m_rtPhase = TransitionPhase::FadeIn;
+                    beginRtMeasurement();
+                }
+            } else if (m_rtPhase == TransitionPhase::Crossfade) {
+                m_rtRampStartGains = m_rtDeckGains;
+                const double peakGain = *std::max_element(m_rtDeckGains.begin(), m_rtDeckGains.end());
+                m_rtRampStartGain = peakGain;
+                m_rtRampDoneFrames = 0;
+                if (srcActive || peakGain > 1e-9) {
+                    m_rtPhase = TransitionPhase::FadeOut;
+                    beginRtMeasurement();
+                } else {
+                    m_rtAudibleDeckId = newTarget;
+                    m_audibleDeckId.store(m_rtAudibleDeckId, std::memory_order_release);
+                    m_rtGain = 0.0;
+                    m_rtDeckGains.fill(0.0);
+                    m_rtLastSampleL = 0.0;
+                    m_rtLastSampleR = 0.0;
+                    m_rtDeckLastL.fill(0.0);
+                    m_rtDeckLastR.fill(0.0);
+                    m_rtHasAudibleWorkerSeq = false;
+                    m_rtDeckHasWorkerSeq[deckIndex(newTarget)] = false;
                     m_rtPhase = TransitionPhase::FadeIn;
                     beginRtMeasurement();
                 }
             } else if (m_rtPhase == TransitionPhase::FadeOut) {
-                // Continue fading out smoothly from current m_rtGain toward 0.0, then flip to latest target.
+                // Continue fading out smoothly from current m_rtGain / per-deck gains toward 0.0, then flip to latest target.
                 if (!m_rtMeasuringTransition) {
                     beginRtMeasurement();
                 }
@@ -434,20 +544,30 @@ public:
                     m_rtAudibleDeckId = newTarget;
                     m_audibleDeckId.store(m_rtAudibleDeckId, std::memory_order_release);
                     m_rtGain = 0.0;
+                    m_rtDeckGains.fill(0.0);
+                    m_rtRampStartGain = 0.0;
+                    m_rtRampDoneFrames = 0;
                     m_rtLastSampleL = 0.0;
                     m_rtLastSampleR = 0.0;
                     m_rtHasAudibleWorkerSeq = false;
+                    m_rtDeckHasWorkerSeq[deckIndex(newTarget)] = false;
                     beginRtMeasurement();
                 } else {
                     // Reverse direction continuously from current m_rtGain down to 0.0.
+                    m_rtRampStartGains.fill(0.0);
+                    m_rtRampStartGains[deckIndex(m_rtAudibleDeckId)] = m_rtGain;
+                    m_rtRampStartGain = m_rtGain;
+                    m_rtRampDoneFrames = 0;
                     m_rtPhase = TransitionPhase::FadeOut;
                 }
             }
         }
 
-        // 2. Render audio frames across FadeOut -> Flip -> FadeIn -> Idle without gain discontinuities
+        // 2. Render audio frames across Crossfade / FadeOut -> Flip -> FadeIn -> Idle without gain discontinuities
         size_t pos = 0;
         size_t totalRendered = 0;
+        static constexpr double kPi = 3.14159265358979323846;
+        static constexpr double kHalfPi = 1.57079632679489661923;
 
         while (pos < frames) {
             const size_t rem = frames - pos;
@@ -455,58 +575,247 @@ public:
             double* dstR = outRight + pos;
             ReferenceDeck* audible = deck(m_rtAudibleDeckId);
 
-            if (m_rtPhase == TransitionPhase::FadeOut) {
-                const size_t stepsLeft = (m_rtGain > 1e-9)
-                    ? std::max<size_t>(1, static_cast<size_t>(std::ceil((m_rtGain / m_rtRampStep) - 1e-9)))
-                    : 0;
+            if (m_rtPhase == TransitionPhase::Crossfade) {
+                const size_t tgtIdx = deckIndex(m_rtTargetDeckId);
+                const size_t stepsLeft = (m_rtRampTotalFrames > m_rtRampDoneFrames)
+                                             ? (m_rtRampTotalFrames - m_rtRampDoneFrames)
+                                             : 0;
+                if (stepsLeft == 0) {
+                    m_rtGain = 1.0;
+                    m_rtDeckGains.fill(0.0);
+                    m_rtDeckGains[tgtIdx] = 1.0;
+                    m_rtAudibleDeckId = m_rtTargetDeckId;
+                    m_audibleDeckId.store(m_rtAudibleDeckId, std::memory_order_release);
+                    m_rtPhase = TransitionPhase::Idle;
+                    finishRtMeasurement();
+                    continue;
+                }
+
+                const size_t chunk = std::min(std::min(rem, stepsLeft), size_t(4096));
+                std::fill_n(dstL, chunk, 0.0);
+                std::fill_n(dstR, chunk, 0.0);
+
+                ReferenceDeck* tgtDeck = m_decks[tgtIdx].get();
+                size_t inRead = 0;
+                if (tgtDeck) {
+                    inRead = tgtDeck->renderBlock(m_xfadeL.data(), m_xfadeR.data(), chunk);
+                    m_rtDeckWorkerSeq[tgtIdx] = tgtDeck->worker().stateTransitionSeq();
+                    m_rtDeckHasWorkerSeq[tgtIdx] = true;
+                    if (tgtIdx == deckIndex(m_rtAudibleDeckId)) {
+                        m_rtAudibleWorkerSeq = m_rtDeckWorkerSeq[tgtIdx];
+                        m_rtHasAudibleWorkerSeq = true;
+                    }
+                    for (size_t i = 0; i < inRead; ++i) {
+                        const double progress = static_cast<double>(m_rtRampDoneFrames + i + 1) /
+                                                static_cast<double>(m_rtRampTotalFrames);
+                        double gIn = m_rtRampStartGains[tgtIdx] +
+                                     (1.0 - m_rtRampStartGains[tgtIdx]) * std::sin(kHalfPi * progress);
+                        if (m_rtRampDoneFrames + i + 1 >= m_rtRampTotalFrames) {
+                            gIn = 1.0;
+                        }
+                        m_rtDeckGains[tgtIdx] = gIn;
+                        m_rtDeckLastL[tgtIdx] = m_xfadeL[i];
+                        m_rtDeckLastR[tgtIdx] = m_xfadeR[i];
+                        dstL[i] += m_xfadeL[i] * gIn;
+                        dstR[i] += m_xfadeR[i] * gIn;
+                    }
+                }
+                if (inRead < chunk) {
+                    const double progress = static_cast<double>(m_rtRampDoneFrames + chunk) /
+                                            static_cast<double>(m_rtRampTotalFrames);
+                    m_rtDeckGains[tgtIdx] = (m_rtRampDoneFrames + chunk >= m_rtRampTotalFrames)
+                                                ? 1.0
+                                                : (m_rtRampStartGains[tgtIdx] +
+                                                   (1.0 - m_rtRampStartGains[tgtIdx]) * std::sin(kHalfPi * progress));
+                }
+
+                for (size_t d = 0; d < 4; ++d) {
+                    if (d == tgtIdx) continue;
+                    if (m_rtRampStartGains[d] <= 1e-9) {
+                        m_rtDeckGains[d] = 0.0;
+                        if (m_decks[d] && m_decks[d]->state() == TransportState::Playing) {
+                            m_decks[d]->renderBlock(m_discardL.data(), m_discardR.data(), chunk);
+                        }
+                        continue;
+                    }
+                    ReferenceDeck* outDeck = m_decks[d].get();
+                    const size_t outRead = outDeck
+                        ? outDeck->renderFadeOutBlock(m_xfadeL.data(), m_xfadeR.data(), chunk,
+                                                      m_rtDeckWorkerSeq[d], m_rtDeckHasWorkerSeq[d])
+                        : 0;
+                    for (size_t i = 0; i < chunk; ++i) {
+                        if (i < outRead) {
+                            m_rtDeckLastL[d] = m_xfadeL[i];
+                            m_rtDeckLastR[d] = m_xfadeR[i];
+                        }
+                        const double progress = static_cast<double>(m_rtRampDoneFrames + i + 1) /
+                                                static_cast<double>(m_rtRampTotalFrames);
+                        double gOut = m_rtRampStartGains[d] * std::cos(kHalfPi * progress);
+                        if (m_rtRampDoneFrames + i + 1 >= m_rtRampTotalFrames) {
+                            gOut = 0.0;
+                        }
+                        m_rtDeckGains[d] = gOut;
+                        const double sL = (i < outRead) ? m_xfadeL[i] : m_rtDeckLastL[d];
+                        const double sR = (i < outRead) ? m_xfadeR[i] : m_rtDeckLastR[d];
+                        dstL[i] += sL * gOut;
+                        dstR[i] += sR * gOut;
+                    }
+                }
+
+                m_rtRampDoneFrames += chunk;
+                m_rtGain = m_rtDeckGains[tgtIdx];
+                m_rtLastSampleL = dstL[chunk - 1];
+                m_rtLastSampleR = dstR[chunk - 1];
+                if (m_rtMeasuringTransition) {
+                    m_rtMeasFadeOutFrames += chunk;
+                    m_rtMeasFadeInFrames += chunk;
+                }
+                totalRendered += std::max(inRead, size_t{0});
+                pos += chunk;
+
+                if (m_rtRampDoneFrames * 2 >= m_rtRampTotalFrames && m_rtAudibleDeckId != m_rtTargetDeckId) {
+                    m_rtAudibleDeckId = m_rtTargetDeckId;
+                    m_audibleDeckId.store(m_rtAudibleDeckId, std::memory_order_release);
+                    m_rtAudibleWorkerSeq = m_rtDeckWorkerSeq[tgtIdx];
+                    m_rtHasAudibleWorkerSeq = m_rtDeckHasWorkerSeq[tgtIdx];
+                }
+                if (m_rtRampDoneFrames >= m_rtRampTotalFrames) {
+                    m_rtGain = 1.0;
+                    m_rtDeckGains.fill(0.0);
+                    m_rtDeckGains[tgtIdx] = 1.0;
+                    m_rtDeckLastL.fill(0.0);
+                    m_rtDeckLastR.fill(0.0);
+                    m_rtAudibleDeckId = m_rtTargetDeckId;
+                    m_audibleDeckId.store(m_rtAudibleDeckId, std::memory_order_release);
+                    m_rtAudibleWorkerSeq = m_rtDeckWorkerSeq[tgtIdx];
+                    m_rtHasAudibleWorkerSeq = m_rtDeckHasWorkerSeq[tgtIdx];
+                    m_rtPhase = TransitionPhase::Idle;
+                    finishRtMeasurement();
+                }
+            } else if (m_rtPhase == TransitionPhase::FadeOut) {
+                const size_t audIdx = deckIndex(m_rtAudibleDeckId);
+                bool multiDeckFade = false;
+                for (size_t d = 0; d < 4; ++d) {
+                    if (d != audIdx && m_rtRampStartGains[d] > 1e-9) {
+                        multiDeckFade = true;
+                        break;
+                    }
+                }
+                const size_t stepsLeft = (m_rtUseRaisedCosine || multiDeckFade)
+                    ? ((m_rtRampTotalFrames > m_rtRampDoneFrames) ? (m_rtRampTotalFrames - m_rtRampDoneFrames) : 0)
+                    : ((m_rtGain > 1e-9)
+                           ? std::max<size_t>(1, static_cast<size_t>(std::ceil((m_rtGain / m_rtRampStep) - 1e-9)))
+                           : 0);
                 if (stepsLeft == 0) {
                     m_rtGain = 0.0;
+                    m_rtDeckGains.fill(0.0);
                     m_rtLastSampleL = 0.0;
                     m_rtLastSampleR = 0.0;
+                    m_rtDeckLastL.fill(0.0);
+                    m_rtDeckLastR.fill(0.0);
                     m_rtHasAudibleWorkerSeq = false;
+                    m_rtDeckHasWorkerSeq[deckIndex(m_rtTargetDeckId)] = false;
+                    m_rtRampDoneFrames = 0;
+                    m_rtRampStartGain = 0.0;
                     m_rtAudibleDeckId = m_rtTargetDeckId;
                     m_audibleDeckId.store(m_rtAudibleDeckId, std::memory_order_release);
                     m_rtPhase = TransitionPhase::FadeIn;
                     continue;
                 }
 
-                const size_t chunk = std::min(rem, stepsLeft);
-                const size_t read = audible
-                    ? audible->renderFadeOutBlock(dstL, dstR, chunk, m_rtAudibleWorkerSeq, m_rtHasAudibleWorkerSeq)
-                    : 0;
-                if (!audible) {
+                const size_t chunk = std::min(std::min(rem, stepsLeft), size_t(4096));
+
+                size_t totalChunkRead = 0;
+                if (!multiDeckFade) {
+                    const size_t read = audible
+                        ? audible->renderFadeOutBlock(dstL, dstR, chunk, m_rtAudibleWorkerSeq, m_rtHasAudibleWorkerSeq)
+                        : 0;
+                    if (!audible) {
+                        std::fill_n(dstL, chunk, 0.0);
+                        std::fill_n(dstR, chunk, 0.0);
+                    }
+                    for (size_t i = 0; i < chunk; ++i) {
+                        if (i < read) {
+                            m_rtLastSampleL = dstL[i];
+                            m_rtLastSampleR = dstR[i];
+                        }
+                        if (m_rtUseRaisedCosine) {
+                            ++m_rtRampDoneFrames;
+                            const double progress = std::min(1.0, static_cast<double>(m_rtRampDoneFrames) /
+                                                                  static_cast<double>(m_rtRampTotalFrames));
+                            m_rtGain = m_rtRampStartGain * 0.5 * (1.0 + std::cos(kPi * progress));
+                            if (m_rtRampDoneFrames >= m_rtRampTotalFrames) m_rtGain = 0.0;
+                        } else {
+                            m_rtGain = std::max(0.0, m_rtGain - m_rtRampStep);
+                        }
+                        m_rtDeckGains[audIdx] = m_rtGain;
+                    m_rtDeckLastL[audIdx] = m_rtLastSampleL;
+                    m_rtDeckLastR[audIdx] = m_rtLastSampleR;
+                        if (i < read) {
+                            dstL[i] *= m_rtGain;
+                            dstR[i] *= m_rtGain;
+                        } else {
+                            dstL[i] = m_rtLastSampleL * m_rtGain;
+                            dstR[i] = m_rtLastSampleR * m_rtGain;
+                        }
+                    }
+                    advanceBackgroundDecks(audible, chunk);
+                    totalChunkRead = read;
+                } else {
                     std::fill_n(dstL, chunk, 0.0);
                     std::fill_n(dstR, chunk, 0.0);
+                    for (size_t d = 0; d < 4; ++d) {
+                        if (m_rtRampStartGains[d] <= 1e-9) {
+                            if (m_decks[d] && m_decks[d]->state() == TransportState::Playing) {
+                                m_decks[d]->renderBlock(m_discardL.data(), m_discardR.data(), chunk);
+                            }
+                            continue;
+                        }
+                        ReferenceDeck* fd = m_decks[d].get();
+                        const size_t r = fd
+                            ? fd->renderFadeOutBlock(m_xfadeL.data(), m_xfadeR.data(), chunk,
+                                                     m_rtDeckWorkerSeq[d], m_rtDeckHasWorkerSeq[d])
+                            : 0;
+                        totalChunkRead = std::max(totalChunkRead, r);
+                        for (size_t i = 0; i < chunk; ++i) {
+                            if (i < r) {
+                                m_rtDeckLastL[d] = m_xfadeL[i];
+                                m_rtDeckLastR[d] = m_xfadeR[i];
+                            }
+                            const double progress = std::min(1.0, static_cast<double>(m_rtRampDoneFrames + i + 1) /
+                                                                  static_cast<double>(m_rtRampTotalFrames));
+                            double gD = m_rtUseRaisedCosine
+                                ? (m_rtRampStartGains[d] * 0.5 * (1.0 + std::cos(kPi * progress)))
+                                : std::max(0.0, m_rtRampStartGains[d] * (1.0 - progress));
+                            if (m_rtRampDoneFrames + i + 1 >= m_rtRampTotalFrames) gD = 0.0;
+                            m_rtDeckGains[d] = gD;
+                            const double sL = (i < r) ? m_xfadeL[i] : m_rtDeckLastL[d];
+                            const double sR = (i < r) ? m_xfadeR[i] : m_rtDeckLastR[d];
+                            dstL[i] += sL * gD;
+                            dstR[i] += sR * gD;
+                        }
+                    }
+                    m_rtRampDoneFrames += chunk;
+                    m_rtGain = *std::max_element(m_rtDeckGains.begin(), m_rtDeckGains.end());
                 }
 
-                for (size_t i = 0; i < chunk; ++i) {
-                    if (i < read) {
-                        m_rtLastSampleL = dstL[i];
-                        m_rtLastSampleR = dstR[i];
-                    }
-                    m_rtGain = std::max(0.0, m_rtGain - m_rtRampStep);
-                    if (i < read) {
-                        dstL[i] *= m_rtGain;
-                        dstR[i] *= m_rtGain;
-                    } else {
-                        // Fallback if source ring buffer emptied/reset mid-fade: decay smoothly from last sample
-                        dstL[i] = m_rtLastSampleL * m_rtGain;
-                        dstR[i] = m_rtLastSampleR * m_rtGain;
-                    }
-                }
-
-                advanceBackgroundDecks(audible, chunk);
                 if (m_rtMeasuringTransition) {
                     m_rtMeasFadeOutFrames += chunk;
                 }
-                totalRendered += read;
+                totalRendered += totalChunkRead;
                 pos += chunk;
 
                 if (m_rtGain <= 1e-9 || chunk == stepsLeft) {
                     m_rtGain = 0.0;
+                    m_rtDeckGains.fill(0.0);
                     m_rtLastSampleL = 0.0;
                     m_rtLastSampleR = 0.0;
+                    m_rtDeckLastL.fill(0.0);
+                    m_rtDeckLastR.fill(0.0);
                     m_rtHasAudibleWorkerSeq = false;
+                    m_rtDeckHasWorkerSeq[deckIndex(m_rtTargetDeckId)] = false;
+                    m_rtRampDoneFrames = 0;
+                    m_rtRampStartGain = 0.0;
                     m_rtAudibleDeckId = m_rtTargetDeckId;
                     m_audibleDeckId.store(m_rtAudibleDeckId, std::memory_order_release);
                     m_rtPhase = TransitionPhase::FadeIn;
@@ -522,6 +831,9 @@ public:
                             m_rtHoldStartNs = steadyNowNs();
                             m_rtHoldFrames = 0;
                             m_rtGain = 0.0;
+                            m_rtDeckGains.fill(0.0);
+                            m_rtRampDoneFrames = 0;
+                            m_rtRampStartGain = 0.0;
                             m_rtPhaseMirror.store(static_cast<uint8_t>(m_rtPhase), std::memory_order_release);
                             m_rtGainMirror.store(0.0, std::memory_order_release);
                             m_rtHoldingMirror.store(true, std::memory_order_release);
@@ -554,6 +866,9 @@ public:
                     std::fill_n(dstL, rem, 0.0);
                     std::fill_n(dstR, rem, 0.0);
                     m_rtGain = 0.0;
+                    m_rtDeckGains.fill(0.0);
+                    m_rtRampDoneFrames = 0;
+                    m_rtRampStartGain = 0.0;
                     m_rtLastSampleL = 0.0;
                     m_rtLastSampleR = 0.0;
                     advanceBackgroundDecks(audible, rem);
@@ -562,11 +877,16 @@ public:
                     }
                     pos += rem;
                 } else {
-                    const size_t stepsLeft = (m_rtGain < 1.0 - 1e-9)
-                        ? std::max<size_t>(1, static_cast<size_t>(std::ceil(((1.0 - m_rtGain) / m_rtRampStep) - 1e-9)))
-                        : 0;
+                    const size_t audIdx = deckIndex(m_rtAudibleDeckId);
+                    const size_t stepsLeft = m_rtUseRaisedCosine
+                        ? ((m_rtRampTotalFrames > m_rtRampDoneFrames) ? (m_rtRampTotalFrames - m_rtRampDoneFrames) : 0)
+                        : ((m_rtGain < 1.0 - 1e-9)
+                               ? std::max<size_t>(1, static_cast<size_t>(std::ceil(((1.0 - m_rtGain) / m_rtRampStep) - 1e-9)))
+                               : 0);
                     if (stepsLeft == 0) {
                         m_rtGain = 1.0;
+                        m_rtDeckGains.fill(0.0);
+                        m_rtDeckGains[audIdx] = 1.0;
                         m_rtPhase = TransitionPhase::Idle;
                         finishRtMeasurement();
                         continue;
@@ -576,17 +896,30 @@ public:
                     const size_t read = audible->renderBlock(dstL, dstR, chunk);
                     m_rtAudibleWorkerSeq = audible->worker().stateTransitionSeq();
                     m_rtHasAudibleWorkerSeq = true;
+                    m_rtDeckWorkerSeq[audIdx] = m_rtAudibleWorkerSeq;
+                    m_rtDeckHasWorkerSeq[audIdx] = true;
                     for (size_t i = 0; i < read; ++i) {
                         m_rtLastSampleL = dstL[i];
                         m_rtLastSampleR = dstR[i];
-                        m_rtGain = std::min(1.0, m_rtGain + m_rtRampStep);
+                        if (m_rtUseRaisedCosine) {
+                            ++m_rtRampDoneFrames;
+                            const double progress = std::min(1.0, static_cast<double>(m_rtRampDoneFrames) /
+                                                                  static_cast<double>(m_rtRampTotalFrames));
+                            m_rtGain = m_rtRampStartGain +
+                                       (1.0 - m_rtRampStartGain) * (0.5 * (1.0 - std::cos(kPi * progress)));
+                            if (m_rtRampDoneFrames >= m_rtRampTotalFrames) m_rtGain = 1.0;
+                        } else {
+                            m_rtGain = std::min(1.0, m_rtGain + m_rtRampStep);
+                        }
                         dstL[i] *= m_rtGain;
                         dstR[i] *= m_rtGain;
                     }
+                    m_rtDeckGains[audIdx] = m_rtGain;
+                    m_rtDeckLastL[audIdx] = m_rtLastSampleL;
+                    m_rtDeckLastR[audIdx] = m_rtLastSampleR;
                     if (read < chunk) {
                         m_rtLastSampleL = 0.0;
                         m_rtLastSampleR = 0.0;
-                        m_rtGain = 0.0;
                     }
 
                     advanceBackgroundDecks(audible, chunk);
@@ -601,23 +934,32 @@ public:
 
                     if (m_rtGain >= 1.0 - 1e-9 || read == stepsLeft) {
                         m_rtGain = 1.0;
+                        m_rtDeckGains.fill(0.0);
+                        m_rtDeckGains[audIdx] = 1.0;
                         m_rtPhase = TransitionPhase::Idle;
                         finishRtMeasurement();
                     }
                 }
             } else { // TransitionPhase::Idle
+                const size_t audIdx = deckIndex(m_rtAudibleDeckId);
                 size_t read = 0;
                 if (audible) {
                     read = audible->renderBlock(dstL, dstR, rem);
                     m_rtAudibleWorkerSeq = audible->worker().stateTransitionSeq();
                     m_rtHasAudibleWorkerSeq = true;
+                    m_rtDeckWorkerSeq[audIdx] = m_rtAudibleWorkerSeq;
+                    m_rtDeckHasWorkerSeq[audIdx] = true;
                 } else {
                     std::fill_n(dstL, rem, 0.0);
                     std::fill_n(dstR, rem, 0.0);
                 }
                 m_rtGain = 1.0;
+                m_rtDeckGains.fill(0.0);
+                m_rtDeckGains[audIdx] = 1.0;
                 m_rtLastSampleL = dstL[rem - 1];
                 m_rtLastSampleR = dstR[rem - 1];
+                m_rtDeckLastL[audIdx] = m_rtLastSampleL;
+                m_rtDeckLastR[audIdx] = m_rtLastSampleR;
                 advanceBackgroundDecks(audible, rem);
                 totalRendered += read;
                 pos += rem;
@@ -668,6 +1010,11 @@ private:
             .count();
     }
 
+    static size_t deckIndex(char id) noexcept {
+        const char upper = (id >= 'a' && id <= 'd') ? static_cast<char>(id - 'a' + 'A') : id;
+        return (upper >= 'A' && upper <= 'D') ? static_cast<size_t>(upper - 'A') : size_t(0);
+    }
+
     static size_t computeRampFrames(double rate) noexcept {
         if (rate <= 0.0) {
             rate = 48000.0;
@@ -675,13 +1022,31 @@ private:
         return static_cast<size_t>(std::clamp(std::llround(rate * 0.005), 32LL, 1024LL));
     }
 
+    static size_t computeCrossfadeFrames(double rate) noexcept {
+        if (rate <= 0.0) {
+            rate = 48000.0;
+        }
+        return static_cast<size_t>(std::clamp(std::llround(rate * 0.010), 48LL, 2048LL));
+    }
+
+    static size_t computeDeclickFrames(double rate) noexcept {
+        if (rate <= 0.0) {
+            rate = 48000.0;
+        }
+        return static_cast<size_t>(std::clamp(std::llround(rate * 0.006), 32LL, 1536LL));
+    }
+
     static uint64_t packSwitchRequest(uint32_t seq, char targetId, uint16_t rampFrames,
-                                      bool sourceActive, bool holdAtZero) noexcept {
+                                      bool sourceActive, bool holdAtZero,
+                                      bool overlapCrossfade = false,
+                                      bool raisedCosine = false) noexcept {
         return static_cast<uint64_t>(seq) |
                (static_cast<uint64_t>(static_cast<uint8_t>(targetId)) << 32) |
                (static_cast<uint64_t>(rampFrames) << 40) |
                (sourceActive ? (1ULL << 56) : 0ULL) |
-               (holdAtZero ? (1ULL << 57) : 0ULL);
+               (holdAtZero ? (1ULL << 57) : 0ULL) |
+               (overlapCrossfade ? (1ULL << 58) : 0ULL) |
+               (raisedCosine ? (1ULL << 59) : 0ULL);
     }
 
     static uint32_t unpackSeq(uint64_t req) noexcept {
@@ -704,10 +1069,21 @@ private:
         return ((req >> 57) & 1ULL) != 0ULL;
     }
 
+    static bool unpackOverlapCrossfade(uint64_t req) noexcept {
+        return ((req >> 58) & 1ULL) != 0ULL;
+    }
+
+    static bool unpackRaisedCosine(uint64_t req) noexcept {
+        return ((req >> 59) & 1ULL) != 0ULL;
+    }
+
     uint32_t armSwitchTransitionLocked(char targetId, double rate, bool srcWasPlaying, bool holdAtZero,
+                                       bool overlapCrossfade, bool raisedCosine,
                                        size_t& outRampFrames, size_t& outPlannedFadeOut,
                                        size_t& outPlannedFadeIn, double& outTransitionMs) {
-        const size_t rampFrames = computeRampFrames(rate);
+        const size_t rampFrames = overlapCrossfade
+            ? computeCrossfadeFrames(rate)
+            : (raisedCosine ? computeDeclickFrames(rate) : computeRampFrames(rate));
         const uint64_t prevReq = m_switchRequest.load(std::memory_order_relaxed);
         const uint32_t prevSeq = unpackSeq(prevReq);
         const uint32_t acked = m_rtAckedSeq.load(std::memory_order_acquire);
@@ -724,14 +1100,21 @@ private:
             m_activeHoldSeq.store(0, std::memory_order_release);
         }
         m_switchRequest.store(
-            packSwitchRequest(nextSeq, targetId, static_cast<uint16_t>(rampFrames), effectiveSourceActive, holdAtZero),
+            packSwitchRequest(nextSeq, targetId, static_cast<uint16_t>(rampFrames),
+                              effectiveSourceActive, holdAtZero, overlapCrossfade, raisedCosine),
             std::memory_order_release);
 
         outRampFrames = rampFrames;
-        outPlannedFadeOut = effectiveSourceActive ? rampFrames : 0;
-        outPlannedFadeIn = rampFrames;
         const double effectiveRate = (rate > 0.0) ? rate : 48000.0;
-        outTransitionMs = static_cast<double>(outPlannedFadeOut + outPlannedFadeIn) * 1000.0 / effectiveRate;
+        if (overlapCrossfade && effectiveSourceActive) {
+            outPlannedFadeOut = rampFrames;
+            outPlannedFadeIn = rampFrames;
+            outTransitionMs = static_cast<double>(rampFrames) * 1000.0 / effectiveRate;
+        } else {
+            outPlannedFadeOut = effectiveSourceActive ? rampFrames : 0;
+            outPlannedFadeIn = rampFrames;
+            outTransitionMs = static_cast<double>(outPlannedFadeOut + outPlannedFadeIn) * 1000.0 / effectiveRate;
+        }
         return holdAtZero ? nextSeq : 0;
     }
 
@@ -813,6 +1196,16 @@ private:
     TransitionPhase m_rtPhase{TransitionPhase::Idle};
     double m_rtGain{1.0};
     double m_rtRampStep{1.0 / 240.0};
+    size_t m_rtRampTotalFrames{240};
+    size_t m_rtRampDoneFrames{0};
+    double m_rtRampStartGain{1.0};
+    bool m_rtUseRaisedCosine{false};
+    std::array<double, 4> m_rtDeckGains{1.0, 0.0, 0.0, 0.0};
+    std::array<double, 4> m_rtRampStartGains{1.0, 0.0, 0.0, 0.0};
+    std::array<double, 4> m_rtDeckLastL{};
+    std::array<double, 4> m_rtDeckLastR{};
+    std::array<uint64_t, 4> m_rtDeckWorkerSeq{};
+    std::array<bool, 4> m_rtDeckHasWorkerSeq{};
     uint32_t m_rtSeenSeq{0};
     double m_rtLastSampleL{0.0};
     double m_rtLastSampleR{0.0};
@@ -832,9 +1225,11 @@ private:
 
     std::array<std::unique_ptr<ReferenceDeck>, 4> m_decks;
 
-    // Pre-allocated Audio Thread scratch buffers for background deck advancement (zero RT heap allocation)
+    // Pre-allocated Audio Thread scratch buffers for background deck advancement and crossfade mixing (zero RT heap allocation)
     alignas(64) std::array<double, 4096> m_discardL{};
     alignas(64) std::array<double, 4096> m_discardR{};
+    alignas(64) std::array<double, 4096> m_xfadeL{};
+    alignas(64) std::array<double, 4096> m_xfadeR{};
 };
 
 } // namespace desk32::engine::deck

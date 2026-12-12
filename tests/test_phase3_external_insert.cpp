@@ -157,6 +157,7 @@ private slots:
   // 22. Configure & reconnect enforce real engine graph rate / quantum mismatch
   // rejection and log both host & graph parameters on failure
   void testConfigureAndReconnectRejectRateAndBufferMismatch();
+  void testBypassFadeOutAndPdcResetNoPop();
 
 private:
   std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -2227,6 +2228,74 @@ void TestPhase3ExternalInsert::
   ctrl.setFixedGraphSampleRate(48000.0);
   QVERIFY(ctrl.reconnectExternalInsert());
   QCOMPARE(ctrl.externalInsertStateText(), QString("Connected"));
+}
+
+void TestPhase3ExternalInsert::testBypassFadeOutAndPdcResetNoPop() {
+  using namespace desk32::engine::pipeline;
+  for (const double sr : {48000.0, 96000.0}) {
+    AudioChain chain("InsertDeclickChain", ChainPurpose::MasteringChain);
+    auto bridge = std::make_shared<ExternalInsertBridge>();
+    ExternalPortInfo config{"GainAndPdcTest", "in1", "in2", "out1", "out2", sr, 256, 0};
+    QVERIFY(bridge->configure(config, sr, 256));
+    bridge->setMockProcessor([](double *l, double *r, size_t n) noexcept {
+      for (size_t i = 0; i < n; ++i) {
+        l[i] *= 0.25;
+        r[i] *= 0.25;
+      }
+    });
+    auto node = std::make_shared<ExternalInsertNode>("ExtInsert", NodeAffiliation::RenderCommon, bridge);
+    node->delayBuffer().setDelayFrames(64);
+    chain.appendNode(node);
+    chain.configure(sr);
+
+    constexpr size_t kBlock = 128;
+    std::vector<double> l(kBlock, 0.6), r(kBlock, 0.6);
+    // Warm up through PDC delay line so PDC holds 0.15 wet audio
+    for (int b = 0; b < 4; ++b) {
+      std::fill(l.begin(), l.end(), 0.6);
+      std::fill(r.begin(), r.end(), 0.6);
+      chain.process(l.data(), r.data(), kBlock);
+    }
+    QVERIFY(std::abs(l.back() - 0.15) < 1e-6);
+    double prev = l.back();
+
+    // Bypass ON: AudioChain 5 ms raised-cosine crossfade must smooth 0.15 -> 0.60 with small steps
+    node->setBypassed(true);
+    double maxStepBypass = 0.0;
+    for (int b = 0; b < 12; ++b) {
+      std::fill(l.begin(), l.end(), 0.6);
+      std::fill(r.begin(), r.end(), 0.6);
+      chain.process(l.data(), r.data(), kBlock);
+      for (double v : l) {
+        maxStepBypass = std::max(maxStepBypass, std::abs(v - prev));
+        prev = v;
+      }
+    }
+    QVERIFY2(maxStepBypass <= 0.02,
+             qPrintable(QString("Insert bypass step=%1 sr=%2").arg(maxStepBypass).arg(sr)));
+    QVERIFY(std::abs(l.back() - 0.6) < 1e-6);
+
+    // Feed 0.0 briefly while bypassed to confirm PDC resetFast discards stale 0.15 buffer
+    for (int b = 0; b < 2; ++b) {
+      std::fill(l.begin(), l.end(), 0.0);
+      std::fill(r.begin(), r.end(), 0.0);
+      chain.process(l.data(), r.data(), kBlock);
+      prev = l.back();
+    }
+
+    // Unbypass with 0.0 input: must NOT emit stale pre-bypass 0.15 audio burst!
+    node->setBypassed(false);
+    double maxBurst = 0.0;
+    for (int b = 0; b < 6; ++b) {
+      std::fill(l.begin(), l.end(), 0.0);
+      std::fill(r.begin(), r.end(), 0.0);
+      chain.process(l.data(), r.data(), kBlock);
+      for (double v : l) {
+        maxBurst = std::max(maxBurst, std::abs(v));
+      }
+    }
+    QVERIFY2(maxBurst < 1e-9, qPrintable(QString("Stale PDC burst on unbypass: %1").arg(maxBurst)));
+  }
 }
 
 QTEST_GUILESS_MAIN(TestPhase3ExternalInsert)

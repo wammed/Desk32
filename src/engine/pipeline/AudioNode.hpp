@@ -194,6 +194,9 @@ public:
         m_trimSmoothersInitialized = false;
     }
 
+    /// Invoked on RT thread once a ~5 ms bypass fade-out completes so nodes can clear stale filter/tail state.
+    virtual void onBypassFadeOutComplete() noexcept {}
+
     /// Non-RT reclamation of retired DSP instances (P0-21)
     virtual void reclaimRetired() noexcept {}
 
@@ -224,6 +227,7 @@ public:
 
     /// Internal RT-thread-only helper used by AudioChain during ~5ms active->bypass fade-out.
     void setRtFadeForceActive(bool force) noexcept { m_rtFadeForceActive = force; }
+    [[nodiscard]] bool isRtFadeForceActive() const noexcept { return m_rtFadeForceActive; }
 
 protected:
     static inline void applyTrimImpl(double* left, double* right, size_t frameCount,

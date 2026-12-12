@@ -341,11 +341,21 @@ public:
         if (channel == 1) {
             m_staging.peqRightModifiedMask |= (1u << band);
             if (band < ParametricEQ::BANDS_PER_CHANNEL) {
+                const double clampedFreq = std::clamp(static_cast<double>(target.frequency), 10.0, std::min(24000.0, m_sampleRate * 0.48));
+                const double clampedGain = std::clamp(static_cast<double>(target.gainDb), -24.0, 24.0);
+                const double clampedQ = std::clamp(static_cast<double>(target.Q), 0.1, 20.0);
+                const auto filterType = static_cast<BiquadFilterType>(std::clamp<int>(target.type, 0, 5));
+                m_staging.peqRightCoefficients[band] = BiquadFilter::calculateCoefficients(filterType, m_sampleRate, clampedFreq, clampedQ, clampedGain);
                 m_staging.peqRightEnabled[band] = enabled;
             }
         } else {
             m_staging.peqLeftModifiedMask |= (1u << band);
             if (band < ParametricEQ::BANDS_PER_CHANNEL) {
+                const double clampedFreq = std::clamp(static_cast<double>(target.frequency), 10.0, std::min(24000.0, m_sampleRate * 0.48));
+                const double clampedGain = std::clamp(static_cast<double>(target.gainDb), -24.0, 24.0);
+                const double clampedQ = std::clamp(static_cast<double>(target.Q), 0.1, 20.0);
+                const auto filterType = static_cast<BiquadFilterType>(std::clamp<int>(target.type, 0, 5));
+                m_staging.peqLeftCoefficients[band] = BiquadFilter::calculateCoefficients(filterType, m_sampleRate, clampedFreq, clampedQ, clampedGain);
                 m_staging.peqLeftEnabled[band] = enabled;
             }
         }

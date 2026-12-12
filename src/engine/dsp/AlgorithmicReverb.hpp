@@ -530,6 +530,12 @@ public:
         m_hasInvalidState.store(false, std::memory_order_relaxed);
     }
 
+    [[nodiscard]] double targetDryGain() const noexcept {
+        auto guard = m_paramsReclaimer.enterRead();
+        const Params* p = guard.get();
+        return p ? p->dry : 1.0;
+    }
+
     /// Real-time audio rendering: Lock-free, zero heap allocation, bounded execution time.
     inline void process(double& left, double& right)
     {
@@ -544,12 +550,29 @@ public:
             return;
         }
 
+        processCore(left, right, p, active ? 1.0 : 0.0, active ? p->dry : 1.0, 1.0);
+    }
+
+    /// Real-time rendering with explicit smoothed send/dry/wet gains for click-free tail-preserving transitions.
+    inline void processWithBypassGains(double& left, double& right,
+                                       double inputSendGain, double dryGain, double wetScale = 1.0) noexcept
+    {
+        auto guard = m_paramsReclaimer.enterRead();
+        const Params* p = guard.get();
+        if (!p) return;
+        processCore(left, right, p, inputSendGain, dryGain, wetScale);
+    }
+
+private:
+    inline void processCore(double& left, double& right, const Params* p,
+                            double inputSendGain, double dryGain, double wetScale) noexcept
+    {
         // Pre-delay ring buffer
         const size_t readPos = m_predelayWritePos >= p->predelaySamples
                                    ? (m_predelayWritePos - p->predelaySamples)
                                    : (m_predelayWritePos + MAX_PREDELAY_SIZE - p->predelaySamples);
         const double delayedInput = m_predelayBuffer[readPos];
-        const double predelayWrite = active ? ((left + right) * 0.5) : 0.0;
+        const double predelayWrite = ((left + right) * 0.5) * inputSendGain;
         const double pdDiff = (predelayWrite * predelayWrite) - (delayedInput * delayedInput);
         m_predelayEnergy += pdDiff;
         if (m_predelayEnergy < 1e-15 || !std::isfinite(m_predelayEnergy)) {
@@ -579,20 +602,11 @@ public:
             m_hasInvalidState.store(true, std::memory_order_relaxed);
         }
 
-        // Mix
-        if (active) {
-            left = left * p->dry + outCombL * p->wet;
-            right = right * p->dry + outCombR * p->wet;
-        } else {
-            // In tail-preserving bypass, add decaying wet tail to dry signal
-            left += outCombL * p->wet;
-            right += outCombR * p->wet;
-        }
+        left = left * dryGain + outCombL * (p->wet * wetScale);
+        right = right * dryGain + outCombR * (p->wet * wetScale);
         if (std::abs(left) < 1e-100) left = 0.0;
         if (std::abs(right) < 1e-100) right = 0.0;
     }
-
-private:
     double m_sampleRate = 0.0; // Uninitialized so first configure(48000.0) always initializes delay lengths
     double m_lastLengthScale = 1.0;
     double m_roomSize = 0.7;

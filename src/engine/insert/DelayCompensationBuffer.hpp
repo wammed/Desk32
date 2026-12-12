@@ -41,6 +41,13 @@ public:
         std::fill(m_bufL.begin(), m_bufL.end(), 0.0);
         std::fill(m_bufR.begin(), m_bufR.end(), 0.0);
         m_writeIndex = 0;
+        m_validFrames = 0;
+    }
+
+    /// O(1) RT-safe reset discarding stale buffered audio without filling 64k samples.
+    void resetFast() noexcept {
+        m_writeIndex = 0;
+        m_validFrames = 0;
     }
 
     /// Process planar audio block through delay line.
@@ -56,8 +63,14 @@ public:
             double inL = left[i];
             double inR = right[i];
 
-            left[i]  = m_bufL[readPos];
-            right[i] = m_bufR[readPos];
+            if (m_validFrames >= delay) {
+                left[i]  = m_bufL[readPos];
+                right[i] = m_bufR[readPos];
+            } else {
+                left[i]  = 0.0;
+                right[i] = 0.0;
+                ++m_validFrames;
+            }
 
             m_bufL[m_writeIndex & MASK] = inL;
             m_bufR[m_writeIndex & MASK] = inR;
@@ -70,6 +83,7 @@ private:
     const size_t m_capacity;
     std::atomic<size_t> m_delayFrames{0};
     size_t m_writeIndex{0};
+    size_t m_validFrames{0};
 
     std::vector<double> m_bufL;
     std::vector<double> m_bufR;

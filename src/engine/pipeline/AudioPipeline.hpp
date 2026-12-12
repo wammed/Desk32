@@ -573,6 +573,7 @@ public:
 
     auto newChain = std::make_unique<AudioChain>("Master Chain",
                                                  ChainPurpose::MasteringChain);
+    newChain->setSampleRateOnly(m_graphSampleRate.load(std::memory_order_acquire));
     newChain->setBypassed(chainBypassed);
     const size_t clampedSlot = std::min(targetSlot, others.size());
     uint8_t outIdx = 0;

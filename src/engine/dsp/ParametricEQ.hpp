@@ -54,6 +54,8 @@ public:
             m_overflowRightBands = other.m_overflowRightBands;
             m_leftFilters = other.m_leftFilters;
             m_rightFilters = other.m_rightFilters;
+            m_leftMix = other.m_leftMix;
+            m_rightMix = other.m_rightMix;
             m_preampDb = other.m_preampDb;
             m_preampLinear = other.m_preampLinear;
         }
@@ -78,6 +80,8 @@ public:
             m_leftBands[i].enabled = true;
 
             m_rightBands[i] = m_leftBands[i];
+            m_leftMix[i] = BandMixRamp{1.0, 1.0, 1.0, 0, 0};
+            m_rightMix[i] = BandMixRamp{1.0, 1.0, 1.0, 0, 0};
         }
     }
 
@@ -110,6 +114,8 @@ public:
             config.Q = std::clamp(config.Q, 0.1, 20.0);
             m_leftBands[index] = config;
             m_leftFilters[index].configure(config.type, m_sampleRate, config.frequency, config.Q, config.gainDb);
+            const double g = config.enabled ? 1.0 : 0.0;
+            m_leftMix[index] = BandMixRamp{g, g, g, 0, 0};
         }
     }
 
@@ -121,6 +127,8 @@ public:
             config.Q = std::clamp(config.Q, 0.1, 20.0);
             m_rightBands[index] = config;
             m_rightFilters[index].configure(config.type, m_sampleRate, config.frequency, config.Q, config.gainDb);
+            const double g = config.enabled ? 1.0 : 0.0;
+            m_rightMix[index] = BandMixRamp{g, g, g, 0, 0};
         }
     }
 
@@ -164,16 +172,61 @@ public:
                                   const std::array<bool, BANDS_PER_CHANNEL>& rightEnabled,
                                   size_t smoothSamples = 0) noexcept
     {
-        for (size_t i = 0; i < BANDS_PER_CHANNEL; ++i) {
+        auto applyChannel = [smoothSamples](BiquadFilter& flt, BandConfig& band, BandMixRamp& mix,
+                                            const BiquadCoefficients& coeff, bool nowEnabled) noexcept {
+            const bool wasEnabled = band.enabled;
             if (smoothSamples > 1) {
-                m_leftFilters[i].setCoefficientsSmooth(leftCoeffs[i], smoothSamples);
-                m_rightFilters[i].setCoefficientsSmooth(rightCoeffs[i], smoothSamples);
+                if (!wasEnabled && nowEnabled) {
+                    if (mix.rem == 0 && mix.cur <= 1e-9) {
+                        flt.reset();
+                        flt.setCoefficients(coeff);
+                    } else {
+                        flt.setCoefficientsSmooth(coeff, smoothSamples);
+                    }
+                    mix.start = mix.cur;
+                    mix.target = 1.0;
+                    mix.total = smoothSamples;
+                    mix.rem = smoothSamples;
+                } else if (wasEnabled && !nowEnabled) {
+                    mix.start = mix.cur;
+                    mix.target = 0.0;
+                    mix.total = smoothSamples;
+                    mix.rem = smoothSamples;
+                } else if (nowEnabled) {
+                    flt.setCoefficientsSmooth(coeff, smoothSamples);
+                    if (mix.rem > 0 && mix.target < 0.5) {
+                        mix.start = mix.cur;
+                        mix.target = 1.0;
+                        mix.total = smoothSamples;
+                        mix.rem = smoothSamples;
+                    } else if (mix.rem == 0) {
+                        mix.cur = mix.start = mix.target = 1.0;
+                    }
+                } else {
+                    if (mix.rem == 0) {
+                        flt.setCoefficients(coeff);
+                        mix.cur = mix.start = mix.target = 0.0;
+                    }
+                }
             } else {
-                m_leftFilters[i].setCoefficients(leftCoeffs[i]);
-                m_rightFilters[i].setCoefficients(rightCoeffs[i]);
+                if (nowEnabled) {
+                    if (!wasEnabled) {
+                        flt.reset();
+                    }
+                    flt.setCoefficients(coeff);
+                    mix = BandMixRamp{1.0, 1.0, 1.0, 0, 0};
+                } else {
+                    flt.setCoefficients(coeff);
+                    flt.reset();
+                    mix = BandMixRamp{0.0, 0.0, 0.0, 0, 0};
+                }
             }
-            m_leftBands[i].enabled = leftEnabled[i];
-            m_rightBands[i].enabled = rightEnabled[i];
+            band.enabled = nowEnabled;
+        };
+
+        for (size_t i = 0; i < BANDS_PER_CHANNEL; ++i) {
+            applyChannel(m_leftFilters[i], m_leftBands[i], m_leftMix[i], leftCoeffs[i], leftEnabled[i]);
+            applyChannel(m_rightFilters[i], m_rightBands[i], m_rightMix[i], rightCoeffs[i], rightEnabled[i]);
         }
     }
 
@@ -381,8 +434,14 @@ public:
 
     void reset()
     {
-        for (auto& f : m_leftFilters) f.reset();
-        for (auto& f : m_rightFilters) f.reset();
+        for (size_t i = 0; i < BANDS_PER_CHANNEL; ++i) {
+            m_leftFilters[i].reset();
+            m_rightFilters[i].reset();
+            const double gl = m_leftBands[i].enabled ? 1.0 : 0.0;
+            const double gr = m_rightBands[i].enabled ? 1.0 : 0.0;
+            m_leftMix[i] = BandMixRamp{gl, gl, gl, 0, 0};
+            m_rightMix[i] = BandMixRamp{gr, gr, gr, 0, 0};
+        }
     }
 
     inline void processBandsOnly(double& left, double& right)
@@ -390,10 +449,20 @@ public:
         if (!m_enabled.load(std::memory_order_relaxed)) return;
 
         for (size_t i = 0; i < BANDS_PER_CHANNEL; ++i) {
-            if (m_leftBands[i].enabled) {
+            if (m_leftMix[i].rem > 0) {
+                const double dry = left;
+                const double wet = m_leftFilters[i].process(dry);
+                const double g = advanceBandMix(m_leftMix[i], m_leftFilters[i]);
+                left = dry + (wet - dry) * g;
+            } else if (m_leftBands[i].enabled) {
                 left = m_leftFilters[i].process(left);
             }
-            if (m_rightBands[i].enabled) {
+            if (m_rightMix[i].rem > 0) {
+                const double dry = right;
+                const double wet = m_rightFilters[i].process(dry);
+                const double g = advanceBandMix(m_rightMix[i], m_rightFilters[i]);
+                right = dry + (wet - dry) * g;
+            } else if (m_rightBands[i].enabled) {
                 right = m_rightFilters[i].process(right);
             }
         }
@@ -409,10 +478,20 @@ public:
         }
 
         for (size_t i = 0; i < BANDS_PER_CHANNEL; ++i) {
-            if (m_leftBands[i].enabled) {
+            if (m_leftMix[i].rem > 0) {
+                const double dry = left;
+                const double wet = m_leftFilters[i].process(dry);
+                const double g = advanceBandMix(m_leftMix[i], m_leftFilters[i]);
+                left = dry + (wet - dry) * g;
+            } else if (m_leftBands[i].enabled) {
                 left = m_leftFilters[i].process(left);
             }
-            if (m_rightBands[i].enabled) {
+            if (m_rightMix[i].rem > 0) {
+                const double dry = right;
+                const double wet = m_rightFilters[i].process(dry);
+                const double g = advanceBandMix(m_rightMix[i], m_rightFilters[i]);
+                right = dry + (wet - dry) * g;
+            } else if (m_rightBands[i].enabled) {
                 right = m_rightFilters[i].process(right);
             }
         }
@@ -422,6 +501,33 @@ public:
     [[nodiscard]] bool isEnabled() const noexcept { return m_enabled.load(std::memory_order_relaxed); }
 
 private:
+    struct BandMixRamp {
+        double cur{1.0};
+        double start{1.0};
+        double target{1.0};
+        size_t rem{0};
+        size_t total{0};
+    };
+
+    static inline double advanceBandMix(BandMixRamp& mix, BiquadFilter& flt) noexcept
+    {
+        static constexpr double kPi = 3.14159265358979323846;
+        if (mix.rem > 0 && mix.total > 0) {
+            const size_t done = mix.total - mix.rem;
+            const double progress = static_cast<double>(done) / static_cast<double>(mix.total);
+            const double blend = 0.5 * (1.0 - std::cos(kPi * progress));
+            mix.cur = mix.start + (mix.target - mix.start) * blend;
+            --mix.rem;
+            if (mix.rem == 0) {
+                mix.cur = mix.target;
+                if (mix.target <= 1e-9) {
+                    flt.reset();
+                }
+            }
+        }
+        return mix.cur;
+    }
+
     double m_sampleRate = 48000.0;
     double m_preampDb = 0.0;
     double m_preampLinear = 1.0;
@@ -432,5 +538,7 @@ private:
     std::vector<BandConfig> m_overflowRightBands;
     std::array<BiquadFilter, BANDS_PER_CHANNEL> m_leftFilters;
     std::array<BiquadFilter, BANDS_PER_CHANNEL> m_rightFilters;
+    std::array<BandMixRamp, BANDS_PER_CHANNEL> m_leftMix{};
+    std::array<BandMixRamp, BANDS_PER_CHANNEL> m_rightMix{};
 };
 
