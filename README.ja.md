@@ -14,6 +14,19 @@ Desk32 は DJ ツールではありません。ビートシンク、クロスフ
 
 ![Desk32 メインコンソール — PEQ](images/screenshot-peq.png)
 
+デモ動画
+動画内の音声はすべて FFmpeg で生成した合成デモ音源です
+（docs/gen_5_demos.fish 参照）。第三者の録音物は使っていません。
+Deck切り替えとフォルダセッション — 4つの Reference Deck 間の通常／比較切り替えと、
+フォルダ連続再生。
+https://github.com/user-attachments/assets/bd253613-c147-4b16-a08c-4a6cd646e049
+External Insert — 外部 LV2 ホスト（Carla + LSP Flanger Stereo）経由のルーティングと
+レイテンシ較正。
+https://github.com/user-attachments/assets/eb8fc842-77c5-46c9-9368-6bb23e0e63cc
+DSP・プリセット・Render — プリセット選択、PEQ編集、オフラインRender、
+Global Bypass での比較。
+https://github.com/user-attachments/assets/b01b20b8-4733-4af4-8cef-87a0943925e4
+
 ---
 
 ## 主要な特徴
