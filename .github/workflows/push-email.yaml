@@ -14,7 +14,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          from: GitHub <${{ secrets.MAIL_USERNAME }}>
+          from: GitHub ${{ secrets.MAIL_USERNAME }}
           to: ${{ secrets.MAIL_USERNAME }}
           subject: "[${{ github.repository }}] push to ${{ github.ref_name }} by ${{ github.actor }}"
           body: |
