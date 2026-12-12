@@ -14,6 +14,19 @@ Desk32 is not a DJ tool. It has no beat sync, no crossfader, and no library data
 
 ![Desk32 main console — PEQ](images/screenshot-peq.png)
 
+Demo Videos
+All audio in these videos is synthesized demo material generated with FFmpeg
+(see docs/gen_5_demos.fish); no third-party recordings are used.
+Deck switching and Folder Session — normal and comparative switching between
+the four Reference Decks, and continuous folder playback.
+https://github.com/user-attachments/assets/ce96e457-c726-4ed8-a74e-b2518075d36b
+External Insert — routing through an external LV2 host (Carla + LSP Flanger Stereo)
+with latency calibration.
+https://github.com/user-attachments/assets/5a8696cc-ee5c-47b8-a13f-e196cd0bda55
+DSP, presets, and Render — preset selection, PEQ editing, offline Render,
+and Global Bypass comparison.
+https://github.com/user-attachments/assets/a622937a-09c7-40b7-9b03-7f31c2e1cbdd
+
 ---
 
 ## Key Features
