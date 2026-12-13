@@ -6,7 +6,7 @@ on:
 
 jobs:
   mail:
-    if: github.repository == 'wammed/Waddle'
+    if: github.repository == 'wammed/Desk32'
     runs-on: ubuntu-latest
 
     steps:
