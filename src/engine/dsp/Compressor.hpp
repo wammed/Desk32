@@ -129,6 +129,33 @@ public:
             return;
         }
 
+        const double grDb = processSample(left, right, p);
+        m_gainReductionDb.store(grDb, std::memory_order_relaxed);
+    }
+
+    /// Real-time block audio rendering: acquires epoch read guard once per block.
+    inline void processBlock(double* left, double* right, size_t frameCount)
+    {
+        auto guard = m_paramsReclaimer.enterRead();
+        const Params* p = guard.get();
+        if (!p || !m_enabled.load(std::memory_order_relaxed)) {
+            m_gainReductionDb.store(0.0, std::memory_order_relaxed);
+            return;
+        }
+        if (frameCount == 0 || !left || !right) {
+            return;
+        }
+
+        double lastGrDb = 0.0;
+        for (size_t i = 0; i < frameCount; ++i) {
+            lastGrDb = processSample(left[i], right[i], p);
+        }
+        m_gainReductionDb.store(lastGrDb, std::memory_order_relaxed);
+    }
+
+private:
+    inline double processSample(double& left, double& right, const Params* p) noexcept
+    {
         // Peak detector (max of absolute stereo channels)
         const double peak = std::max(std::abs(left), std::abs(right));
 
@@ -156,14 +183,11 @@ public:
             grDb = delta * (1.0 - 1.0 / p->ratio);
         }
 
-        m_gainReductionDb.store(grDb, std::memory_order_relaxed);
-
-        const double gainLinear = std::pow(10.0, -grDb / 20.0) * p->makeupGain;
+        const double gainLinear = (grDb > 0.0) ? (std::pow(10.0, -grDb / 20.0) * p->makeupGain) : p->makeupGain;
         left *= gainLinear;
         right *= gainLinear;
+        return grDb;
     }
-
-private:
     double m_sampleRate = 48000.0;
     double m_thresholdDb = -12.0;
     double m_ratio = 4.0;

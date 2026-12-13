@@ -55,6 +55,37 @@ public:
         m_reverb.process(left, right);
     }
 
+    inline void processBlock(double* left, double* right, size_t frameCount)
+    {
+        if (m_globalBypass || frameCount == 0 || !left || !right) return;
+
+        // 1. PEQ & GEQ (5.8)
+        if (m_peq.isEnabled()) {
+            for (size_t i = 0; i < frameCount; ++i) {
+                m_peq.process(left[i], right[i]);
+            }
+        }
+        if (m_geq.isEnabled()) {
+            for (size_t i = 0; i < frameCount; ++i) {
+                m_geq.process(left[i], right[i]);
+            }
+        }
+
+        // 2. HPF / LPF (keep filter states warm even when disabled, matching process())
+        for (size_t i = 0; i < frameCount; ++i) {
+            m_filters.process(left[i], right[i]);
+        }
+
+        // 3. Compressor
+        m_compressor.processBlock(left, right, frameCount);
+
+        // 4. Limiter
+        m_limiter.processBlock(left, right, frameCount);
+
+        // 5. Reverb
+        m_reverb.processBlock(left, right, frameCount);
+    }
+
     ParametricEQ& peq() { return m_peq; }
     GraphicEQ& geq() { return m_geq; }
     HighLowPassFilter& filters() { return m_filters; }

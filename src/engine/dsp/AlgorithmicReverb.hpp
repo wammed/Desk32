@@ -553,6 +553,27 @@ public:
         processCore(left, right, p, active ? 1.0 : 0.0, active ? p->dry : 1.0, 1.0);
     }
 
+    /// Real-time block audio rendering: acquires epoch read guard once per block.
+    inline void processBlock(double* left, double* right, size_t frameCount) noexcept
+    {
+        if (frameCount == 0 || !left || !right) return;
+
+        auto guard = m_paramsReclaimer.enterRead();
+        const Params* p = guard.get();
+        if (!p) return;
+
+        const bool active = m_enabled.load(std::memory_order_relaxed);
+        if (!active && !p->tailPreserving) {
+            return;
+        }
+
+        const double sendGain = active ? 1.0 : 0.0;
+        const double dryGain = active ? p->dry : 1.0;
+        for (size_t i = 0; i < frameCount; ++i) {
+            processCore(left[i], right[i], p, sendGain, dryGain, 1.0);
+        }
+    }
+
     /// Real-time rendering with explicit smoothed send/dry/wet gains for click-free tail-preserving transitions.
     inline void processWithBypassGains(double& left, double& right,
                                        double inputSendGain, double dryGain, double wetScale = 1.0) noexcept

@@ -170,6 +170,33 @@ public:
             return;
         }
 
+        const double grDb = processSample(left, right, p);
+        m_gainReductionDb.store(grDb, std::memory_order_relaxed);
+    }
+
+    /// Real-time block audio rendering: acquires epoch read guard once per block.
+    inline void processBlock(double* left, double* right, size_t frameCount)
+    {
+        auto guard = m_paramsReclaimer.enterRead();
+        const Params* p = guard.get();
+        if (!p || !m_enabled.load(std::memory_order_relaxed)) {
+            m_gainReductionDb.store(0.0, std::memory_order_relaxed);
+            return;
+        }
+        if (frameCount == 0 || !left || !right) {
+            return;
+        }
+
+        double lastGrDb = 0.0;
+        for (size_t i = 0; i < frameCount; ++i) {
+            lastGrDb = processSample(left[i], right[i], p);
+        }
+        m_gainReductionDb.store(lastGrDb, std::memory_order_relaxed);
+    }
+
+private:
+    inline double processSample(double& left, double& right, const Params* p) noexcept
+    {
         // Sample peak of incoming frame
         const double peak = std::max(std::abs(left), std::abs(right));
 
@@ -186,11 +213,10 @@ public:
         }
 
         // Record gain reduction in dB
-        double grDb = (m_currentGain < 0.9999) ? -20.0 * std::log10(m_currentGain) : 0.0;
-        m_gainReductionDb.store(grDb, std::memory_order_relaxed);
+        const double grDb = (m_currentGain < 0.9999) ? -20.0 * std::log10(m_currentGain) : 0.0;
 
         const size_t lookahead = p->lookaheadSamples;
-        const size_t pos = m_writePos % lookahead;
+        const size_t pos = (m_writePos < lookahead) ? m_writePos : (m_writePos % lookahead);
 
         // Retrieve delayed sample from preallocated ring buffer
         const double delayedLeft = m_bufferLeft[pos];
@@ -199,7 +225,8 @@ public:
         // Store new sample into ring buffer
         m_bufferLeft[pos] = left;
         m_bufferRight[pos] = right;
-        m_writePos = (pos + 1) % lookahead;
+        const size_t nextPos = pos + 1;
+        m_writePos = (nextPos < lookahead) ? nextPos : 0;
 
         // Output delayed sample scaled by currentGain
         left = delayedLeft * m_currentGain;
@@ -241,9 +268,8 @@ public:
         if (std::abs(right) > p->ceiling) {
             right = (right > 0.0) ? p->ceiling : -p->ceiling;
         }
+        return grDb;
     }
-
-private:
     double m_sampleRate = 48000.0;
     double m_ceilingDb = -0.1;
     double m_ceiling = 0.9885530946569388;

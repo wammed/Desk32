@@ -352,9 +352,7 @@ public:
 
         // 2. Audio processing with active instance
         if (m_active && !isEffectivelyBypassed()) {
-            for (size_t i = 0; i < frameCount; ++i) {
-                m_active->process(left[i], right[i]);
-            }
+            m_active->processBlock(left, right, frameCount);
         }
     }
 
@@ -533,9 +531,7 @@ public:
 
         // 2. Audio processing with active instance
         if (m_active && !isEffectivelyBypassed()) {
-            for (size_t i = 0; i < frameCount; ++i) {
-                m_active->process(left[i], right[i]);
-            }
+            m_active->processBlock(left, right, frameCount);
         }
     }
 
