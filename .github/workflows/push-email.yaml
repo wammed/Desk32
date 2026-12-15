@@ -3,6 +3,8 @@ name: Push email
 
 on:
   push:
+    branches-ignore:
+      - 'dependabot/**'
 
 jobs:
   mail:
