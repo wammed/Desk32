@@ -3,12 +3,12 @@ name: Push email
 
 on:
   push:
-    branches-ignore:
-      - 'dependabot/**'
+    branches:
+      - main
 
 jobs:
   mail:
-    if: github.repository == 'wammed/Desk32'
+    if: github.repository == 'wammed/Waddle' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
 
     steps:
@@ -37,4 +37,3 @@ jobs:
 
             Diff:
             ${{ github.event.compare }}
-
