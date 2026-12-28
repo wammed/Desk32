@@ -8,7 +8,7 @@ on:
 
 jobs:
   mail:
-    if: github.repository == 'wammed/Waddle' && github.actor != 'dependabot[bot]'
+    if: github.repository == 'wammed/Desk32' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
 
     steps:
